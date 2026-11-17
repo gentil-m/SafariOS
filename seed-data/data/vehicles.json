@@ -1,0 +1,62 @@
+[
+  {
+    "ref": "veh_01M3TC5HZ80000000000000001",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "plate": "RAD 123 A",
+    "model": "Toyota Land Cruiser 4.5 V8 (pop-up roof)",
+    "type": "4x4",
+    "seats": 7,
+    "status": "available",
+    "notes": "Pop-up roof, fridge box, 2 spare tyres. Safari OS flagship vehicle."
+  },
+  {
+    "ref": "veh_01M3TC5JYG0000000000000002",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "plate": "RAC 456 B",
+    "model": "Toyota Land Cruiser 4.2 diesel (pop-up roof)",
+    "type": "4x4",
+    "seats": 7,
+    "status": "available",
+    "notes": "Pop-up roof, phone charger, first-aid kit. Used as the spare when a cruiser breaks."
+  },
+  {
+    "ref": "veh_01M3TC5KXR0000000000000003",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "plate": "RAB 789 C",
+    "model": "Toyota Land Cruiser 4.2 diesel (pop-up roof)",
+    "type": "4x4",
+    "seats": 6,
+    "status": "available",
+    "notes": "Pop-up roof, long-range tank for Akagera and Nyungwe."
+  },
+  {
+    "ref": "veh_01M3TC5MX00000000000000004",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "plate": "RAE 321 D",
+    "model": "Toyota Hiace 15-seater minibus",
+    "type": "minibus",
+    "seats": 14,
+    "status": "available",
+    "notes": "Groups and shared transfers. No pop-up roof: game drives use a cruiser."
+  },
+  {
+    "ref": "veh_01M3TC5NW80000000000000005",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "plate": "RAF 654 E",
+    "model": "Toyota Land Cruiser 4.0 (pop-up roof)",
+    "type": "4x4",
+    "seats": 7,
+    "status": "maintenance",
+    "notes": "Gearbox service and brake pads, back from the workshop on 20 Nov 2026."
+  }
+]

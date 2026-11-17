@@ -1,0 +1,80 @@
+[
+  {
+    "ref": "pay_01M3TC5HZ80000000000000001",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "trip_ref": "trp_01M3TC5HZ80000000000000001",
+    "invoice_ref": "inv_01M3TC5HZ80000000000000001",
+    "amount_usd": 176681,
+    "method": "card",
+    "provider": "flutterwave",
+    "provider_tx_ref": "FLW-20261112-88213",
+    "status": "succeeded"
+  },
+  {
+    "ref": "pay_01M3TC5JYG0000000000000002",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "trip_ref": "trp_01M3TC5KXR0000000000000003",
+    "invoice_ref": "inv_01M3TC5MX00000000000000004",
+    "amount_usd": 50073,
+    "method": "momo",
+    "provider": "simulator",
+    "provider_tx_ref": "SIM-20261104-00931",
+    "status": "succeeded"
+  },
+  {
+    "ref": "pay_01M3TC5KXR0000000000000003",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "trip_ref": "trp_01M3TC5MX00000000000000004",
+    "invoice_ref": "inv_01M3TC5PVG0000000000000006",
+    "amount_usd": 194051,
+    "method": "bank",
+    "provider": "manual",
+    "provider_tx_ref": "BANK-20261009-4471",
+    "status": "succeeded"
+  },
+  {
+    "ref": "pay_01M3TC5MX00000000000000004",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "trip_ref": "trp_01M3TC5RT00000000000000008",
+    "invoice_ref": "inv_01M3TC5RT00000000000000008",
+    "amount_usd": 237475,
+    "method": "card",
+    "provider": "flutterwave",
+    "provider_tx_ref": "FLW-20261019-51402",
+    "status": "succeeded"
+  },
+  {
+    "ref": "pay_01M3TC5NW80000000000000005",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "trip_ref": "trp_01M3TC5QTR0000000000000007",
+    "invoice_ref": "inv_01M3TC5QTR0000000000000007",
+    "amount_usd": 37453,
+    "method": "card",
+    "provider": "flutterwave",
+    "provider_tx_ref": "FLW-20261116-77310",
+    "status": "failed"
+  },
+  {
+    "ref": "pay_01M3TC5PVG0000000000000006",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "trip_ref": "trp_01M3TC5JYG0000000000000002",
+    "invoice_ref": "inv_01M3TC5KXR0000000000000003",
+    "amount_usd": 157344,
+    "method": "momo",
+    "provider": "simulator",
+    "provider_tx_ref": "SIM-20261117-10455",
+    "status": "pending"
+  }
+]

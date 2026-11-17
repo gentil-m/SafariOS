@@ -1,0 +1,66 @@
+[
+  {
+    "ref": "set_01M3TC5HZ80000000000000001",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "key": "margin_pct",
+    "value": "15"
+  },
+  {
+    "ref": "set_01M3TC5JYG0000000000000002",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "key": "tax_pct",
+    "value": "18"
+  },
+  {
+    "ref": "set_01M3TC5KXR0000000000000003",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "key": "deposit_pct",
+    "value": "30"
+  },
+  {
+    "ref": "set_01M3TC5MX00000000000000004",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "key": "auto_apply_low_risk_orders",
+    "value": "true"
+  },
+  {
+    "ref": "set_01M3TC5NW80000000000000005",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "key": "max_driving_minutes_per_day",
+    "value": "360"
+  },
+  {
+    "ref": "set_01M3TC5PVG0000000000000006",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "key": "early_trek_before",
+    "value": "08:00"
+  },
+  {
+    "ref": "set_01M3TC5QTR0000000000000007",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "key": "backend_url",
+    "value": ""
+  },
+  {
+    "ref": "set_01M3TC5RT00000000000000008",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "key": "sync_token",
+    "value": ""
+  }
+]

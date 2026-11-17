@@ -1,0 +1,98 @@
+[
+  {
+    "ref": "msg_01M3TC5HZ80000000000000001",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "channel": "web",
+    "sender": "sarah.tom.miller@example.com",
+    "body": "Hi! Two of us, arriving Kigali 5 December. Six days, gorillas and Lake Kivu, around $4,000. Can you do it?",
+    "received_at": "2026-11-10T09:14:00.000Z",
+    "trip_ref": "trp_01M3TC5HZ80000000000000001",
+    "processed": true
+  },
+  {
+    "ref": "msg_01M3TC5JYG0000000000000002",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "channel": "whatsapp",
+    "sender": "Léa Dubois (+33 6 12 34 56 78)",
+    "body": "Bonjour, le devis avec les lodges moins chers est possible ? Nous sommes deux, du 18 au 23 décembre.",
+    "received_at": "2026-11-15T16:42:00.000Z",
+    "trip_ref": "trp_01M3TC5JYG0000000000000002",
+    "processed": true
+  },
+  {
+    "ref": "msg_01M3TC5KXR0000000000000003",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "channel": "email",
+    "sender": "k.berger@example.de",
+    "body": "Our flight lands the evening before. Can the driver collect us at the hotel in Kigali at 07:30 instead of 08:00?",
+    "received_at": "2026-11-16T19:05:00.000Z",
+    "trip_ref": "trp_01M3TC5KXR0000000000000003",
+    "processed": false
+  },
+  {
+    "ref": "msg_01M3TC5MX00000000000000004",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "channel": "whatsapp",
+    "sender": "Priya Sharma (+91 98 7654 3210)",
+    "body": "We are 6 with two children (9 and 13) for 10 days in January. Is the gorilla trekking OK for the 9 year old?",
+    "received_at": "2026-11-17T05:51:00.000Z",
+    "trip_ref": "trp_01M3TC5NW80000000000000005",
+    "processed": false
+  },
+  {
+    "ref": "msg_01M3TC5NW80000000000000005",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "channel": "web",
+    "sender": "sophie.vdb@example.be",
+    "body": "My card was refused twice. Could you send a Mobile Money link for the deposit instead?",
+    "received_at": "2026-11-16T12:20:00.000Z",
+    "trip_ref": "trp_01M3TC5QTR0000000000000007",
+    "processed": true
+  },
+  {
+    "ref": "msg_01M3TC5PVG0000000000000006",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "channel": "phone",
+    "sender": "James O’Connor (+353 87 123 4567)",
+    "body": "Called to cancel the November trip: leave not approved. Asked about dates in February.",
+    "received_at": "2026-11-08T10:30:00.000Z",
+    "trip_ref": "trp_01M3TC5PVG0000000000000006",
+    "processed": true
+  },
+  {
+    "ref": "msg_01M3TC5QTR0000000000000007",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "channel": "email",
+    "sender": "amina.hassan@example.ae",
+    "body": "Thank you, the boat trip on Lake Ihema was the highlight. We will be back with the children.",
+    "received_at": "2026-11-05T08:12:00.000Z",
+    "trip_ref": "trp_01M3TC5RT00000000000000008",
+    "processed": true
+  },
+  {
+    "ref": "msg_01M3TC5RT00000000000000008",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "channel": "web",
+    "sender": "anonymous visitor",
+    "body": "Do you organise a transfer from Kigali to Goma in the DRC? Two people, next week.",
+    "received_at": "2026-11-17T07:03:00.000Z",
+    "trip_ref": null,
+    "processed": false
+  }
+]

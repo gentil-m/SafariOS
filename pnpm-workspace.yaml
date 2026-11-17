@@ -11,13 +11,29 @@
 packages:
   - shared
   - seed-data
+  - backend
 
 # Single source of truth for dependency versions across the workspace (pnpm catalog).
 # The project targets Node 22 LTS (see .nvmrc); pnpm 12.8.1 is pinned in package.json.
 catalog:
   '@biomejs/biome': 2.6.8
   '@types/node': 22.20.5
+  tsx: 4.23.15
   typescript: 5.9.3
   vitest: 5.1.0
   zod: 4.6.7
   ulid: 3.0.2
+
+# Dependencies allowed to run install scripts (pnpm 12 refuses `pnpm install` otherwise).
+# esbuild/vite back vitest; workerd/miniflare back wrangler and @cloudflare/vitest-pool-workers.
+allowBuilds:
+  esbuild: true
+  workerd: true
+
+# Packages published within the release-age window; pinned deliberately by the workspace.
+minimumReleaseAgeExclude:
+  - '@cloudflare/workers-types@5.20261117.1'
+  - hono@4.13.19
+  - miniflare@5.20261116.0-beta
+  - wrangler@4.163.0
+  - '@cloudflare/vitest-plugin@1.8.3'

@@ -1,0 +1,58 @@
+[
+  {
+    "ref": "gde_01M3TC5HZ80000000000000001",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "_verify": true,
+    "name": "Emmanuel Rwema",
+    "phone": "+250 788 552 611",
+    "languages": "English, French, Kinyarwanda",
+    "specialties": "Gorilla trekking, golden monkeys, Dian Fossey hike, birding",
+    "parks_certified": "prk_01M3TC5HZ80000000000000001",
+    "daily_rate_usd": 30000,
+    "status": "available"
+  },
+  {
+    "ref": "gde_01M3TC5JYG0000000000000002",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "_verify": true,
+    "name": "Solange Ingabire",
+    "phone": "+250 788 552 722",
+    "languages": "English, Kinyarwanda",
+    "specialties": "Chimpanzee trekking, canopy walk, forest birds",
+    "parks_certified": "prk_01M3TC5JYG0000000000000002",
+    "daily_rate_usd": 28000,
+    "status": "available"
+  },
+  {
+    "ref": "gde_01M3TC5KXR0000000000000003",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "_verify": true,
+    "name": "Fabrice Mugisha",
+    "phone": "+250 788 552 833",
+    "languages": "English, French, Swahili",
+    "specialties": "Game drives, boat trips, Big Five tracking",
+    "parks_certified": "prk_01M3TC5KXR0000000000000003",
+    "daily_rate_usd": 30000,
+    "status": "available"
+  },
+  {
+    "ref": "gde_01M3TC5MX00000000000000004",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "_verify": true,
+    "name": "Diane Uwimana",
+    "phone": "+250 788 552 944",
+    "languages": "English, French, Kinyarwanda",
+    "specialties": "Kigali city tours, Genocide Memorial, coffee experiences",
+    "parks_certified": "",
+    "daily_rate_usd": 25000,
+    "status": "available"
+  }
+]

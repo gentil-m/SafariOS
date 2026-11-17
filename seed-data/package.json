@@ -6,13 +6,16 @@
   "description": "Realistic Rwanda demo data (JSON) + zod validation. The JSON content is owned by the lead; this package only provides tooling.",
   "scripts": {
     "typecheck": "if ls src/*.ts >/dev/null 2>&1; then tsc -p tsconfig.json; fi",
+    "validate": "tsx src/validate-cli.ts",
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
-    "@safarios/shared": "workspace:*"
+    "@safarios/shared": "workspace:*",
+    "zod": "catalog:"
   },
   "devDependencies": {
     "@types/node": "catalog:",
+    "tsx": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
   }

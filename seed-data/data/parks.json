@@ -1,0 +1,41 @@
+[
+  {
+    "ref": "prk_01M3TC5HZ80000000000000001",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "_verify": true,
+    "name": "Volcanoes National Park",
+    "location_ref": "loc_01M3TC5KXR0000000000000003",
+    "entry_fee_usd": 10000,
+    "opening_hours": "06:00-18:00 (treks depart 07:00)",
+    "status": "open",
+    "closure_reason": null
+  },
+  {
+    "ref": "prk_01M3TC5JYG0000000000000002",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "_verify": true,
+    "name": "Nyungwe National Park",
+    "location_ref": "loc_01M3TC5QTR0000000000000007",
+    "entry_fee_usd": 10000,
+    "opening_hours": "06:00-17:00 (chimp treks depart 05:30)",
+    "status": "open",
+    "closure_reason": null
+  },
+  {
+    "ref": "prk_01M3TC5KXR0000000000000003",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "_verify": true,
+    "name": "Akagera National Park",
+    "location_ref": "loc_01M3TC5RT00000000000000008",
+    "entry_fee_usd": 10000,
+    "opening_hours": "06:00-18:00 (gates close 17:00)",
+    "status": "open",
+    "closure_reason": null
+  }
+]

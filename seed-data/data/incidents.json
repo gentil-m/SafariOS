@@ -1,0 +1,35 @@
+[
+  {
+    "ref": "inc_01M3TC5HZ80000000000000001",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "trip_ref": "trp_01M3TC5MX00000000000000004",
+    "type": "flight_delay",
+    "payload_json": "{\"hours\":3,\"flight_number\":\"WB 711\",\"original_arrival_at\":\"2026-10-20T06:40:00.000Z\",\"new_arrival_at\":\"2026-10-20T09:40:00.000Z\",\"original_driver_ref\":\"drv_01M3TC5HZ80000000000000001\",\"reassigned_driver_ref\":\"drv_01M3TC5JYG0000000000000002\",\"affected_step_refs\":[]}",
+    "status": "resolved",
+    "resolution_summary": "Flight WB 711 landed 3 h late. Jean-Baptiste was already driving another transfer, so Alice took the airport pickup; the Nyungwe lodge was told the guests arrive after dark. Tourist notified on WhatsApp."
+  },
+  {
+    "ref": "inc_01M3TC5JYG0000000000000002",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "trip_ref": "trp_01M3TC5RT00000000000000008",
+    "type": "park_closed",
+    "payload_json": "{\"park_ref\":\"prk_01M3TC5KXR0000000000000003\",\"date\":\"2026-11-03\",\"reason\":\"Heavy rain overnight flooded the northern loop track.\",\"closed_activity_ref\":\"act_01M3TC5PVG0000000000000006\",\"alternative_activity_ref\":\"act_01M3TC5QTR0000000000000007\"}",
+    "status": "resolved",
+    "resolution_summary": "The northern loop was closed by rain. The dawn game drive became the Lake Ihema boat trip the same afternoon (same guide, no price change), and the tourists were told before breakfast."
+  },
+  {
+    "ref": "inc_01M3TC5KXR0000000000000003",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "trip_ref": "trp_01M3TC5KXR0000000000000003",
+    "type": "vehicle_breakdown",
+    "payload_json": "{\"vehicle_ref\":\"veh_01M3TC5MX00000000000000004\",\"spare_vehicle_ref\":\"veh_01M3TC5JYG0000000000000002\",\"free_driver_ref\":\"drv_01M3TC5JYG0000000000000002\",\"location\":\"Akagera south gate\",\"affected_step_refs\":[]}",
+    "status": "needs_operator",
+    "resolution_summary": null
+  }
+]

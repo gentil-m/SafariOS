@@ -1,0 +1,205 @@
+{
+  "_doc": [
+    "Demo fixtures read by the incident scenario tests. Every ref here resolves against",
+    "seed-data/data/*.json. Each incident assumes a FRESH demo reset: incidents 1 and 2",
+    "both use the Miller trip, so do not run them back to back without a reset.",
+    "Times are ISO 8601 UTC; Kigali local time is UTC+2."
+  ],
+  "tourist": {
+    "label": "Sarah & Tom Miller (USA), 2 pax, 6 days, gorillas + Lake Kivu, $4,000",
+    "customer_ref": "cus_01M3TC5HZ80000000000000001",
+    "trip_ref": "trp_01M3TC5HZ80000000000000001",
+    "pax": 2,
+    "days": 6,
+    "stated_budget_usd": 400000,
+    "agreed_budget_usd": 600000,
+    "agreed_total_usd": 588938,
+    "template_name": "Gorillas + Lake Kivu",
+    "flight_number": "QR 1385",
+    "arrival_at": "2026-12-05T11:20:00.000Z",
+    "departure_airport": "DOH",
+    "carrier": "Qatar Airways"
+  },
+  "budget_note": "Sarah stated $4,000 for 2 pax. Two RDB gorilla permits at the foreign non-resident rate are $3,000, so a 6-day trip cannot fit that figure: Finance explained it and she agreed to $6,000, which is what trips.budget_usd stores. The original $4,000 stays in request_text verbatim.",
+  "flight_delay": {
+    "hours": 4,
+    "flight_number": "QR 1385",
+    "original_arrival_at": "2026-12-05T11:20:00.000Z",
+    "delayed_arrival_at": "2026-12-05T15:20:00.000Z",
+    "trip_ref": "trp_01M3TC5HZ80000000000000001",
+    "assigned_driver_ref": "drv_01M3TC5KXR0000000000000003",
+    "assigned_vehicle_ref": "veh_01M3TC5HZ80000000000000001",
+    "affected_step_ref": "stp_01M3TC5HZ80000000000000001",
+    "driver_availability": [
+      {
+        "driver_ref": "drv_01M3TC5KXR0000000000000003",
+        "name": "Eric Habimana",
+        "status": "available",
+        "busy": [
+          {
+            "from": "2026-12-05T13:00:00.000Z",
+            "to": "2026-12-05T19:00:00.000Z",
+            "note": "Kigali → Musanze for a walk-in client, booked after the original 11:20 pickup."
+          }
+        ]
+      },
+      {
+        "driver_ref": "drv_01M3TC5JYG0000000000000002",
+        "name": "Alice Mukamana",
+        "status": "available",
+        "busy": []
+      },
+      {
+        "driver_ref": "drv_01M3TC5HZ80000000000000001",
+        "name": "Jean-Baptiste Nkurunziza",
+        "status": "available",
+        "busy": [
+          {
+            "from": "2026-12-05T14:00:00.000Z",
+            "to": "2026-12-05T18:00:00.000Z",
+            "note": "Kigali city tour."
+          }
+        ]
+      },
+      {
+        "driver_ref": "drv_01M3TC5MX00000000000000004",
+        "name": "Claudine Uwase",
+        "status": "on_trip",
+        "busy": [
+          {
+            "from": "2026-12-05T00:00:00.000Z",
+            "to": "2026-12-07T18:00:00.000Z",
+            "note": "On trip in Akagera."
+          }
+        ]
+      },
+      {
+        "driver_ref": "drv_01M3TC5NW80000000000000005",
+        "name": "Patrick Nshimiyimana",
+        "status": "off_duty",
+        "busy": []
+      }
+    ],
+    "expected": {
+      "assigned_driver_busy_after_delay": true,
+      "free_driver_refs": ["drv_01M3TC5JYG0000000000000002"],
+      "free_driver_count": 1
+    }
+  },
+  "vehicle_breakdown": {
+    "trip_ref": "trp_01M3TC5HZ80000000000000001",
+    "vehicle_ref": "veh_01M3TC5HZ80000000000000001",
+    "breakdown_at": "2026-12-06T09:20:00.000Z",
+    "location": "Musanze, 12 km before the lodge",
+    "spare_vehicle_ref": "veh_01M3TC5JYG0000000000000002",
+    "free_driver_ref": "drv_01M3TC5HZ80000000000000001",
+    "affected_step_refs": [
+      "stp_01M3TC5HZ80000000000000001",
+      "stp_01M3TC5KXR0000000000000003",
+      "stp_01M3TC5NW80000000000000005",
+      "stp_01M3TC5QTR0000000000000007",
+      "stp_01M3TC5RT00000000000000008",
+      "stp_01M3TC5TRG000000000000000A",
+      "stp_01M3TC5WQ0000000000000000C",
+      "stp_01M3TC5XP8000000000000000D"
+    ],
+    "vehicle_availability": [
+      {
+        "vehicle_ref": "veh_01M3TC5HZ80000000000000001",
+        "status": "available",
+        "note": "Assigned to the Miller trip; breaks down."
+      },
+      {
+        "vehicle_ref": "veh_01M3TC5JYG0000000000000002",
+        "status": "available",
+        "note": "Spare cruiser, fuelled and free on 6 December."
+      },
+      {
+        "vehicle_ref": "veh_01M3TC5KXR0000000000000003",
+        "status": "available",
+        "note": "On the Van den Berg trip from 13 December."
+      },
+      {
+        "vehicle_ref": "veh_01M3TC5MX00000000000000004",
+        "status": "available",
+        "note": "On the Berger trip in Akagera until 18 November."
+      },
+      {
+        "vehicle_ref": "veh_01M3TC5NW80000000000000005",
+        "status": "maintenance",
+        "note": "In the workshop until 20 November."
+      }
+    ],
+    "driver_availability": [
+      {
+        "driver_ref": "drv_01M3TC5KXR0000000000000003",
+        "name": "Eric Habimana",
+        "status": "available",
+        "busy": [
+          {
+            "from": "2026-12-06T05:00:00.000Z",
+            "to": "2026-12-06T18:00:00.000Z",
+            "note": "Driving the Miller trip when the cruiser breaks down."
+          }
+        ]
+      },
+      {
+        "driver_ref": "drv_01M3TC5HZ80000000000000001",
+        "name": "Jean-Baptiste Nkurunziza",
+        "status": "available",
+        "busy": []
+      },
+      {
+        "driver_ref": "drv_01M3TC5JYG0000000000000002",
+        "name": "Alice Mukamana",
+        "status": "available",
+        "busy": [
+          {
+            "from": "2026-12-06T06:00:00.000Z",
+            "to": "2026-12-06T17:00:00.000Z",
+            "note": "Day trip to Lake Muhazi for a walk-in client."
+          }
+        ]
+      },
+      {
+        "driver_ref": "drv_01M3TC5MX00000000000000004",
+        "name": "Claudine Uwase",
+        "status": "off_duty",
+        "busy": []
+      },
+      {
+        "driver_ref": "drv_01M3TC5NW80000000000000005",
+        "name": "Patrick Nshimiyimana",
+        "status": "off_duty",
+        "busy": []
+      }
+    ],
+    "expected": {
+      "spare_vehicle_available": true,
+      "free_driver_refs": ["drv_01M3TC5HZ80000000000000001"],
+      "free_driver_count": 1
+    }
+  },
+  "park_closure": {
+    "trip_ref": "trp_01M3TC5RT00000000000000008",
+    "park_ref": "prk_01M3TC5KXR0000000000000003",
+    "date": "2026-11-03",
+    "reason": "Heavy rain overnight flooded the northern loop track.",
+    "closed_activity_ref": "act_01M3TC5PVG0000000000000006",
+    "alternative_activity_ref": "act_01M3TC5QTR0000000000000007",
+    "alternative_location_ref": "loc_01M3TC5RT00000000000000008",
+    "price_difference_usd": -3500,
+    "expected": {
+      "alternative_in_same_area": true,
+      "alternative_price_usd": 4000,
+      "closed_price_usd": 7500
+    }
+  },
+  "route_not_offered": {
+    "from": "loc_01M3TC5HZ80000000000000001",
+    "to": "loc_01M3TC5TRG000000000000000A",
+    "from_name": "Kigali",
+    "to_name": "Rubavu–Goma border",
+    "vehicle_type": "4x4"
+  }
+}

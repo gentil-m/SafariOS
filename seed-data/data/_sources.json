@@ -1,0 +1,858 @@
+[
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC5HZ80000000000000001",
+    "column": "prix_usd",
+    "value": "4000",
+    "check": "Fixed price per vehicle for Kigali International Airport (KGL) → Kigali (4x4); confirm with a Kigali operator quote.",
+    "source": "Operator price list / competitor quotes"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC5HZ80000000000000001",
+    "column": "duree_minutes",
+    "value": "25",
+    "check": "Nominal drive time for Kigali International Airport (KGL) → Kigali; confirm with a driver who runs it weekly.",
+    "source": "Operator / Google Maps dry-season estimate"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC5JYG0000000000000002",
+    "column": "prix_usd",
+    "value": "5500",
+    "check": "Fixed price per vehicle for Kigali International Airport (KGL) → Kigali (minibus); confirm with a Kigali operator quote.",
+    "source": "Operator price list / competitor quotes"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC5JYG0000000000000002",
+    "column": "duree_minutes",
+    "value": "25",
+    "check": "Nominal drive time for Kigali International Airport (KGL) → Kigali; confirm with a driver who runs it weekly.",
+    "source": "Operator / Google Maps dry-season estimate"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC5KXR0000000000000003",
+    "column": "prix_usd",
+    "value": "12000",
+    "check": "Fixed price per vehicle for Kigali → Musanze (4x4); confirm with a Kigali operator quote.",
+    "source": "Operator price list / competitor quotes"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC5KXR0000000000000003",
+    "column": "duree_minutes",
+    "value": "150",
+    "check": "Nominal drive time for Kigali → Musanze; confirm with a driver who runs it weekly.",
+    "source": "Operator / Google Maps dry-season estimate"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC5MX00000000000000004",
+    "column": "prix_usd",
+    "value": "16000",
+    "check": "Fixed price per vehicle for Kigali → Musanze (minibus); confirm with a Kigali operator quote.",
+    "source": "Operator price list / competitor quotes"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC5MX00000000000000004",
+    "column": "duree_minutes",
+    "value": "150",
+    "check": "Nominal drive time for Kigali → Musanze; confirm with a driver who runs it weekly.",
+    "source": "Operator / Google Maps dry-season estimate"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC5NW80000000000000005",
+    "column": "prix_usd",
+    "value": "12000",
+    "check": "Fixed price per vehicle for Kigali → Akagera National Park (4x4); confirm with a Kigali operator quote.",
+    "source": "Operator price list / competitor quotes"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC5NW80000000000000005",
+    "column": "duree_minutes",
+    "value": "165",
+    "check": "Nominal drive time for Kigali → Akagera National Park; confirm with a driver who runs it weekly.",
+    "source": "Operator / Google Maps dry-season estimate"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC5PVG0000000000000006",
+    "column": "prix_usd",
+    "value": "16500",
+    "check": "Fixed price per vehicle for Kigali → Akagera National Park (minibus); confirm with a Kigali operator quote.",
+    "source": "Operator price list / competitor quotes"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC5PVG0000000000000006",
+    "column": "duree_minutes",
+    "value": "165",
+    "check": "Nominal drive time for Kigali → Akagera National Park; confirm with a driver who runs it weekly.",
+    "source": "Operator / Google Maps dry-season estimate"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC5QTR0000000000000007",
+    "column": "prix_usd",
+    "value": "12000",
+    "check": "Fixed price per vehicle for Akagera National Park → Kigali (4x4); confirm with a Kigali operator quote.",
+    "source": "Operator price list / competitor quotes"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC5QTR0000000000000007",
+    "column": "duree_minutes",
+    "value": "165",
+    "check": "Nominal drive time for Akagera National Park → Kigali; confirm with a driver who runs it weekly.",
+    "source": "Operator / Google Maps dry-season estimate"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC5RT00000000000000008",
+    "column": "prix_usd",
+    "value": "16500",
+    "check": "Fixed price per vehicle for Akagera National Park → Kigali (minibus); confirm with a Kigali operator quote.",
+    "source": "Operator price list / competitor quotes"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC5RT00000000000000008",
+    "column": "duree_minutes",
+    "value": "165",
+    "check": "Nominal drive time for Akagera National Park → Kigali; confirm with a driver who runs it weekly.",
+    "source": "Operator / Google Maps dry-season estimate"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC5SS80000000000000009",
+    "column": "prix_usd",
+    "value": "8000",
+    "check": "Fixed price per vehicle for Musanze → Rubavu (4x4); confirm with a Kigali operator quote.",
+    "source": "Operator price list / competitor quotes"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC5SS80000000000000009",
+    "column": "duree_minutes",
+    "value": "90",
+    "check": "Nominal drive time for Musanze → Rubavu; confirm with a driver who runs it weekly.",
+    "source": "Operator / Google Maps dry-season estimate"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC5TRG000000000000000A",
+    "column": "prix_usd",
+    "value": "10500",
+    "check": "Fixed price per vehicle for Musanze → Rubavu (minibus); confirm with a Kigali operator quote.",
+    "source": "Operator price list / competitor quotes"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC5TRG000000000000000A",
+    "column": "duree_minutes",
+    "value": "90",
+    "check": "Nominal drive time for Musanze → Rubavu; confirm with a driver who runs it weekly.",
+    "source": "Operator / Google Maps dry-season estimate"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC5VQR000000000000000B",
+    "column": "prix_usd",
+    "value": "9000",
+    "check": "Fixed price per vehicle for Rubavu → Karongi (4x4); confirm with a Kigali operator quote.",
+    "source": "Operator price list / competitor quotes"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC5VQR000000000000000B",
+    "column": "duree_minutes",
+    "value": "120",
+    "check": "Nominal drive time for Rubavu → Karongi; confirm with a driver who runs it weekly.",
+    "source": "Operator / Google Maps dry-season estimate"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC5WQ0000000000000000C",
+    "column": "prix_usd",
+    "value": "12000",
+    "check": "Fixed price per vehicle for Rubavu → Karongi (minibus); confirm with a Kigali operator quote.",
+    "source": "Operator price list / competitor quotes"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC5WQ0000000000000000C",
+    "column": "duree_minutes",
+    "value": "120",
+    "check": "Nominal drive time for Rubavu → Karongi; confirm with a driver who runs it weekly.",
+    "source": "Operator / Google Maps dry-season estimate"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC5XP8000000000000000D",
+    "column": "prix_usd",
+    "value": "18000",
+    "check": "Fixed price per vehicle for Rubavu → Kigali (4x4); confirm with a Kigali operator quote.",
+    "source": "Operator price list / competitor quotes"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC5XP8000000000000000D",
+    "column": "duree_minutes",
+    "value": "210",
+    "check": "Nominal drive time for Rubavu → Kigali; confirm with a driver who runs it weekly.",
+    "source": "Operator / Google Maps dry-season estimate"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC5YNG000000000000000E",
+    "column": "prix_usd",
+    "value": "23000",
+    "check": "Fixed price per vehicle for Rubavu → Kigali (minibus); confirm with a Kigali operator quote.",
+    "source": "Operator price list / competitor quotes"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC5YNG000000000000000E",
+    "column": "duree_minutes",
+    "value": "210",
+    "check": "Nominal drive time for Rubavu → Kigali; confirm with a driver who runs it weekly.",
+    "source": "Operator / Google Maps dry-season estimate"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC5ZMR000000000000000F",
+    "column": "prix_usd",
+    "value": "11000",
+    "check": "Fixed price per vehicle for Karongi → Nyungwe National Park (4x4); confirm with a Kigali operator quote.",
+    "source": "Operator price list / competitor quotes"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC5ZMR000000000000000F",
+    "column": "duree_minutes",
+    "value": "180",
+    "check": "Nominal drive time for Karongi → Nyungwe National Park; confirm with a driver who runs it weekly.",
+    "source": "Operator / Google Maps dry-season estimate"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC60M0000000000000000G",
+    "column": "prix_usd",
+    "value": "14500",
+    "check": "Fixed price per vehicle for Karongi → Nyungwe National Park (minibus); confirm with a Kigali operator quote.",
+    "source": "Operator price list / competitor quotes"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC60M0000000000000000G",
+    "column": "duree_minutes",
+    "value": "180",
+    "check": "Nominal drive time for Karongi → Nyungwe National Park; confirm with a driver who runs it weekly.",
+    "source": "Operator / Google Maps dry-season estimate"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC61K8000000000000000H",
+    "column": "prix_usd",
+    "value": "17000",
+    "check": "Fixed price per vehicle for Karongi → Kigali (4x4); confirm with a Kigali operator quote.",
+    "source": "Operator price list / competitor quotes"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC61K8000000000000000H",
+    "column": "duree_minutes",
+    "value": "195",
+    "check": "Nominal drive time for Karongi → Kigali; confirm with a driver who runs it weekly.",
+    "source": "Operator / Google Maps dry-season estimate"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC62JG000000000000000J",
+    "column": "prix_usd",
+    "value": "21500",
+    "check": "Fixed price per vehicle for Karongi → Kigali (minibus); confirm with a Kigali operator quote.",
+    "source": "Operator price list / competitor quotes"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC62JG000000000000000J",
+    "column": "duree_minutes",
+    "value": "195",
+    "check": "Nominal drive time for Karongi → Kigali; confirm with a driver who runs it weekly.",
+    "source": "Operator / Google Maps dry-season estimate"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC63HR000000000000000K",
+    "column": "prix_usd",
+    "value": "22000",
+    "check": "Fixed price per vehicle for Kigali → Nyungwe National Park (4x4); confirm with a Kigali operator quote.",
+    "source": "Operator price list / competitor quotes"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC63HR000000000000000K",
+    "column": "duree_minutes",
+    "value": "330",
+    "check": "Nominal drive time for Kigali → Nyungwe National Park; confirm with a driver who runs it weekly.",
+    "source": "Operator / Google Maps dry-season estimate"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC64H0000000000000000M",
+    "column": "prix_usd",
+    "value": "28000",
+    "check": "Fixed price per vehicle for Kigali → Nyungwe National Park (minibus); confirm with a Kigali operator quote.",
+    "source": "Operator price list / competitor quotes"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC64H0000000000000000M",
+    "column": "duree_minutes",
+    "value": "330",
+    "check": "Nominal drive time for Kigali → Nyungwe National Park; confirm with a driver who runs it weekly.",
+    "source": "Operator / Google Maps dry-season estimate"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC65G8000000000000000N",
+    "column": "prix_usd",
+    "value": "22000",
+    "check": "Fixed price per vehicle for Nyungwe National Park → Kigali (4x4); confirm with a Kigali operator quote.",
+    "source": "Operator price list / competitor quotes"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC65G8000000000000000N",
+    "column": "duree_minutes",
+    "value": "330",
+    "check": "Nominal drive time for Nyungwe National Park → Kigali; confirm with a driver who runs it weekly.",
+    "source": "Operator / Google Maps dry-season estimate"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC66FG000000000000000P",
+    "column": "prix_usd",
+    "value": "28000",
+    "check": "Fixed price per vehicle for Nyungwe National Park → Kigali (minibus); confirm with a Kigali operator quote.",
+    "source": "Operator price list / competitor quotes"
+  },
+  {
+    "table": "trajets",
+    "ref": "tjt_01M3TC66FG000000000000000P",
+    "column": "duree_minutes",
+    "value": "330",
+    "check": "Nominal drive time for Nyungwe National Park → Kigali; confirm with a driver who runs it weekly.",
+    "source": "Operator / Google Maps dry-season estimate"
+  },
+  {
+    "table": "permit_types",
+    "ref": "pmt_01M3TC5HZ80000000000000001",
+    "column": "price_usd_foreign",
+    "value": "150000",
+    "check": "Foreign non-resident price for \"Gorilla trekking permit (foreign non-resident)\".",
+    "source": "RDB tourism desk (rdb.rw) / Volcanoes & Nyungwe park office"
+  },
+  {
+    "table": "permit_types",
+    "ref": "pmt_01M3TC5HZ80000000000000001",
+    "column": "daily_quota",
+    "value": "96",
+    "check": "Permits released per day for \"Gorilla trekking permit (foreign non-resident)\".",
+    "source": "RDB tourism desk"
+  },
+  {
+    "table": "permit_types",
+    "ref": "pmt_01M3TC5JYG0000000000000002",
+    "column": "price_usd_foreign",
+    "value": "10000",
+    "check": "Foreign non-resident price for \"Golden monkey trekking permit\".",
+    "source": "RDB tourism desk (rdb.rw) / Volcanoes & Nyungwe park office"
+  },
+  {
+    "table": "permit_types",
+    "ref": "pmt_01M3TC5JYG0000000000000002",
+    "column": "daily_quota",
+    "value": "40",
+    "check": "Permits released per day for \"Golden monkey trekking permit\".",
+    "source": "RDB tourism desk"
+  },
+  {
+    "table": "permit_types",
+    "ref": "pmt_01M3TC5KXR0000000000000003",
+    "column": "price_usd_foreign",
+    "value": "15000",
+    "check": "Foreign non-resident price for \"Chimpanzee trekking permit\".",
+    "source": "RDB tourism desk (rdb.rw) / Volcanoes & Nyungwe park office"
+  },
+  {
+    "table": "permit_types",
+    "ref": "pmt_01M3TC5KXR0000000000000003",
+    "column": "daily_quota",
+    "value": "32",
+    "check": "Permits released per day for \"Chimpanzee trekking permit\".",
+    "source": "RDB tourism desk"
+  },
+  {
+    "table": "parks",
+    "ref": "prk_01M3TC5HZ80000000000000001",
+    "column": "entry_fee_usd",
+    "value": "10000",
+    "check": "Park entry fee per person for Volcanoes National Park.",
+    "source": "RDB / park gate"
+  },
+  {
+    "table": "parks",
+    "ref": "prk_01M3TC5HZ80000000000000001",
+    "column": "opening_hours",
+    "value": "06:00-18:00 (treks depart 07:00)",
+    "check": "Gate and trek departure hours for Volcanoes National Park.",
+    "source": "Park office"
+  },
+  {
+    "table": "parks",
+    "ref": "prk_01M3TC5JYG0000000000000002",
+    "column": "entry_fee_usd",
+    "value": "10000",
+    "check": "Park entry fee per person for Nyungwe National Park.",
+    "source": "RDB / park gate"
+  },
+  {
+    "table": "parks",
+    "ref": "prk_01M3TC5JYG0000000000000002",
+    "column": "opening_hours",
+    "value": "06:00-17:00 (chimp treks depart 05:30)",
+    "check": "Gate and trek departure hours for Nyungwe National Park.",
+    "source": "Park office"
+  },
+  {
+    "table": "parks",
+    "ref": "prk_01M3TC5KXR0000000000000003",
+    "column": "entry_fee_usd",
+    "value": "10000",
+    "check": "Park entry fee per person for Akagera National Park.",
+    "source": "RDB / park gate"
+  },
+  {
+    "table": "parks",
+    "ref": "prk_01M3TC5KXR0000000000000003",
+    "column": "opening_hours",
+    "value": "06:00-18:00 (gates close 17:00)",
+    "check": "Gate and trek departure hours for Akagera National Park.",
+    "source": "Park office"
+  },
+  {
+    "table": "activities",
+    "ref": "act_01M3TC5HZ80000000000000001",
+    "column": "price_usd_per_person",
+    "value": "150000",
+    "check": "Partner cost per participant for Gorilla trekking (Volcanoes, Kinigi) (permit price where a permit is required).",
+    "source": "RDB / activity operator"
+  },
+  {
+    "table": "activities",
+    "ref": "act_01M3TC5JYG0000000000000002",
+    "column": "price_usd_per_person",
+    "value": "10000",
+    "check": "Partner cost per participant for Golden monkey trekking (permit price where a permit is required).",
+    "source": "RDB / activity operator"
+  },
+  {
+    "table": "activities",
+    "ref": "act_01M3TC5KXR0000000000000003",
+    "column": "price_usd_per_person",
+    "value": "7500",
+    "check": "Partner cost per participant for Dian Fossey tomb hike (permit price where a permit is required).",
+    "source": "RDB / activity operator"
+  },
+  {
+    "table": "activities",
+    "ref": "act_01M3TC5MX00000000000000004",
+    "column": "price_usd_per_person",
+    "value": "15000",
+    "check": "Partner cost per participant for Chimpanzee trekking (Nyungwe) (permit price where a permit is required).",
+    "source": "RDB / activity operator"
+  },
+  {
+    "table": "activities",
+    "ref": "act_01M3TC5NW80000000000000005",
+    "column": "price_usd_per_person",
+    "value": "6000",
+    "check": "Partner cost per participant for Nyungwe canopy walkway (permit price where a permit is required).",
+    "source": "RDB / activity operator"
+  },
+  {
+    "table": "activities",
+    "ref": "act_01M3TC5PVG0000000000000006",
+    "column": "price_usd_per_person",
+    "value": "7500",
+    "check": "Partner cost per participant for Akagera game drive (north loop) (permit price where a permit is required).",
+    "source": "RDB / activity operator"
+  },
+  {
+    "table": "activities",
+    "ref": "act_01M3TC5QTR0000000000000007",
+    "column": "price_usd_per_person",
+    "value": "4000",
+    "check": "Partner cost per participant for Lake Ihema boat trip (permit price where a permit is required).",
+    "source": "RDB / activity operator"
+  },
+  {
+    "table": "activities",
+    "ref": "act_01M3TC5RT00000000000000008",
+    "column": "price_usd_per_person",
+    "value": "3500",
+    "check": "Partner cost per participant for Lake Kivu sunset boat trip (permit price where a permit is required).",
+    "source": "RDB / activity operator"
+  },
+  {
+    "table": "activities",
+    "ref": "act_01M3TC5SS80000000000000009",
+    "column": "price_usd_per_person",
+    "value": "5000",
+    "check": "Partner cost per participant for Kigali city tour (Kimironko, Nyamirambo, Kandt House) (permit price where a permit is required).",
+    "source": "RDB / activity operator"
+  },
+  {
+    "table": "activities",
+    "ref": "act_01M3TC5TRG000000000000000A",
+    "column": "price_usd_per_person",
+    "value": "0",
+    "check": "Partner cost per participant for Kigali Genocide Memorial visit (permit price where a permit is required).",
+    "source": "RDB / activity operator"
+  },
+  {
+    "table": "activities",
+    "ref": "act_01M3TC5VQR000000000000000B",
+    "column": "price_usd_per_person",
+    "value": "2500",
+    "check": "Partner cost per participant for Karongi coffee washing station visit (permit price where a permit is required).",
+    "source": "RDB / activity operator"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC5HZ80000000000000001",
+    "column": "price_per_night_usd",
+    "value": "6500",
+    "check": "Net per-room nightly rate for Kigali City Rooms (demo) (fictional name, demo rate).",
+    "source": "Partner rate sheet"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC5HZ80000000000000001",
+    "column": "commission_pct",
+    "value": "12",
+    "check": "Commission agreed with Kigali City Rooms (demo).",
+    "source": "Partner contract"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC5JYG0000000000000002",
+    "column": "price_per_night_usd",
+    "value": "15000",
+    "check": "Net per-room nightly rate for Kigali Heights Hotel (demo) (fictional name, demo rate).",
+    "source": "Partner rate sheet"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC5JYG0000000000000002",
+    "column": "commission_pct",
+    "value": "15",
+    "check": "Commission agreed with Kigali Heights Hotel (demo).",
+    "source": "Partner contract"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC5KXR0000000000000003",
+    "column": "price_per_night_usd",
+    "value": "38000",
+    "check": "Net per-room nightly rate for Nyarutarama Grand Hotel (demo) (fictional name, demo rate).",
+    "source": "Partner rate sheet"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC5KXR0000000000000003",
+    "column": "commission_pct",
+    "value": "18",
+    "check": "Commission agreed with Nyarutarama Grand Hotel (demo).",
+    "source": "Partner contract"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC5MX00000000000000004",
+    "column": "price_per_night_usd",
+    "value": "7000",
+    "check": "Net per-room nightly rate for Kinigi Hills Guesthouse (demo) (fictional name, demo rate).",
+    "source": "Partner rate sheet"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC5MX00000000000000004",
+    "column": "commission_pct",
+    "value": "12",
+    "check": "Commission agreed with Kinigi Hills Guesthouse (demo).",
+    "source": "Partner contract"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC5NW80000000000000005",
+    "column": "price_per_night_usd",
+    "value": "18000",
+    "check": "Net per-room nightly rate for Volcano View Lodge (demo) (fictional name, demo rate).",
+    "source": "Partner rate sheet"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC5NW80000000000000005",
+    "column": "commission_pct",
+    "value": "15",
+    "check": "Commission agreed with Volcano View Lodge (demo).",
+    "source": "Partner contract"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC5PVG0000000000000006",
+    "column": "price_per_night_usd",
+    "value": "55000",
+    "check": "Net per-room nightly rate for Virunga Crest Lodge (demo) (fictional name, demo rate).",
+    "source": "Partner rate sheet"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC5PVG0000000000000006",
+    "column": "commission_pct",
+    "value": "18",
+    "check": "Commission agreed with Virunga Crest Lodge (demo).",
+    "source": "Partner contract"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC5QTR0000000000000007",
+    "column": "price_per_night_usd",
+    "value": "6000",
+    "check": "Net per-room nightly rate for Kivu Shore Guesthouse (demo) (fictional name, demo rate).",
+    "source": "Partner rate sheet"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC5QTR0000000000000007",
+    "column": "commission_pct",
+    "value": "12",
+    "check": "Commission agreed with Kivu Shore Guesthouse (demo).",
+    "source": "Partner contract"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC5RT00000000000000008",
+    "column": "price_per_night_usd",
+    "value": "14000",
+    "check": "Net per-room nightly rate for Lake Kivu Breeze Hotel (demo) (fictional name, demo rate).",
+    "source": "Partner rate sheet"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC5RT00000000000000008",
+    "column": "commission_pct",
+    "value": "15",
+    "check": "Commission agreed with Lake Kivu Breeze Hotel (demo).",
+    "source": "Partner contract"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC5SS80000000000000009",
+    "column": "price_per_night_usd",
+    "value": "32000",
+    "check": "Net per-room nightly rate for Rubavu Bay Resort (demo) (fictional name, demo rate).",
+    "source": "Partner rate sheet"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC5SS80000000000000009",
+    "column": "commission_pct",
+    "value": "18",
+    "check": "Commission agreed with Rubavu Bay Resort (demo).",
+    "source": "Partner contract"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC5TRG000000000000000A",
+    "column": "price_per_night_usd",
+    "value": "5500",
+    "check": "Net per-room nightly rate for Karongi Lakeside Rooms (demo) (fictional name, demo rate).",
+    "source": "Partner rate sheet"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC5TRG000000000000000A",
+    "column": "commission_pct",
+    "value": "12",
+    "check": "Commission agreed with Karongi Lakeside Rooms (demo).",
+    "source": "Partner contract"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC5VQR000000000000000B",
+    "column": "price_per_night_usd",
+    "value": "12000",
+    "check": "Net per-room nightly rate for Kibuye Hills Hotel (demo) (fictional name, demo rate).",
+    "source": "Partner rate sheet"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC5VQR000000000000000B",
+    "column": "commission_pct",
+    "value": "15",
+    "check": "Commission agreed with Kibuye Hills Hotel (demo).",
+    "source": "Partner contract"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC5WQ0000000000000000C",
+    "column": "price_per_night_usd",
+    "value": "9000",
+    "check": "Net per-room nightly rate for Nyungwe Forest Cottages (demo) (fictional name, demo rate).",
+    "source": "Partner rate sheet"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC5WQ0000000000000000C",
+    "column": "commission_pct",
+    "value": "12",
+    "check": "Commission agreed with Nyungwe Forest Cottages (demo).",
+    "source": "Partner contract"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC5XP8000000000000000D",
+    "column": "price_per_night_usd",
+    "value": "19000",
+    "check": "Net per-room nightly rate for Canopy Ridge Lodge (demo) (fictional name, demo rate).",
+    "source": "Partner rate sheet"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC5XP8000000000000000D",
+    "column": "commission_pct",
+    "value": "15",
+    "check": "Commission agreed with Canopy Ridge Lodge (demo).",
+    "source": "Partner contract"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC5YNG000000000000000E",
+    "column": "price_per_night_usd",
+    "value": "45000",
+    "check": "Net per-room nightly rate for Nyungwe Mist Lodge (demo) (fictional name, demo rate).",
+    "source": "Partner rate sheet"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC5YNG000000000000000E",
+    "column": "commission_pct",
+    "value": "18",
+    "check": "Commission agreed with Nyungwe Mist Lodge (demo).",
+    "source": "Partner contract"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC5ZMR000000000000000F",
+    "column": "price_per_night_usd",
+    "value": "11000",
+    "check": "Net per-room nightly rate for Akagera Tented Camp (demo) (fictional name, demo rate).",
+    "source": "Partner rate sheet"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC5ZMR000000000000000F",
+    "column": "commission_pct",
+    "value": "12",
+    "check": "Commission agreed with Akagera Tented Camp (demo).",
+    "source": "Partner contract"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC60M0000000000000000G",
+    "column": "price_per_night_usd",
+    "value": "24000",
+    "check": "Net per-room nightly rate for Akagera Plains Lodge (demo) (fictional name, demo rate).",
+    "source": "Partner rate sheet"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC60M0000000000000000G",
+    "column": "commission_pct",
+    "value": "15",
+    "check": "Commission agreed with Akagera Plains Lodge (demo).",
+    "source": "Partner contract"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC61K8000000000000000H",
+    "column": "price_per_night_usd",
+    "value": "60000",
+    "check": "Net per-room nightly rate for Kazinga Hill Lodge (demo) (fictional name, demo rate).",
+    "source": "Partner rate sheet"
+  },
+  {
+    "table": "accommodations",
+    "ref": "acc_01M3TC61K8000000000000000H",
+    "column": "commission_pct",
+    "value": "18",
+    "check": "Commission agreed with Kazinga Hill Lodge (demo).",
+    "source": "Partner contract"
+  },
+  {
+    "table": "guides",
+    "ref": "gde_01M3TC5HZ80000000000000001",
+    "column": "daily_rate_usd",
+    "value": "30000",
+    "check": "Guide day rate for Emmanuel Rwema.",
+    "source": "Guide agreement"
+  },
+  {
+    "table": "guides",
+    "ref": "gde_01M3TC5JYG0000000000000002",
+    "column": "daily_rate_usd",
+    "value": "28000",
+    "check": "Guide day rate for Solange Ingabire.",
+    "source": "Guide agreement"
+  },
+  {
+    "table": "guides",
+    "ref": "gde_01M3TC5KXR0000000000000003",
+    "column": "daily_rate_usd",
+    "value": "30000",
+    "check": "Guide day rate for Fabrice Mugisha.",
+    "source": "Guide agreement"
+  },
+  {
+    "table": "guides",
+    "ref": "gde_01M3TC5MX00000000000000004",
+    "column": "daily_rate_usd",
+    "value": "25000",
+    "check": "Guide day rate for Diane Uwimana.",
+    "source": "Guide agreement"
+  },
+  {
+    "table": "trips",
+    "ref": "trp_01M3TC5HZ80000000000000001",
+    "column": "arrival_at",
+    "value": "2026-12-05T11:20:00.000Z",
+    "check": "Arrival flight QR 1385 (Doha → Kigali) landing time on 5 December 2026.",
+    "source": "Airline schedule / Qatar Airways"
+  },
+  {
+    "table": "settings",
+    "ref": "set_01M3TC5JYG0000000000000002",
+    "column": "value",
+    "value": "18",
+    "check": "Rwanda VAT rate applied to tourism services: 18 % at the time of writing.",
+    "source": "Rwanda Revenue Authority"
+  }
+]

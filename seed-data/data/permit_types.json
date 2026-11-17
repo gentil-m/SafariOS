@@ -1,0 +1,41 @@
+[
+  {
+    "ref": "pmt_01M3TC5HZ80000000000000001",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "_verify": true,
+    "name": "Gorilla trekking permit (foreign non-resident)",
+    "park_ref": "prk_01M3TC5HZ80000000000000001",
+    "price_usd_foreign": 150000,
+    "daily_quota": 96,
+    "min_age": 15,
+    "notes": "RDB permit, sold per person per trek day. Minimum age 15. Photo ID with date of birth is checked at Kinigi; a cold or fever means the ranger refuses the trek (no refund)."
+  },
+  {
+    "ref": "pmt_01M3TC5JYG0000000000000002",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "_verify": true,
+    "name": "Golden monkey trekking permit",
+    "park_ref": "prk_01M3TC5HZ80000000000000001",
+    "price_usd_foreign": 10000,
+    "daily_quota": 40,
+    "min_age": 12,
+    "notes": "RDB permit for the golden monkey troops on the Volcanoes slopes. Minimum age 12. Shorter and easier than the gorilla trek."
+  },
+  {
+    "ref": "pmt_01M3TC5KXR0000000000000003",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "_verify": true,
+    "name": "Chimpanzee trekking permit",
+    "park_ref": "prk_01M3TC5JYG0000000000000002",
+    "price_usd_foreign": 15000,
+    "daily_quota": 32,
+    "min_age": 12,
+    "notes": "RDB permit for Nyungwe. Two groups of 8 per morning; the trek can last 3–5 h through steep forest. Minimum age 12."
+  }
+]

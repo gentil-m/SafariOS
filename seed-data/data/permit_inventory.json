@@ -1,0 +1,167 @@
+[
+  {
+    "ref": "pin_01M3TC5HZ80000000000000001",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "permit_type_ref": "pmt_01M3TC5HZ80000000000000001",
+    "date": "2026-12-06",
+    "total": 96,
+    "held": 2,
+    "sold": 14
+  },
+  {
+    "ref": "pin_01M3TC5JYG0000000000000002",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "permit_type_ref": "pmt_01M3TC5HZ80000000000000001",
+    "date": "2026-12-07",
+    "total": 96,
+    "held": 0,
+    "sold": 22
+  },
+  {
+    "ref": "pin_01M3TC5KXR0000000000000003",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "permit_type_ref": "pmt_01M3TC5HZ80000000000000001",
+    "date": "2026-12-19",
+    "total": 96,
+    "held": 0,
+    "sold": 11
+  },
+  {
+    "ref": "pin_01M3TC5MX00000000000000004",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "permit_type_ref": "pmt_01M3TC5HZ80000000000000001",
+    "date": "2027-01-12",
+    "total": 96,
+    "held": 0,
+    "sold": 4
+  },
+  {
+    "ref": "pin_01M3TC5NW80000000000000005",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "permit_type_ref": "pmt_01M3TC5JYG0000000000000002",
+    "date": "2026-12-06",
+    "total": 40,
+    "held": 0,
+    "sold": 6
+  },
+  {
+    "ref": "pin_01M3TC5PVG0000000000000006",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "permit_type_ref": "pmt_01M3TC5JYG0000000000000002",
+    "date": "2026-12-07",
+    "total": 40,
+    "held": 0,
+    "sold": 9
+  },
+  {
+    "ref": "pin_01M3TC5QTR0000000000000007",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "permit_type_ref": "pmt_01M3TC5KXR0000000000000003",
+    "date": "2026-12-14",
+    "total": 32,
+    "held": 2,
+    "sold": 8
+  },
+  {
+    "ref": "pin_01M3TC5RT00000000000000008",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "permit_type_ref": "pmt_01M3TC5KXR0000000000000003",
+    "date": "2026-12-15",
+    "total": 32,
+    "held": 0,
+    "sold": 12
+  },
+  {
+    "ref": "pin_01M3TC5SS80000000000000009",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "permit_type_ref": "pmt_01M3TC5KXR0000000000000003",
+    "date": "2026-12-16",
+    "total": 32,
+    "held": 0,
+    "sold": 5
+  },
+  {
+    "ref": "pin_01M3TC5TRG000000000000000A",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "permit_type_ref": "pmt_01M3TC5HZ80000000000000001",
+    "date": "2026-11-25",
+    "total": 96,
+    "held": 0,
+    "sold": 18
+  },
+  {
+    "ref": "pin_01M3TC5VQR000000000000000B",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "permit_type_ref": "pmt_01M3TC5HZ80000000000000001",
+    "date": "2026-11-26",
+    "total": 96,
+    "held": 0,
+    "sold": 20
+  },
+  {
+    "ref": "pin_01M3TC5WQ0000000000000000C",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "permit_type_ref": "pmt_01M3TC5KXR0000000000000003",
+    "date": "2026-10-21",
+    "total": 32,
+    "held": 0,
+    "sold": 30
+  },
+  {
+    "ref": "pin_01M3TC5XP8000000000000000D",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "permit_type_ref": "pmt_01M3TC5HZ80000000000000001",
+    "date": "2026-12-20",
+    "total": 96,
+    "held": 2,
+    "sold": 19
+  },
+  {
+    "ref": "pin_01M3TC5YNG000000000000000E",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "permit_type_ref": "pmt_01M3TC5HZ80000000000000001",
+    "date": "2026-11-27",
+    "total": 96,
+    "held": 2,
+    "sold": 12
+  },
+  {
+    "ref": "pin_01M3TC5ZMR000000000000000F",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "permit_type_ref": "pmt_01M3TC5HZ80000000000000001",
+    "date": "2026-12-21",
+    "total": 96,
+    "held": 0,
+    "sold": 96
+  }
+]

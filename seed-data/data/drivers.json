@@ -1,0 +1,57 @@
+[
+  {
+    "ref": "drv_01M3TC5HZ80000000000000001",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "name": "Jean-Baptiste Nkurunziza",
+    "phone": "+250 788 451 102",
+    "languages": "English, French, Kinyarwanda",
+    "status": "available",
+    "home_base": "loc_01M3TC5HZ80000000000000001"
+  },
+  {
+    "ref": "drv_01M3TC5JYG0000000000000002",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "name": "Alice Mukamana",
+    "phone": "+250 788 451 217",
+    "languages": "English, Kinyarwanda, Swahili",
+    "status": "available",
+    "home_base": "loc_01M3TC5KXR0000000000000003"
+  },
+  {
+    "ref": "drv_01M3TC5KXR0000000000000003",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "name": "Eric Habimana",
+    "phone": "+250 788 451 338",
+    "languages": "English, French, Kinyarwanda",
+    "status": "available",
+    "home_base": "loc_01M3TC5HZ80000000000000001"
+  },
+  {
+    "ref": "drv_01M3TC5MX00000000000000004",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "name": "Claudine Uwase",
+    "phone": "+250 788 451 449",
+    "languages": "English, Kinyarwanda",
+    "status": "on_trip",
+    "home_base": "loc_01M3TC5NW80000000000000005"
+  },
+  {
+    "ref": "drv_01M3TC5NW80000000000000005",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "name": "Patrick Nshimiyimana",
+    "phone": "+250 788 451 550",
+    "languages": "English, Swahili, Kinyarwanda",
+    "status": "off_duty",
+    "home_base": "loc_01M3TC5HZ80000000000000001"
+  }
+]

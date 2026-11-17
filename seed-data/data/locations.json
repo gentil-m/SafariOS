@@ -1,0 +1,122 @@
+[
+  {
+    "ref": "loc_01M3TC5HZ80000000000000001",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "name": "Kigali",
+    "region": "Kigali City",
+    "kind": "city",
+    "lat": -1.9441,
+    "lng": 30.0619,
+    "description": "The capital: clean, green hills, the Genocide Memorial and the best restaurants in the country."
+  },
+  {
+    "ref": "loc_01M3TC5JYG0000000000000002",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "name": "Kigali International Airport (KGL)",
+    "region": "Kigali City",
+    "kind": "city",
+    "lat": -1.9686,
+    "lng": 30.1395,
+    "description": "The only international airport of Rwanda, 15 km east of the city centre."
+  },
+  {
+    "ref": "loc_01M3TC5KXR0000000000000003",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "name": "Musanze",
+    "region": "Northern Province",
+    "kind": "city",
+    "lat": -1.4998,
+    "lng": 29.6348,
+    "description": "Formerly Ruhengeri: the gateway town for gorilla trekking in Volcanoes National Park."
+  },
+  {
+    "ref": "loc_01M3TC5MX00000000000000004",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "name": "Volcanoes National Park",
+    "region": "Northern Province",
+    "kind": "park",
+    "lat": -1.4675,
+    "lng": 29.4925,
+    "description": "Five volcanoes, bamboo forest and the mountain gorillas. Treks leave Kinigi at dawn."
+  },
+  {
+    "ref": "loc_01M3TC5NW80000000000000005",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "name": "Rubavu",
+    "region": "Western Province",
+    "kind": "city",
+    "lat": -1.6792,
+    "lng": 29.2564,
+    "description": "Lake Kivu in the north (Gisenyi): sandy beach, warm water, views of the Nyiragongo volcano."
+  },
+  {
+    "ref": "loc_01M3TC5PVG0000000000000006",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "name": "Karongi",
+    "region": "Western Province",
+    "kind": "city",
+    "lat": -2.0625,
+    "lng": 29.3481,
+    "description": "Lake Kivu in the centre (Kibuye): peace, coffee, and the road to Nyungwe to the south."
+  },
+  {
+    "ref": "loc_01M3TC5QTR0000000000000007",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "name": "Nyungwe National Park",
+    "region": "Western Province",
+    "kind": "park",
+    "lat": -2.4803,
+    "lng": 29.1947,
+    "description": "One of Africa’s oldest rainforests: chimpanzees, colobus, and the canopy walkway."
+  },
+  {
+    "ref": "loc_01M3TC5RT00000000000000008",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "name": "Akagera National Park",
+    "region": "Eastern Province",
+    "kind": "park",
+    "lat": -1.8833,
+    "lng": 30.6667,
+    "description": "Savannah and wetlands on the Tanzanian border: Big Five game drives and Lake Ihema boats."
+  },
+  {
+    "ref": "loc_01M3TC5SS80000000000000009",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "name": "Huye",
+    "region": "Southern Province",
+    "kind": "city",
+    "lat": -2.5967,
+    "lng": 29.7394,
+    "description": "University town (formerly Butare) with the Ethnographic Museum and the road to Nyungwe."
+  },
+  {
+    "ref": "loc_01M3TC5TRG000000000000000A",
+    "created_at": "2026-11-10T06:00:00.000Z",
+    "updated_at": "2026-11-10T06:00:00.000Z",
+    "source": "seed",
+    "name": "Rubavu–Goma border",
+    "region": "Western Province",
+    "kind": "border",
+    "lat": -1.6788,
+    "lng": 29.2203,
+    "description": "Road border crossing into the Democratic Republic of the Congo. Not a route we sell."
+  }
+]
