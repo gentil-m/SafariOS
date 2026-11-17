@@ -1,0 +1,539 @@
+{
+  "namespace": "safari-os",
+  "sdk": "0.167.0",
+  "summary": "Operator workspace for a Rwanda tour operator: trips, resources, partners, route pricing, finance, customers and agent activity.",
+  "scopes": ["inbound"],
+  "search": {
+    "label": "{title}",
+    "link": "/trips/{ref}",
+    "icon": "route"
+  },
+  "actions": [
+    {
+      "name": "list_trips",
+      "title": "List trips",
+      "description": "Lists the trip files of the operator with status, channel, dates and traveller count. Optionally filters by status (draft, quoted, accepted, confirmed, in_progress, completed, cancelled).",
+      "risk": "read",
+      "via": {
+        "table": "trips",
+        "operation": "list",
+        "fields": {
+          "ref": "ref",
+          "title": "title",
+          "status": "status",
+          "channel": "channel",
+          "customer_ref": "customer_ref",
+          "start_date": "start_date",
+          "end_date": "end_date",
+          "pax": "pax"
+        },
+        "filters": ["status"]
+      },
+      "parameters": {"type": "object", "properties": {}}
+    },
+    {
+      "name": "get_trip",
+      "title": "Open one trip",
+      "description": "Reads one trip file by its ref: status, dates, traveller count, channel, original request text and the current quote ref.",
+      "risk": "read",
+      "via": {
+        "table": "trips",
+        "operation": "get",
+        "fields": {
+          "ref": "ref",
+          "title": "title",
+          "status": "status",
+          "channel": "channel",
+          "customer_ref": "customer_ref",
+          "start_date": "start_date",
+          "end_date": "end_date",
+          "pax": "pax",
+          "budget_usd": "budget_usd",
+          "request_text": "request_text",
+          "current_quote_ref": "current_quote_ref",
+          "flight_number": "flight_number",
+          "arrival_at": "arrival_at"
+        },
+        "key": "ref"
+      },
+      "parameters": {"type": "object", "properties": {}}
+    },
+    {
+      "name": "update_trip",
+      "title": "Update a trip file",
+      "description": "Changes the status, dates, traveller count or arrival details of an existing trip, addressed by its ref. Money is never changed here.",
+      "risk": "write",
+      "via": {
+        "table": "trips",
+        "operation": "update",
+        "fields": {
+          "ref": "ref",
+          "title": "title",
+          "status": "status",
+          "start_date": "start_date",
+          "end_date": "end_date",
+          "pax": "pax",
+          "flight_number": "flight_number",
+          "arrival_at": "arrival_at"
+        },
+        "key": "ref"
+      },
+      "parameters": {"type": "object", "properties": {}},
+      "confirm": "Update trip {ref}?"
+    },
+    {
+      "name": "list_trip_steps",
+      "title": "List the day-by-day steps",
+      "description": "Lists the steps of a trip in day and sequence order: transfers, activities and nights, with their assigned vehicle, driver, guide and room count.",
+      "risk": "read",
+      "via": {
+        "table": "trip_steps",
+        "operation": "list",
+        "fields": {
+          "ref": "ref",
+          "trip_ref": "trip_ref",
+          "day": "day",
+          "seq": "seq",
+          "kind": "kind",
+          "start_at": "start_at",
+          "end_at": "end_at",
+          "trajet_ref": "trajet_ref",
+          "activity_ref": "activity_ref",
+          "accommodation_ref": "accommodation_ref",
+          "vehicle_ref": "vehicle_ref",
+          "driver_ref": "driver_ref",
+          "guide_ref": "guide_ref",
+          "rooms": "rooms",
+          "status": "status"
+        },
+        "filters": ["trip_ref"]
+      },
+      "parameters": {"type": "object", "properties": {}}
+    },
+    {
+      "name": "list_bookings",
+      "title": "List bookings and holds",
+      "description": "Lists the holds and reservations of the operator: what is held (room, permit, vehicle, driver, guide), for which trip and dates, and the partner cost and commission.",
+      "risk": "read",
+      "via": {
+        "table": "bookings",
+        "operation": "list",
+        "fields": {
+          "ref": "ref",
+          "trip_ref": "trip_ref",
+          "kind": "kind",
+          "resource_ref": "resource_ref",
+          "date_from": "date_from",
+          "date_to": "date_to",
+          "qty": "qty",
+          "status": "status",
+          "partner_cost_usd": "partner_cost_usd",
+          "commission_usd": "commission_usd"
+        },
+        "filters": ["status", "trip_ref"]
+      },
+      "parameters": {"type": "object", "properties": {}}
+    },
+    {
+      "name": "list_vehicles",
+      "title": "List the fleet",
+      "description": "Lists the vehicles with plate, model, category, seats and availability status (available, maintenance, broken).",
+      "risk": "read",
+      "via": {
+        "table": "vehicles",
+        "operation": "list",
+        "fields": {
+          "ref": "ref",
+          "plate": "plate",
+          "model": "model",
+          "type": "type",
+          "seats": "seats",
+          "status": "status",
+          "notes": "notes"
+        },
+        "filters": ["status"]
+      },
+      "parameters": {"type": "object", "properties": {}}
+    },
+    {
+      "name": "update_vehicle",
+      "title": "Update a vehicle",
+      "description": "Changes the availability status or the maintenance notes of one vehicle, addressed by its ref.",
+      "risk": "write",
+      "via": {
+        "table": "vehicles",
+        "operation": "update",
+        "fields": {
+          "ref": "ref",
+          "status": "status",
+          "notes": "notes"
+        },
+        "key": "ref"
+      },
+      "parameters": {"type": "object", "properties": {}},
+      "confirm": "Update vehicle {ref}?"
+    },
+    {
+      "name": "list_drivers",
+      "title": "List drivers",
+      "description": "Lists the drivers with phone, spoken languages, availability status and home base.",
+      "risk": "read",
+      "via": {
+        "table": "drivers",
+        "operation": "list",
+        "fields": {
+          "ref": "ref",
+          "name": "name",
+          "phone": "phone",
+          "languages": "languages",
+          "status": "status",
+          "home_base": "home_base"
+        },
+        "filters": ["status"]
+      },
+      "parameters": {"type": "object", "properties": {}}
+    },
+    {
+      "name": "list_guides",
+      "title": "List guides",
+      "description": "Lists the guides with phone, languages, specialties, park certifications, day rate and availability.",
+      "risk": "read",
+      "via": {
+        "table": "guides",
+        "operation": "list",
+        "fields": {
+          "ref": "ref",
+          "name": "name",
+          "phone": "phone",
+          "languages": "languages",
+          "specialties": "specialties",
+          "parks_certified": "parks_certified",
+          "daily_rate_usd": "daily_rate_usd",
+          "status": "status"
+        },
+        "filters": ["status"]
+      },
+      "parameters": {"type": "object", "properties": {}}
+    },
+    {
+      "name": "list_customers",
+      "title": "List customers",
+      "description": "Lists the customer files with email, phone, country and the channel that brought them in.",
+      "risk": "read",
+      "via": {
+        "table": "customers",
+        "operation": "list",
+        "fields": {
+          "ref": "ref",
+          "name": "name",
+          "email": "email",
+          "phone": "phone",
+          "country": "country",
+          "first_source": "first_source"
+        },
+        "filters": ["first_source"]
+      },
+      "parameters": {"type": "object", "properties": {}}
+    },
+    {
+      "name": "get_customer",
+      "title": "Open one customer",
+      "description": "Reads one customer file by its ref, including recorded preferences and internal notes.",
+      "risk": "read",
+      "via": {
+        "table": "customers",
+        "operation": "get",
+        "fields": {
+          "ref": "ref",
+          "name": "name",
+          "email": "email",
+          "phone": "phone",
+          "country": "country",
+          "preferences": "preferences",
+          "notes": "notes",
+          "first_source": "first_source"
+        },
+        "key": "ref"
+      },
+      "parameters": {"type": "object", "properties": {}}
+    },
+    {
+      "name": "list_invoices",
+      "title": "List invoices",
+      "description": "Lists the invoices with number, trip, amount in US cents, due date and status. Filter by status to find the overdue ones.",
+      "risk": "read",
+      "via": {
+        "table": "invoices",
+        "operation": "list",
+        "fields": {
+          "ref": "ref",
+          "trip_ref": "trip_ref",
+          "quote_ref": "quote_ref",
+          "number": "number",
+          "amount_usd": "amount_usd",
+          "due_date": "due_date",
+          "status": "status"
+        },
+        "filters": ["status"]
+      },
+      "parameters": {"type": "object", "properties": {}}
+    },
+    {
+      "name": "update_invoice",
+      "title": "Update an invoice",
+      "description": "Changes the due date or the status of one invoice, addressed by its ref. The amount is never changed here.",
+      "risk": "write",
+      "via": {
+        "table": "invoices",
+        "operation": "update",
+        "fields": {
+          "ref": "ref",
+          "due_date": "due_date",
+          "status": "status"
+        },
+        "key": "ref"
+      },
+      "parameters": {"type": "object", "properties": {}},
+      "confirm": "Update invoice {ref}?"
+    },
+    {
+      "name": "list_payments",
+      "title": "List payments",
+      "description": "Lists the recorded payments with trip, invoice, amount in US cents, method, provider and status.",
+      "risk": "read",
+      "via": {
+        "table": "payments",
+        "operation": "list",
+        "fields": {
+          "ref": "ref",
+          "trip_ref": "trip_ref",
+          "invoice_ref": "invoice_ref",
+          "amount_usd": "amount_usd",
+          "method": "method",
+          "provider": "provider",
+          "status": "status"
+        },
+        "filters": ["status"]
+      },
+      "parameters": {"type": "object", "properties": {}}
+    },
+    {
+      "name": "list_trajets",
+      "title": "List route prices",
+      "description": "Lists the fixed route prices the operator sells, with drive time, vehicle type, price per vehicle in US cents, tourist notes and the active and on-quote flags.",
+      "risk": "read",
+      "via": {
+        "table": "trajets",
+        "operation": "list",
+        "fields": {
+          "ref": "ref",
+          "depart": "depart",
+          "arrivee": "arrivee",
+          "duree_minutes": "duree_minutes",
+          "type_vehicule": "type_vehicule",
+          "prix_usd": "prix_usd",
+          "notes_touriste": "notes_touriste",
+          "actif": "actif",
+          "sur_devis": "sur_devis"
+        },
+        "filters": ["actif"]
+      },
+      "parameters": {"type": "object", "properties": {}}
+    },
+    {
+      "name": "create_trajet",
+      "title": "Add a route price",
+      "description": "Adds one fixed route price: departure, arrival, drive time in minutes, vehicle type, price per vehicle in US cents, tourist notes and the active and on-quote flags.",
+      "risk": "write",
+      "via": {
+        "table": "trajets",
+        "operation": "create",
+        "fields": {
+          "depart": "depart",
+          "arrivee": "arrivee",
+          "duree_minutes": "duree_minutes",
+          "type_vehicule": "type_vehicule",
+          "prix_usd": "prix_usd",
+          "notes_touriste": "notes_touriste",
+          "actif": "actif",
+          "sur_devis": "sur_devis"
+        }
+      },
+      "parameters": {"type": "object", "properties": {}},
+      "confirm": "Add a route price from {depart} to {arrivee}?"
+    },
+    {
+      "name": "update_trajet",
+      "title": "Update a route price",
+      "description": "Changes the price, drive time, tourist notes or the active and on-quote flags of one route, addressed by its ref.",
+      "risk": "write",
+      "via": {
+        "table": "trajets",
+        "operation": "update",
+        "fields": {
+          "ref": "ref",
+          "duree_minutes": "duree_minutes",
+          "prix_usd": "prix_usd",
+          "notes_touriste": "notes_touriste",
+          "actif": "actif",
+          "sur_devis": "sur_devis"
+        },
+        "key": "ref"
+      },
+      "parameters": {"type": "object", "properties": {}},
+      "confirm": "Update route {ref}?"
+    },
+    {
+      "name": "list_incidents",
+      "title": "List incidents",
+      "description": "Lists the incidents of the trips with type (flight delay, vehicle breakdown, park closed), status and the resolution summary.",
+      "risk": "read",
+      "via": {
+        "table": "incidents",
+        "operation": "list",
+        "fields": {
+          "ref": "ref",
+          "trip_ref": "trip_ref",
+          "type": "type",
+          "status": "status",
+          "resolution_summary": "resolution_summary"
+        },
+        "filters": ["status"]
+      },
+      "parameters": {"type": "object", "properties": {}}
+    },
+    {
+      "name": "list_agent_orders",
+      "title": "List agent orders",
+      "description": "Lists the changes the agents requested on existing rows, with agent, target table and ref, risk, status and the reason given. Filter by status to find the pending ones.",
+      "risk": "read",
+      "via": {
+        "table": "agent_orders",
+        "operation": "list",
+        "fields": {
+          "ref": "ref",
+          "run_id": "run_id",
+          "agent": "agent",
+          "op": "op",
+          "table_alias": "table_alias",
+          "target_ref": "target_ref",
+          "reason": "reason",
+          "risk": "risk",
+          "status": "status"
+        },
+        "filters": ["status", "risk"]
+      },
+      "parameters": {"type": "object", "properties": {}}
+    },
+    {
+      "name": "update_agent_order",
+      "title": "Approve or reject an agent order",
+      "description": "Sets the status of one agent order, addressed by its ref: approved, rejected or failed, with an optional error message and the moment it was applied.",
+      "risk": "write",
+      "via": {
+        "table": "agent_orders",
+        "operation": "update",
+        "fields": {
+          "ref": "ref",
+          "status": "status",
+          "error": "error",
+          "applied_at": "applied_at"
+        },
+        "key": "ref"
+      },
+      "parameters": {"type": "object", "properties": {}},
+      "confirm": "Update agent order {ref}?"
+    },
+    {
+      "name": "list_accommodations",
+      "title": "List partner hotels",
+      "description": "Lists the accommodation partners with location, comfort tier, price per room per night in US cents, room count, commission and contact details.",
+      "risk": "read",
+      "via": {
+        "table": "accommodations",
+        "operation": "list",
+        "fields": {
+          "ref": "ref",
+          "name": "name",
+          "location_ref": "location_ref",
+          "tier": "tier",
+          "price_per_night_usd": "price_per_night_usd",
+          "rooms_total": "rooms_total",
+          "commission_pct": "commission_pct",
+          "contact_email": "contact_email",
+          "contact_phone": "contact_phone"
+        },
+        "filters": ["tier"]
+      },
+      "parameters": {"type": "object", "properties": {}}
+    },
+    {
+      "name": "list_permit_inventory",
+      "title": "List permit availability",
+      "description": "Lists the park permit inventory per day: permit type, date, total released, held and sold. Filter by date to answer an availability question.",
+      "risk": "read",
+      "via": {
+        "table": "permit_inventory",
+        "operation": "list",
+        "fields": {
+          "ref": "ref",
+          "permit_type_ref": "permit_type_ref",
+          "date": "date",
+          "total": "total",
+          "held": "held",
+          "sold": "sold"
+        },
+        "filters": ["date"]
+      },
+      "parameters": {"type": "object", "properties": {}}
+    }
+  ],
+  "skills": [
+    {
+      "name": "who-is-free",
+      "version": "1.0.0",
+      "title": "Who is free on a date",
+      "instructions": "Answer questions about which drivers, guides and vehicles are free on a date.\n\n1. Read the bookings with list_bookings and keep the ones whose date_from..date_to range covers the date asked for and whose status is held or confirmed.\n2. Read list_drivers, list_guides and list_vehicles.\n3. A driver, guide or vehicle is busy on that date when a booking of kind driver, guide or vehicle names its ref. A vehicle whose status is maintenance or broken is unavailable whatever the bookings say, and a person whose status is off_duty is unavailable.\n4. Answer with three short lists: free, busy (say which trip holds it), unavailable.\n5. If the date is missing from the question, ask for it and stop.\n6. Never claim a resource is free when a booking covers the date; say it is held by that trip instead.",
+      "tools": [
+        "list_bookings",
+        "list_drivers",
+        "list_guides",
+        "list_vehicles",
+        "list_trips"
+      ]
+    },
+    {
+      "name": "remind-unpaid",
+      "version": "1.0.0",
+      "title": "Draft unpaid-invoice reminders",
+      "instructions": "Prepare reminders for unpaid invoices. Drafts only: nothing is ever sent from here.\n\n1. Read list_invoices. Overdue means status overdue, or status issued or partially_paid with a due_date before today.\n2. Read list_payments to know how much each invoice has already received.\n3. Read list_trips and get_customer to name the customer and the trip of each unpaid invoice.\n4. Show one table: invoice number, customer, trip, amount due in dollars (the stored amount is US cents, so divide by 100), due date, days late.\n5. Then draft a short, polite reminder per invoice, in English, giving the trip dates and the deposit or balance owed. Sign as Safari OS.\n6. End with the total owed in dollars and the number of invoices.\n7. State plainly that these are drafts for the operator to send.",
+      "tools": [
+        "list_invoices",
+        "list_payments",
+        "list_trips",
+        "get_customer"
+      ]
+    },
+    {
+      "name": "weekly-report",
+      "version": "1.0.0",
+      "title": "Weekly activity report",
+      "instructions": "Write the weekly report of the operator for the last seven days.\n\n1. Read list_payments and total the succeeded payments in the period, in dollars (the stored amount is US cents).\n2. Read list_invoices and report the total still unpaid and how many invoices are overdue.\n3. Read list_trips and count the trips per status, plus the trips starting in the next seven days.\n4. Read list_bookings and count the held and confirmed bookings per kind.\n5. Read list_incidents and list the incidents with their status.\n6. Read list_agent_orders and report how many orders were applied, rejected and are still pending.\n7. Produce four short sections: Money, Trips, Resources, Agents. Finish with up to three alerts worth the operator's attention today.\n8. Use only these tables; if a number is missing say it is not recorded rather than estimating it.",
+      "tools": [
+        "list_payments",
+        "list_invoices",
+        "list_trips",
+        "list_bookings",
+        "list_incidents",
+        "list_agent_orders"
+      ]
+    },
+    {
+      "name": "devis-trajet",
+      "version": "1.0.0",
+      "title": "Quote a transfer from route prices",
+      "instructions": "Price a transfer for a customer using the operator's fixed route prices.\n\n1. Read list_trajets.\n2. Match the departure and the arrival of the question against depart and arrivee. Compare names freely: the columns hold location refs or place names.\n3. If a matching row exists with actif true and sur_devis false, quote its prix_usd divided by 100, as dollars, per vehicle, and show its notes_touriste beside the price.\n4. If the only matching row has sur_devis true, say the route is quoted case by case and that the operator must set the price.\n5. If no row matches, say the route is not offered yet and suggest contacting the operator. Do not estimate a distance, a duration or a price.\n6. Say which vehicle type the price is for, and that the price is per vehicle and not per person.",
+      "tools": ["list_trajets"]
+    }
+  ]
+}
