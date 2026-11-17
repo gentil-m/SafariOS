@@ -15,6 +15,7 @@ import {
   newIncidentRef,
   newMessageRef,
   newRawRef,
+  newStepRef,
   type TripStepRow,
 } from '@safarios/shared';
 import type { OrchestratorClient } from '../do/orchestrator';
@@ -23,6 +24,15 @@ import { parseRow, safeParseRow } from '../lib/rows';
 import { nowIso } from '../lib/time';
 import type { EventPublisher } from '../services/events';
 import type { ReplicaClient } from '../services/replica-client';
+
+/**
+ * The trip id a walk-in job is filed under.
+ *
+ * A driver hold has to belong to *some* trip, and the demo's plot twist is precisely that another
+ * client's job took the driver. Using a fixed, obviously-synthetic trip id keeps that readable to an
+ * operator and keeps the hold out of every real trip's own availability check.
+ */
+const WALK_IN_TRIP_REF = 'trp_01M3TC5ZZZZ000000000000000' as const;
 
 export interface SimOutcome {
   readonly ok: true;
@@ -65,8 +75,25 @@ export class SimulatorService {
     const now = nowIso();
 
     const delayMs = Math.round(input.hours * 3_600_000);
-    const baseArrival = trip.arrival_at ?? now;
+    /*
+     * **The base arrival must be the trip's real arrival, and `arrival_at` is often null.**
+     *
+     * A trip created through `POST /api/trips/request` has `arrival_at: null` (the tourist only
+     * stated a date); its arrival time lives in the day-1 transfer of the itinerary. Falling back to
+     * `now` — which this method used to do — dated the delay to *today*, eighteen days before the
+     * trip. A real model read that correctly, refused to move a pickup that no delay touched, and
+     * the demo's plot twist did nothing. So the fallback is the itinerary's own arrival transfer,
+     * and `now` only survives as the last resort for a trip with neither.
+     */
+    const baseArrival = trip.arrival_at ?? (await this.arrivalOf(trip.ref)) ?? now;
     const newArrival = new Date(Date.parse(baseArrival) + delayMs).toISOString();
+
+    // The originally assigned driver may be busy again by the time the flight really lands — the
+    // demo's exact premise ("booked a walk-in job at 13:00"). The seed states that availability in
+    // `demo-scenario.json` but holds no row for it, and the Trip Monitor can only reason about rows;
+    // the simulator is the component that creates the scenario, so it records the walk-in job as the
+    // driver hold it is. Its *consequence* (which driver is free) is left to the agent, untouched.
+    await this.recordDriverWalkIn({ tripRef: trip.ref, newArrival, hours: input.hours, now });
 
     await this.replica.append(
       'trips',
@@ -79,26 +106,20 @@ export class SimulatorService {
       { syncState: 'pending' },
     );
 
-    // Shift every step that started before the new arrival (typically the airport pickup).
-    const steps = await this.replica.rows('trip_steps', { filter: { trip_ref: trip.ref } });
-    for (const row of steps) {
-      const parsed = safeParseRow('trip_steps', row);
-      if (!parsed.success) continue;
-      const step: TripStepRow = parsed.data;
-      if (step.start_at === null) continue;
-      if (Date.parse(step.start_at) >= Date.parse(newArrival)) continue;
-      await this.replica.append(
-        'trip_steps',
-        {
-          ...step,
-          start_at: new Date(Date.parse(step.start_at) + delayMs).toISOString(),
-          end_at:
-            step.end_at === null ? null : new Date(Date.parse(step.end_at) + delayMs).toISOString(),
-          updated_at: now,
-        } as unknown as Record<string, unknown>,
-        { syncState: 'pending' },
-      );
-    }
+    /*
+     * **The steps are deliberately not shifted here.**
+     *
+     * The simulator's contract (its own header) is: "Each simulator does only the *deterministic*
+     * part in code — it opens an `incidents` row, flips the resource the incident is about — and
+     * starts a Trip Monitor run. The reorganisation itself … belongs to the agent: that is what the
+     * run is for."
+     *
+     * This method used to move every step that started before the new arrival, and the Trip Monitor
+     * then moved the pickup again by the same four hours — an eight-hour shift, with the driver
+     * check run against a window nobody had actually been told about. The delay is now expressed
+     * where it belongs: on the trip's arrival, in the incident payload, and in the walk-in job the
+     * driver took. The pickup's new time is the agent's decision, recorded as an order.
+     */
 
     const incident = await this.openIncident({
       tripRef: trip.ref,
@@ -280,6 +301,106 @@ export class SimulatorService {
   /* ----------------------------------------------------------------------- */
   /* Internals                                                               */
   /* ----------------------------------------------------------------------- */
+
+  /**
+   * Records the walk-in job that makes the trip's own driver unavailable after a delay.
+   *
+   * Why the simulator: the demo's incident is *"flight delayed 4 h, and the driver took a walk-in
+   * job at 13:00"*. The second half is a real conflict, and the Trip Monitor's availability rule is
+   * written against **bookings and other trips' steps** — but the seed only *describes* it in
+   * `demo-scenario.json` (`driver_availability[].busy`), with no row to read. A scenario the data
+   * cannot express is a script the demo cannot run, so the component that opens the incident records
+   * the conflict that makes the incident real.
+   *
+   * **A step, not a booking.** `bookings` is a calendar table: a `date_from = date_to = 2026-12-05`
+   * row means "busy on the 5th", and one version of this method did exactly that — which blocked the
+   * day for a job that lasts six hours, left *no* driver free at 10:30, and made the Trip Monitor
+   * escalate "no free driver" in a live run. A `trip_steps` row carries `start_at`/`end_at`, so it
+   * expresses 13:00–19:00 and nothing else, which is precisely the demo's premise and precisely what
+   * `busyWindowsFor` reads as an `instant` window.
+   *
+   * Three properties keep this honest:
+   *  - it is another **trip's** step, so `ownTripRef` exclusion behaves correctly (the affected trip
+   *    replanning itself never sees its own steps as a conflict);
+   *  - it is idempotent by query, so a double-clicked simulator button records one job;
+   *  - it states no outcome: which driver is free, and whether anyone must be reassigned, is the
+   *    agent's call, made from the rows.
+   */
+  private async recordDriverWalkIn(input: {
+    tripRef: string;
+    newArrival: string;
+    hours: number;
+    now: string;
+  }): Promise<void> {
+    const steps = await this.tripSteps(input.tripRef);
+    const transfer = steps.find((step) => step.kind === 'transfer' && step.day === 1);
+    const driverRef = transfer?.driver_ref ?? null;
+    // Only when the delay actually pushes the pickup past the original time: a 0-hour "delay" is not
+    // a plot twist, and inventing a conflicting job for it would be a false incident.
+    if (driverRef === null || transfer?.start_at == null || input.hours <= 0) return;
+
+    const existing = await this.replica.rows('trip_steps', {
+      filter: { trip_ref: WALK_IN_TRIP_REF, driver_ref: driverRef },
+    });
+    if (existing.length > 0) return;
+
+    /*
+     * The walk-in job's window: it starts after the *original* pickup and runs into the delayed one,
+     * so the driver is demonstrably busy at the new time and demonstrably not before it. Two hours
+     * after the original start, six hours long — the demo's "Kigali → Musanze for a walk-in client
+     * at 13:00" against an 11:20 pickup.
+     */
+    const walkInStart = new Date(Date.parse(transfer.start_at) + 2 * 3_600_000).toISOString();
+    const walkInEnd = new Date(Date.parse(transfer.start_at) + 8 * 3_600_000).toISOString();
+
+    await this.replica.append(
+      'trip_steps',
+      {
+        ref: newStepRef(),
+        created_at: input.now,
+        updated_at: input.now,
+        source: 'system',
+        // Another trip, deliberately: the hold must not look like this trip's own assignment.
+        trip_ref: WALK_IN_TRIP_REF,
+        day: 1,
+        seq: 1,
+        kind: 'transfer',
+        start_at: walkInStart,
+        end_at: walkInEnd,
+        trajet_ref: 'tjt_01M3TC5HZ80000000000000001',
+        activity_ref: null,
+        accommodation_ref: null,
+        vehicle_ref: null,
+        driver_ref: driverRef,
+        guide_ref: null,
+        rooms: null,
+        status: 'confirmed',
+      },
+      { syncState: 'pending' },
+    );
+  }
+
+  private async tripSteps(tripRef: string): Promise<TripStepRow[]> {
+    const rows = await this.replica.rows('trip_steps', { filter: { trip_ref: tripRef } });
+    return rows
+      .map((row) => safeParseRow('trip_steps', row))
+      .filter((parsed) => parsed.success)
+      .map((parsed) => parsed.data)
+      .sort((a, b) => a.day - b.day || a.seq - b.seq);
+  }
+
+  /**
+   * The trip's arrival instant, from the day-1 transfer of its materialised itinerary.
+   *
+   * `trips.arrival_at` is filled by the Peg when the operator records a flight; a trip created from
+   * the tourist web form only has a date, and its arrival lives in the steps. Reading it here keeps
+   * the simulator honest about *when* the delayed flight lands, instead of substituting "now".
+   */
+  private async arrivalOf(tripRef: string): Promise<string | null> {
+    const steps = await this.tripSteps(tripRef);
+    const arrival = steps.find((step) => step.kind === 'transfer' && step.day === 1);
+    return arrival?.start_at ?? null;
+  }
 
   private async openIncident(input: {
     tripRef: string;

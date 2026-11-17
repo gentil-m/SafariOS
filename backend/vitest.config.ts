@@ -20,17 +20,37 @@ const TEST_SECRETS = {
   FLW_WEBHOOK_HASH: 'test-flutterwave-webhook-hash',
 } as const;
 
+/**
+ * Bindings the suite needs beyond the secrets.
+ *
+ * `AGENT_RUNNER=stub` is the default **for this suite only**, and deliberately so: most backend
+ * tests assert the Durable Object's *scheduling* rules — one step per alarm, the iteration cap,
+ * idempotency per event id — and they assert them against the deterministic stub whose plans are
+ * fixed and countable. The real runner is the product path and is exercised end to end by
+ * `test/demo-e2e.test.ts`, which switches this binding back to `real` before it creates any
+ * Durable Object (see that file). A suite-wide `real` default would make every DO test depend on a
+ * model stub it does not care about.
+ */
+const TEST_VARS = {
+  AGENT_RUNNER: 'stub',
+} as const;
+
 export default defineConfig({
   plugins: [
     cloudflareTest({
       wrangler: { configPath: './wrangler.jsonc' },
       miniflare: {
-        bindings: { ...TEST_SECRETS },
+        bindings: { ...TEST_SECRETS, ...TEST_VARS },
       },
     }),
   ],
   test: {
     include: ['test/**/*.test.ts'],
     globals: false,
+    setupFiles: ['./test/setup-llm.ts'],
+    // A whole demo run is a chain of alarms and DO round trips; the default 5 s is too tight for
+    // the end-to-end test, which drives six scenarios in one file.
+    testTimeout: 60_000,
+    hookTimeout: 60_000,
   },
 });

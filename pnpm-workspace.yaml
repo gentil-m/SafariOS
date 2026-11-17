@@ -14,6 +14,7 @@ packages:
   - backend
   - agents
   - tourist-web
+  - scripts
 
 # Single source of truth for dependency versions across the workspace (pnpm catalog).
 # The project targets Node 22 LTS (see .nvmrc); pnpm 12.8.1 is pinned in package.json.

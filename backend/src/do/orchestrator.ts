@@ -20,7 +20,11 @@
  *  - one run per event id: posting the same event twice returns the existing run;
  *  - a step that keeps throwing is retried `STEP_MAX_ATTEMPTS` times, then the run fails.
  */
+
+import { type Logger, parseRunState, type WorkpegWriter } from '@safarios/agents';
 import {
+  classifyRisk,
+  createOrder,
   type IncidentRef,
   makeEvent,
   newOrderRef,
@@ -29,7 +33,12 @@ import {
   parseEvent,
   type Room,
 } from '@safarios/shared';
+import { logLevelFromEnv, StructuredLogger } from '../agents/adapters/logger';
+import type { BudgetedLlm, UsageTotals } from '../agents/llm';
+import { materialisePlan, PLANNING_TRIGGERS } from '../agents/materialise';
+import { buildAgentGraph } from '../agents/wiring';
 import type { Env } from '../env';
+import { readConfig } from '../env';
 import { ApiError } from '../lib/errors';
 import { callDo, INTERNAL_ORIGIN } from '../lib/http';
 import { nowIso } from '../lib/time';
@@ -37,16 +46,19 @@ import {
   type AgentName,
   type AgentRunner,
   isOrchestratorTrigger,
-  LLM_TIMEOUT_MS,
   LLM_TIMEOUT_RETRIES,
   MAX_TOOL_ITERATIONS,
   type OrchestratorEvent,
   type OrchestratorTrigger,
   type RunState,
   type RunStatus,
+  STEP_TIMEOUT_MS,
   type StepOutcome,
 } from '../orchestrator/port';
-import { initialRunState, StubAgentRunner } from '../orchestrator/stub-runner';
+import { initialRunState } from '../orchestrator/stub-runner';
+import { EventPublisher } from '../services/events';
+import { OrderApplier } from '../services/orders';
+import { ReplicaClient } from '../services/replica-client';
 import { HUB_ROUTES } from './realtime-hub';
 import { applySchema } from './schema';
 
@@ -60,6 +72,8 @@ export const ORCH_ROUTES = {
   state: '/state',
   list: '/runs',
   reset: '/reset',
+  /** Token usage of this instance's runs. Diagnostic: the demo script and the budget guard read it. */
+  usage: '/usage',
 } as const;
 
 /** A run as exposed to the API and to the tests. */
@@ -77,6 +91,13 @@ export interface RunRecord {
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly scratch: Readonly<Record<string, unknown>>;
+  /**
+   * Which of the agent's jobs the last completed step was (`plan`, `quote`, `monitor`…), read from
+   * the run facts. `null` before the first step. This is the `step_kind` the agents' VERIFY V-list
+   * requires to be visible on the run, because one agent serves several step kinds (Finance prices,
+   * invoices and records payments with the same prompt).
+   */
+  readonly stepKind: string | null;
 }
 
 /** Values SQLite may return; mirrors the runtime's `SqlStorageValue`. */
@@ -98,6 +119,10 @@ interface RunRow extends Record<string, SqlValue> {
   readonly attempts: number;
   readonly created_at: string;
   readonly updated_at: string;
+  readonly prompt_tokens: number;
+  readonly completion_tokens: number;
+  readonly llm_calls: number;
+  readonly budget_warning: number;
 }
 
 interface PendingRow extends Record<string, SqlValue> {
@@ -124,7 +149,13 @@ CREATE TABLE IF NOT EXISTS runs (
   used_fallback INTEGER NOT NULL DEFAULT 0,
   attempts INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  -- Token usage of this run, written after every step. In the row (not only in the runner's memory)
+  -- so an eviction cannot lose the numbers a budget warning or a cost report is built on.
+  prompt_tokens INTEGER NOT NULL DEFAULT 0,
+  completion_tokens INTEGER NOT NULL DEFAULT 0,
+  llm_calls INTEGER NOT NULL DEFAULT 0,
+  budget_warning INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS runs_status ON runs (status);
 `;
@@ -159,6 +190,8 @@ function toEvent(row: RunRow): OrchestratorEvent {
 }
 
 function toRunRecord(row: RunRow): RunRecord {
+  const scratch = safeParseRecord(row.scratch_json);
+  const stepKind = scratch['step_kind'];
   return {
     runId: row.run_id,
     trigger: isOrchestratorTrigger(row.trigger) ? row.trigger : 'trip.requested',
@@ -172,7 +205,8 @@ function toRunRecord(row: RunRow): RunRecord {
     usedFallback: row.used_fallback === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
-    scratch: safeParseRecord(row.scratch_json),
+    scratch,
+    stepKind: typeof stepKind === 'string' ? stepKind : null,
   };
 }
 
@@ -181,14 +215,35 @@ export class OrchestratorDO implements DurableObject {
   private readonly sql: SqlStorage;
   private readonly env: Env;
   private readonly runner: AgentRunner;
+  private readonly logger: Logger;
+  /** Applies the low-risk orders this DO's runs create, when no Peg is open (`ORDER_APPLIER`). */
+  private readonly applier: OrderApplier | null;
+  /** The write port the platform uses to persist a planned itinerary (`null` for the stub). */
+  private readonly writer: WorkpegWriter | null;
+  private readonly replica: ReplicaClient;
+  /**
+   * The LLM with its token counters (`null` for the stub runner). Kept so a step can persist what it
+   * spent and so `GET /usage` can report it — the budget guard is worthless if nothing can read it.
+   */
+  private readonly llm: BudgetedLlm | null;
 
   constructor(ctx: DurableObjectState, env: Env, runner?: AgentRunner) {
     this.ctx = ctx;
     this.sql = ctx.storage.sql;
     this.env = env;
-    // Phase 1 wiring: the deterministic stub. The OpenRouter runner from `agents/` replaces it
-    // by being injected here, without any change to this class.
-    this.runner = runner ?? new StubAgentRunner();
+    const config = readConfig(env);
+    const replica = new ReplicaClient(env.REPLICA);
+    const events = new EventPublisher(env.HUB);
+    this.replica = replica;
+    this.logger = new StructuredLogger({ level: logLevelFromEnv(env.AGENT_LOG_LEVEL) });
+    // The real agent runner by default (`AGENT_RUNNER=real`); `stub` stays available for the tests
+    // that assert this class's scheduling rules without any agent logic, and an explicit `runner`
+    // (the failure tests) always wins.
+    const graph = buildAgentGraph({ env, config, replica, logger: this.logger });
+    this.runner = runner ?? graph.runner;
+    this.writer = graph.writer;
+    this.llm = graph.llm;
+    this.applier = config.orderApplier === 'local' ? new OrderApplier({ replica, events }) : null;
     ctx.blockConcurrencyWhile(async () => {
       applySchema(this.sql, RUNS_SCHEMA);
     });
@@ -220,6 +275,9 @@ export class OrchestratorDO implements DurableObject {
     if (pathname === ORCH_ROUTES.list) {
       return Response.json({ runs: this.listRuns() });
     }
+    if (pathname === ORCH_ROUTES.usage) {
+      return Response.json(this.usageReport());
+    }
     if (pathname === ORCH_ROUTES.reset) {
       this.sql.exec('DELETE FROM runs');
       return Response.json({ ok: true });
@@ -231,8 +289,32 @@ export class OrchestratorDO implements DurableObject {
   /* Alarm                                                                   */
   /* ----------------------------------------------------------------------- */
 
-  /** One step of the oldest running run, then re-schedule while work remains. */
+  /**
+   * One step of the oldest running run, then re-schedule while work remains.
+   *
+   * An exception here is **fatal to the whole chain**: the platform does not automatically re-arm an
+   * alarm whose handler threw, so every other `running` run of this instance would sit forever with
+   * no error anywhere. It cost 90 s of a live demo to notice. So the handler catches, records the
+   * failure on the run and re-arms.
+   */
   async alarm(): Promise<void> {
+    try {
+      await this.runOneAlarm();
+    } catch (error) {
+      this.logger.log('error', 'orchestrator alarm failed', {
+        message: error instanceof Error ? error.message : 'unknown error',
+      });
+      // Re-arm regardless: a run that is genuinely broken will exhaust `STEP_MAX_ATTEMPTS` and be
+      // failed by its own retry budget, which is a state the operator can see.
+      try {
+        await this.ctx.storage.setAlarm(Date.now() + STEP_DELAY_MS);
+      } catch {
+        // Nothing left to do: the runtime refused to schedule.
+      }
+    }
+  }
+
+  private async runOneAlarm(): Promise<void> {
     const next = this.sql
       .exec<PendingRow>(
         "SELECT run_id FROM runs WHERE status = 'running' ORDER BY created_at LIMIT 1",
@@ -325,8 +407,15 @@ export class OrchestratorDO implements DurableObject {
       status: row.status as RunStatus,
     };
 
-    // A run that already spent its iteration budget ends here rather than calling the runner.
-    if (state.iterations >= MAX_TOOL_ITERATIONS) {
+    // A step that already spent its own iteration budget ends here rather than calling the runner.
+    //
+    // The budget is **per step**, not per run: prompt.md §4 caps the tool-call iterations of one
+    // agent run, and one step is one agent invocation (Planner, then Finance, then…). A cumulative
+    // cap silently starved the second agent — against a real model the Planner legitimately uses its
+    // eight iterations to compare three comfort tiers, and the run then died before Finance could
+    // price the itinerary it had just produced. Termination is still guaranteed: the agents' client
+    // caps each step, and the number of steps is fixed by the route.
+    if (stepIterationsOf(state.scratch, state.stepIndex) >= MAX_TOOL_ITERATIONS) {
       this.finishRun(row, {
         status: 'failed',
         message: `Iteration cap of ${String(MAX_TOOL_ITERATIONS)} reached.`,
@@ -339,6 +428,8 @@ export class OrchestratorDO implements DurableObject {
     }
 
     const outcome = await this.callRunner(state);
+    // A step that timed out may still have spent tokens: record them before deciding what to do.
+    await this.persistUsage(runId);
 
     if (outcome === null) {
       const attempts = row.attempts + 1;
@@ -370,8 +461,19 @@ export class OrchestratorDO implements DurableObject {
   }
 
   /**
-   * Calls the runner with one retry when the call exceeds `LLM_TIMEOUT_MS`. Returns `null` when
-   * every attempt failed or timed out.
+   * Calls the runner for one step.
+   *
+   * **What is bounded here, and what is not.** `LLM_TIMEOUT_MS` (45 s) is the budget of a *single
+   * LLM call* (prompt.md §4), and the agents' client already enforces it with its own
+   * `AbortController` plus one retry. Wrapping the whole **step** in the same 45 s — which an earlier
+   * version of this method did — is a different, much smaller budget: a step is one agent run and
+   * may legitimately make several model calls (read the catalogue, compare three tiers, validate),
+   * so a real model was cut off mid-step, the step was retried from scratch, and it never finished.
+   * That is the bug that made two runs of the live demo hang at `stepIndex: 0`.
+   *
+   * So the ceiling here is a **step** ceiling: generous enough for `maxIterations` model calls plus
+   * their retries and the tool handlers, and still finite, so a wedged provider cannot hold an alarm
+   * forever. One retry, as §4 asks.
    */
   private async callRunner(state: RunState): Promise<StepOutcome | null> {
     const attempts = 1 + LLM_TIMEOUT_RETRIES;
@@ -379,11 +481,22 @@ export class OrchestratorDO implements DurableObject {
       try {
         const outcome = await withTimeout(
           this.runner.nextStep({ state, now: () => Date.now() }),
-          LLM_TIMEOUT_MS,
+          STEP_TIMEOUT_MS,
         );
         if (outcome !== null) return outcome;
-      } catch {
-        // Retry on the next attempt.
+        this.logger.log('warn', 'a step exceeded its time budget', {
+          runId: state.runId,
+          stepIndex: state.stepIndex,
+          attempt: attempt + 1,
+          budgetMs: STEP_TIMEOUT_MS,
+        });
+      } catch (error) {
+        this.logger.log('warn', 'a step threw', {
+          runId: state.runId,
+          stepIndex: state.stepIndex,
+          attempt: attempt + 1,
+          message: error instanceof Error ? error.message : 'unknown error',
+        });
       }
     }
     return null;
@@ -391,15 +504,48 @@ export class OrchestratorDO implements DurableObject {
 
   /** Persists a step outcome and performs its effects. */
   private async applyOutcome(row: RunRow, state: RunState, outcome: StepOutcome): Promise<void> {
-    const nextIterations = Math.min(MAX_TOOL_ITERATIONS, state.iterations + outcome.iterations);
+    /**
+     * The budget is **per step**: prompt.md §4 caps the tool-call iterations of one agent run, and
+     * one step is one agent invocation (Planner, then Finance, then…). So the column is reset to
+     * this step's own spend — never accumulated — and `total_iterations` keeps the run-wide sum for
+     * reporting. The agents' own client also caps a run at `MAX_TOOL_ITERATIONS`, and the number of
+     * steps is fixed by the route, so a cumulative cap would only ever starve the second agent.
+     */
+    // The record's `iterations` stays the **run-wide** total (what an operator reads to see how much
+    // a whole run cost); the per-step budget is tracked separately in the scratch, because that is
+    // the unit prompt.md §4 caps.
+    const totalIterations = totalIterationsOf(state.scratch) + outcome.iterations;
+
+    /**
+     * Two-phase persistence, so the run's *visible* status is honest.
+     *
+     * Phase 1 records the progress (step index, iterations, scratch) but leaves the status at
+     * `running` unless the step failed. Phase 2 performs the effects — notifications, the trip
+     * status order, the order applier, the itinerary projection — and only then writes the terminal
+     * status. The single-UPDATE version made `succeeded` observable while the trip status order it
+     * had just created was still unapplied, which is exactly the state a demo cannot be in: the run
+     * is over, the tourist has a quote, and the trip still says `draft`.
+     *
+     * A crash between the phases leaves the run `running`, so the alarm retries the step. Every
+     * effect is therefore idempotent: notifications are best effort and may repeat, and the order
+     * writer skips an order that already exists for the same run and target
+     * (`recordTripStatusOrder`).
+     */
     this.sql.exec(
       'UPDATE runs SET step_index = ?, iterations = ?, scratch_json = ?, status = ?, ' +
         'message = ?, used_fallback = ?, attempts = 0, updated_at = ? WHERE run_id = ?',
       state.stepIndex + 1,
-      nextIterations,
-      JSON.stringify(outcome.scratch),
-      outcome.status,
-      outcome.message,
+      Math.min(MAX_TOOL_ITERATIONS * 8, totalIterations),
+      JSON.stringify({
+        ...outcome.scratch,
+        total_iterations: totalIterations,
+        // The step the count belongs to is the one *being completed* (`state.stepIndex`), not the
+        // next one: the alarm that runs step N+1 must see zero, not step N's spend.
+        step_iterations: outcome.iterations,
+        step_iterations_index: state.stepIndex,
+      }),
+      outcome.status === 'failed' ? 'failed' : 'running',
+      outcome.status === 'failed' ? outcome.message : null,
       outcome.usedFallback ? 1 : 0,
       nowIso(),
       row.run_id,
@@ -409,8 +555,183 @@ export class OrchestratorDO implements DurableObject {
       await this.emitAgentLog(state, call);
     }
     for (const effect of outcome.effects) {
-      const tripRef = state.tripRef;
-      if (effect.kind === 'notify_tourist' && tripRef !== null) {
+      await this.performEffect(state, effect);
+    }
+
+    // With no operator page open there is nothing to apply the orders this run just created, so a
+    // `local` applier closes the loop (`ORDER_APPLIER=local`). It only ever applies what the
+    // contract already allows to be applied without a human.
+    //
+    // Deliberately **not** gated on `outcome.toolCalls.length`: the last step of a run returns no
+    // tool call (the state machine reports `done`), yet it is exactly the step whose *effects*
+    // create the trip-status order. Gating on tool calls silently left every trip at `draft` — the
+    // bug this comment exists to keep from coming back.
+    if (this.applier !== null) {
+      const applied = await this.applier.applyPending().catch((error: unknown) => {
+        this.logger.log('warn', 'order applier failed', {
+          message: error instanceof Error ? error.message : 'unknown error',
+        });
+        return null;
+      });
+      if (applied !== null && applied.applied.length > 0) {
+        this.logger.log('info', 'applied low-risk orders', { count: applied.applied.length });
+      }
+    }
+
+    // A plan that finished successfully has produced an itinerary, and everything downstream reads
+    // rows: the Booker assigns steps, the Trip Monitor shifts them, today's programme lists them.
+    // The agents may only *add* rows, and the itinerary they validated is exactly the data those
+    // rows must carry, so the platform projects it here (see `agents/materialise.ts`).
+    await this.materialiseIfPlanned(row, state, outcome);
+
+    if (outcome.status === 'running') {
+      await this.ctx.storage.setAlarm(Date.now() + STEP_DELAY_MS);
+      return;
+    }
+    await this.persistUsage(row.run_id);
+
+    // Phase 2: the run's terminal status is written last, once every effect it caused is durable.
+    if (outcome.status !== 'failed') {
+      this.sql.exec(
+        'UPDATE runs SET status = ?, message = ?, updated_at = ? WHERE run_id = ?',
+        outcome.status,
+        outcome.message,
+        nowIso(),
+        row.run_id,
+      );
+    }
+    // `failed`, `succeeded` and `waiting` are terminal for the alarm: nothing is scheduled.
+  }
+
+  /**
+   * Records a trip status change as an `agent_orders` row.
+   *
+   * The trip row belongs to the operator page (R4): a run never writes it in place, even for a
+   * status it clearly caused. `AGENT_RUNNER=stub` used to fake the status on its own; the real
+   * runner emits the effect and this method turns it into the order the applier or the Peg applies.
+   *
+   * **Idempotent per (run, trip, status)**: a step that is retried after a crash re-emits the same
+   * effect, and creating a second identical order would show the operator two approvals for one
+   * change. The existing order is reused instead.
+   */
+  private async recordTripStatusOrder(
+    state: RunState,
+    status: 'quoted' | 'confirmed' | 'accepted',
+  ): Promise<void> {
+    if (state.tripRef === null) return;
+    try {
+      const existing = await callDo<{ rows: { row: Record<string, unknown> }[] }>(
+        this.replicaStub(),
+        '/list',
+        { table: 'agent_orders', filter: { run_id: state.runId, target_ref: state.tripRef } },
+      );
+      const alreadyRecorded = existing.rows.some((entry) => {
+        const patch = entry.row['patch_json'];
+        return typeof patch === 'string' && patch.includes(`"status":"${status}"`);
+      });
+      if (alreadyRecorded) return;
+
+      const patch = { status };
+      const row = createOrder(
+        {
+          runId: state.runId,
+          agent: state.agent,
+          op: 'update',
+          tableAlias: 'trips',
+          targetRef: state.tripRef,
+          patch,
+          reason: `Run ${state.runId} moved the trip to ${status}.`,
+          risk: classifyRisk({ op: 'update', tableAlias: 'trips', patch }),
+        },
+        { now: nowIso() },
+      );
+      await callDo<{ ok: true }>(this.replicaStub(), '/append', {
+        table: 'agent_orders',
+        syncState: 'pending',
+        row,
+      });
+    } catch (error) {
+      this.logger.log('warn', 'could not record the trip status order', {
+        runId: state.runId,
+        status,
+        message: error instanceof Error ? error.message : 'unknown error',
+      });
+    }
+  }
+
+  /**
+   * Projects a finished plan step into `trip_steps` (see `agents/materialise.ts`).
+   *
+   * Only the plan step of a `trip.requested` / `trip.message` / `channel.message_received` run
+   * carries an itinerary; every other step carries a quote, an invoice or a decision. The itinerary
+   * is read from the agents' own run state in `scratch`, which is the only place it exists between
+   * two alarms — never from the model's prose.
+   */
+  private async materialiseIfPlanned(
+    row: RunRow,
+    state: RunState,
+    outcome: StepOutcome,
+  ): Promise<void> {
+    if (this.writer === null) return;
+    if (!(PLANNING_TRIGGERS as readonly string[]).includes(row.trigger)) return;
+    if (outcome.status !== 'succeeded' && outcome.status !== 'running') return;
+
+    const stored = outcome.scratch['agent_state'];
+    if (typeof stored !== 'string') return;
+    const parsed = parseRunState(stored);
+    const itineraryJson = parsed?.carry.itineraryJson ?? null;
+    if (itineraryJson === null) return;
+    if (state.tripRef === null) return;
+    // One materialisation per run: the steps are already there after the first, so this is a
+    // cheap SELECT on every later step and a no-op.
+    try {
+      const result = await materialisePlan({
+        tripRef: state.tripRef,
+        itineraryJson,
+        replica: this.replica,
+        writer: this.writer,
+        logger: this.logger,
+        nowIso: nowIso(),
+      });
+      if (result.created > 0) {
+        await this.publish(
+          makeEvent({
+            id: newRawRef('evt'),
+            ts: nowIso(),
+            room: `trip:${state.tripRef}` as Room,
+            type: 'trip_updated',
+            data: {
+              tripRef: state.tripRef,
+              status: 'quoted',
+              changedFields: ['itinerary_json', 'trip_steps'],
+            },
+          }),
+        );
+      }
+    } catch (error) {
+      this.logger.log('warn', 'could not materialise the planned itinerary', {
+        runId: state.runId,
+        tripRef: state.tripRef,
+        message: error instanceof Error ? error.message : 'unknown error',
+      });
+    }
+  }
+
+  /**
+   * Performs one effect of a finished step: a notification, a trip status change, a realtime frame.
+   *
+   * Extracted from `applyOutcome` so each effect is one readable branch instead of four nested ones
+   * inside a method that also persists state, applies orders, projects the itinerary and writes the
+   * terminal status. The behaviour is unchanged.
+   */
+  private async performEffect(
+    state: RunState,
+    effect: StepOutcome['effects'][number],
+  ): Promise<void> {
+    const tripRef = state.tripRef;
+    switch (effect.kind) {
+      case 'notify_tourist':
+        if (tripRef === null) return;
         await this.publishNotification({
           room: `trip:${tripRef}`,
           level: effect.level,
@@ -419,8 +740,8 @@ export class OrchestratorDO implements DurableObject {
           audience: 'tourist',
           tripRef,
         });
-      }
-      if (effect.kind === 'notify_operator') {
+        return;
+      case 'notify_operator':
         await this.publishNotification({
           room: 'operator',
           level: effect.level,
@@ -429,13 +750,44 @@ export class OrchestratorDO implements DurableObject {
           audience: 'operator',
           tripRef,
         });
-      }
+        return;
+      case 'set_trip_status':
+        await this.recordTripStatusOrder(state, effect.status);
+        return;
+      case 'trip_updated':
+        if (tripRef === null) return;
+        await this.publish(
+          makeEvent({
+            id: newRawRef('evt'),
+            ts: nowIso(),
+            room: `trip:${tripRef}` as Room,
+            type: 'trip_updated',
+            data: { tripRef, status: effect.status, changedFields: ['status'] },
+          }),
+        );
+        return;
     }
+  }
 
-    if (outcome.status === 'running') {
-      await this.ctx.storage.setAlarm(Date.now() + STEP_DELAY_MS);
-    }
-    // `failed`, `succeeded` and `waiting` are terminal for the alarm: nothing is scheduled.
+  /**
+   * Copies this run's token counters from the runner into its row.
+   *
+   * Called after every step, so the numbers survive the eviction that ends every alarm. A no-op for
+   * the stub runner (which never calls a model).
+   */
+  private async persistUsage(runId: string): Promise<void> {
+    if (this.llm === null) return;
+    const usage = this.llm.usageOf(runId);
+    if (usage === null) return;
+    this.sql.exec(
+      'UPDATE runs SET prompt_tokens = ?, completion_tokens = ?, llm_calls = ?, ' +
+        'budget_warning = ? WHERE run_id = ?',
+      usage.promptTokens,
+      usage.completionTokens,
+      usage.llmCalls,
+      usage.warned ? 1 : 0,
+      runId,
+    );
   }
 
   private finishRun(
@@ -593,6 +945,56 @@ export class OrchestratorDO implements DurableObject {
   private loadRunRow(runId: string): RunRow | undefined {
     return this.sql.exec<RunRow>('SELECT * FROM runs WHERE run_id = ?', runId).toArray()[0];
   }
+
+  /**
+   * Token usage of every run of this instance, plus the totals.
+   *
+   * The counters live in the runner (`BudgetedLlm`), which is per-instance; a DO is one instance per
+   * trip, so this is exactly "what this trip's runs cost". A deployment that needs fleet-wide cost
+   * accounting reads Cloudflare's own analytics — this is the demo's guard, not a billing system.
+   */
+  usageReport(): {
+    readonly totals: UsageTotals | null;
+    readonly runs: readonly {
+      readonly runId: string;
+      readonly promptTokens: number;
+      readonly completionTokens: number;
+      readonly llmCalls: number;
+      readonly budgetWarning: boolean;
+    }[];
+  } {
+    if (this.llm === null) return { totals: null, runs: [] };
+    // Read from the **rows**, not from the runner's in-memory counters: a Durable Object is evicted
+    // between alarms (that is the point of alarms), and the counters died with the isolate. The
+    // first version of this method reported `0 tokens` for a demo that had just spent 213k, which
+    // is worse than no report at all.
+    const rows = this.sql.exec<RunRow>('SELECT * FROM runs ORDER BY created_at').toArray();
+    const runs = rows.map((row) => ({
+      runId: row.run_id,
+      promptTokens: row.prompt_tokens,
+      completionTokens: row.completion_tokens,
+      llmCalls: row.llm_calls,
+      budgetWarning: row.budget_warning === 1,
+    }));
+    const promptTokens = runs.reduce((sum, run) => sum + run.promptTokens, 0);
+    const completionTokens = runs.reduce((sum, run) => sum + run.completionTokens, 0);
+    return {
+      totals: {
+        promptTokens,
+        completionTokens,
+        totalTokens: promptTokens + completionTokens,
+        llmCalls: runs.reduce((sum, run) => sum + run.llmCalls, 0),
+        runs: runs.length,
+      },
+      runs,
+    };
+  }
+
+  /** The replica stub this DO writes its logs and orders to (one instance for the business). */
+  private replicaStub(): DurableObjectStub {
+    const replica = this.env.REPLICA;
+    return replica.get(replica.idFromName('rows'));
+  }
 }
 
 function safeStringify(value: unknown): string {
@@ -653,6 +1055,14 @@ export class OrchestratorClient {
     }
   }
 
+  /** Every run of one instance. Read-only, and the only way to see a run that never logged. */
+  async listRuns(tripRef: string | null): Promise<RunRecord[]> {
+    const stub = this.stubFor(tripRef);
+    if (stub === null) return [];
+    const result = await callDo<{ runs: RunRecord[] }>(stub, ORCH_ROUTES.list);
+    return result.runs;
+  }
+
   async getRun(runId: string, tripRef: string | null): Promise<RunRecord | null> {
     const stub = this.stubFor(tripRef);
     if (stub === null) return null;
@@ -665,6 +1075,26 @@ export class OrchestratorClient {
     if (stub === null) return;
     await callDo<{ ok: true }>(stub, ORCH_ROUTES.reset);
   }
+}
+
+/**
+ * Tool iterations the **step at `stepIndex`** has already spent in this run, 0 for a fresh step.
+ *
+ * The count is keyed by the step it belongs to, because the scratch outlives the step: a value left
+ * over from the Planner must never be charged to Finance. Reading an unkeyed number was exactly the
+ * bug that made a real-model run fail after its first (successful) step.
+ */
+function stepIterationsOf(scratch: Readonly<Record<string, unknown>>, stepIndex: number): number {
+  const recordedIndex = scratch['step_iterations_index'];
+  if (typeof recordedIndex !== 'number' || recordedIndex !== stepIndex) return 0;
+  const raw = scratch['step_iterations'];
+  return typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 ? raw : 0;
+}
+
+/** Run-wide tool iterations already spent, from the scratch the previous steps wrote. */
+function totalIterationsOf(scratch: Readonly<Record<string, unknown>>): number {
+  const raw = scratch['total_iterations'];
+  return typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 ? raw : 0;
 }
 
 /** A fresh order ref, so an order creator never hand-writes a prefix. */

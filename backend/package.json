@@ -8,13 +8,16 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "gen:seed": "node scripts/gen-seed-index.mjs",
-    "typecheck": "node scripts/gen-seed-index.mjs && tsc -p tsconfig.json",
-    "test": "node scripts/gen-seed-index.mjs && vitest run",
+    "gen:templates": "node scripts/gen-templates.mjs",
+    "gen": "node scripts/gen-seed-index.mjs && node scripts/gen-templates.mjs",
+    "typecheck": "node scripts/gen-seed-index.mjs && node scripts/gen-templates.mjs && tsc -p tsconfig.json",
+    "test": "node scripts/gen-seed-index.mjs && node scripts/gen-templates.mjs && vitest run",
     "test:watch": "vitest",
     "dry-run": "wrangler deploy --dry-run --outdir dist"
   },
   "dependencies": {
     "@hono/zod-validator": "0.9.1",
+    "@safarios/agents": "workspace:*",
     "@safarios/shared": "workspace:*",
     "hono": "4.13.19",
     "zod": "catalog:"

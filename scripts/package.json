@@ -1,0 +1,16 @@
+{
+  "name": "@safarios/scripts",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Dev and demo helpers for Safari OS: the live-LLM demo smoke run and the token-budget report. Never part of CI.",
+  "scripts": {
+    "demo:smoke": "tsx demo-smoke.ts",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "tsx": "catalog:",
+    "typescript": "catalog:"
+  }
+}

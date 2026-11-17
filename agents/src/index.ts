@@ -99,6 +99,12 @@ export {
   RETRY_AFTER_MAX_MS,
   readOpenRouterConfig,
 } from './config';
+/**
+ * Narrow addition (integration): the backend's refusal projection resolves the places a tourist
+ * named against the catalogue to name the leg it cannot sell (R8). It needs the same resolver the
+ * Planner uses, so a refusal and a plan can never disagree about which place "Goma" means.
+ */
+export { resolveLocation } from './data/rows';
 export {
   activityOfStep,
   type BusyWindow,
@@ -173,6 +179,9 @@ export {
 export {
   type AgentTool,
   type FetchLike,
+  type LlmTurn,
+  type LlmTurnFailure,
+  type LlmUsage,
   MAX_TOOL_OUTPUT_CHARS,
   OpenRouterClient,
   type OpenRouterClientOptions,

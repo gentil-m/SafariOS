@@ -232,6 +232,7 @@ export class TripService {
       accommodations,
       drivers,
       guides,
+      locations,
       operator,
     ] = await Promise.all([
       this.replica.rows('trip_steps', { filter: { trip_ref: trip.ref } }),
@@ -243,6 +244,7 @@ export class TripService {
       this.replica.rows('accommodations'),
       this.replica.rows('drivers'),
       this.replica.rows('guides'),
+      this.replica.rows('locations'),
       this.replica.rows('settings'),
     ]);
 
@@ -267,6 +269,12 @@ export class TripService {
       accommodations: accommodations.map((row) => parseRow('accommodations', row)),
       drivers: drivers.map((row) => parseRow('drivers', row)),
       guides: guides.map((row) => parseRow('guides', row)),
+      // Only what a refusal needs to name a place; the whole row is not part of the projection.
+      locations: locations.map((row) => ({
+        ref: String(row['ref'] ?? ''),
+        name: String(row['name'] ?? ''),
+        kind: String(row['kind'] ?? ''),
+      })),
       operator: operatorFromSettings(operator),
     };
   }

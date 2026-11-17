@@ -48,6 +48,15 @@ export interface TripProjectionInput {
   readonly accommodations: readonly AccommodationRow[];
   readonly drivers: readonly DriverRow[];
   readonly guides: readonly GuideRow[];
+  /**
+   * Places the operator serves, used to name a leg the operator does **not** serve (R8). They are
+   * catalogue rows, not trip rows, but a refusal is about geography and there is no other source.
+   */
+  readonly locations: readonly {
+    readonly ref: string;
+    readonly name: string;
+    readonly kind: string;
+  }[];
   /** Operator contact block; from `settings` when the operator filled it in. */
   readonly operator: {
     readonly name: string;
@@ -294,7 +303,11 @@ function explainMissingQuote(
   itinerary: Itinerary | null,
 ): { reason: QuoteUnavailableReason; unroutable: UnroutableRoute[] } | null {
   if (itinerary === null) {
-    // No itinerary yet: either an agent run is in flight, or the trip was just created.
+    // No itinerary: the Planner either refused the route outright (R8) or is still working. The
+    // refusal is checked first, because a refused trip would otherwise wait on `pending` forever.
+    const refused = refusedLegOf(input);
+    if (refused !== null) return refused;
+    // Either an agent run is in flight, or the trip was just created.
     return {
       reason: input.trip.status === 'draft' ? 'pending' : 'no_template',
       unroutable: [],
@@ -310,6 +323,81 @@ function explainMissingQuote(
   }
 
   return { reason: 'pending', unroutable: [] };
+}
+
+/**
+ * A refusal the Planner made **before** producing an itinerary (R8, "Kigali → Goma").
+ *
+ * When the route is not sold there is no itinerary to inspect, so `findUnroutableRoutes` has
+ * nothing to work with and the tourist app would sit on `pending` forever. This derives the same
+ * answer from the rows the Planner itself used: a place named in the request that no **active**
+ * `trajets` row touches is a place the operator does not serve.
+ *
+ * It is deliberately a *narrower* rule than the Planner's (which also consults the templates): a
+ * place that is in no template and no active route is exactly the Planner's `unserved` set, and a
+ * place that a template visits always has a priced leg in the seed. So the two agree on the answer
+ * the tourist sees, and the worst case is `pending` — never a quote for a route we do not sell.
+ *
+ * `from`/`to` name the refused leg as "where the trip starts → the place we do not reach", which is
+ * what the tourist actually asked for. The request is not edited: the original text stays verbatim
+ * on the trip row.
+ */
+function refusedLegOf(
+  input: TripProjectionInput,
+): { reason: QuoteUnavailableReason; unroutable: UnroutableRoute[] } | null {
+  const text = input.trip.request_text;
+  if (text === null || text.trim() === '') return null;
+  const origin = originOf(input.locations);
+  if (origin === null) return null;
+
+  const served = servedLocationRefs(input.trajets);
+  const refused: UnroutableRoute[] = [];
+  for (const location of input.locations) {
+    if (location.ref === origin.ref || served.has(location.ref)) continue;
+    // The tourist must have *named* it: a place nobody mentioned is not a refusal, it is just an
+    // unserved corner of the country and not something to confront them with.
+    if (!namesPlace(text, location.name)) continue;
+    refused.push({ from: origin.name, to: location.name, why: 'missing', day: null });
+  }
+  if (refused.length === 0) return null;
+  return { reason: 'route_not_offered', unroutable: refused };
+}
+
+/**
+ * The departure of a refused leg: the operator's home city when the catalogue has it, else the
+ * first place — so a message always names two places rather than one.
+ */
+function originOf(
+  locations: TripProjectionInput['locations'],
+): TripProjectionInput['locations'][number] | null {
+  if (locations.length === 0) return null;
+  const kigali = locations.find((row) => row.kind === 'city' && row.name.startsWith('Kigali'));
+  return kigali ?? locations[0] ?? null;
+}
+
+/** Places an active, sellable `trajets` row touches at either end. */
+function servedLocationRefs(trajets: readonly TrajetRow[]): ReadonlySet<string> {
+  const served = new Set<string>();
+  for (const trajet of trajets) {
+    if (!trajet.actif || trajet.sur_devis) continue;
+    served.add(trajet.depart);
+    served.add(trajet.arrivee);
+  }
+  return served;
+}
+
+/** `true` when `text` contains one distinctive word of `place` (length ≥ 4, accent-insensitive). */
+function namesPlace(text: string, place: string): boolean {
+  const key = (value: string): string =>
+    value
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+  const haystack = key(text);
+  const tokens = key(place)
+    .split(/[^a-z0-9]+/u)
+    .filter((token) => token.length >= 4);
+  return tokens.some((token) => haystack.includes(token));
 }
 
 /** Transfers of the itinerary that no active `trajets` row prices. Mirrors `computeQuote`. */

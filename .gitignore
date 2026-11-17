@@ -40,3 +40,6 @@ row.json
 .DS_Store
 .idea/
 *.swp
+
+# Demo smoke run scratch (Durable Object storage of scripts/demo-smoke.ts)
+.smoke-state/

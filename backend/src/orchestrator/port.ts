@@ -99,6 +99,21 @@ export type RunnerEffect =
       readonly level: 'info' | 'warning' | 'error';
       readonly title: string;
       readonly body: string;
+    }
+  /**
+   * Move the trip to the status the route declares (`quoted` after a quote, `confirmed` after
+   * payment, `accepted` after an acceptance). The state machine emits this as an effect rather
+   * than a write, because the trip row belongs to the operator page (R4): the DO records it as an
+   * `agent_orders` row and the applier/Peg applies it.
+   */
+  | {
+      readonly kind: 'set_trip_status';
+      readonly status: 'quoted' | 'confirmed' | 'accepted';
+    }
+  /** Announce the new status on the trip room and the operator room. */
+  | {
+      readonly kind: 'trip_updated';
+      readonly status: 'quoted' | 'confirmed' | 'accepted';
     };
 
 /** What one `nextStep` call produced. */
@@ -141,3 +156,19 @@ export const MAX_TOOL_ITERATIONS = 8;
 export const LLM_TIMEOUT_MS = 45_000;
 /** Retries after the first LLM timeout (one retry, then the deterministic fallback). */
 export const LLM_TIMEOUT_RETRIES = 1;
+
+/**
+ * Wall-clock ceiling of **one orchestrator step**.
+ *
+ * A step is one agent run, so it is bounded by the agent's own work: up to `MAX_TOOL_ITERATIONS`
+ * LLM calls, each already capped at `LLM_TIMEOUT_MS` with one retry, plus the deterministic tool
+ * handlers (replica reads and writes in the same colo). `(8 + 1) × 45 s` is the theoretical worst
+ * case, but a step that actually needs that has already failed; 150 s is generous enough that a
+ * healthy multi-call step against a real model (measured: 30–45 s for the Planner) always fits, and
+ * small enough that a wedged provider releases the alarm instead of holding a run for the platform's
+ * own limit.
+ *
+ * It is **not** `LLM_TIMEOUT_MS`: using the per-call budget as the per-step budget is what made a
+ * live run retry its Planner step forever (see `callRunner`).
+ */
+export const STEP_TIMEOUT_MS = 150_000;
