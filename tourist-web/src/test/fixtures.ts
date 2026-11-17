@@ -53,6 +53,8 @@ export function buildTripView(overrides: Partial<TripView> = {}): TripView {
     budgetCents: asCents(400_000),
     itinerary: null,
     quote: buildQuoteView(),
+    quoteUnavailableReason: null,
+    unroutable: [],
     touristNotes: ['The Kigali → Musanze drive is long: bring water.'],
     steps: [
       {

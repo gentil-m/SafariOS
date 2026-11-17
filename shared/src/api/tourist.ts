@@ -61,6 +61,31 @@ export type TripRequestResponse = z.infer<typeof tripRequestResponseSchema>;
 /* GET /api/trips/:ref  → TripView                                          */
 /* ------------------------------------------------------------------------- */
 
+/**
+ * Why a trip has no quote. `pending` is the normal transient state while an agent run is in
+ * flight; `route_not_offered` is the R8 refusal and must be shown to the tourist verbatim
+ * ("this route is not offered yet, contact the operator") — never as a generic error.
+ */
+export const QUOTE_UNAVAILABLE_REASONS = [
+  'pending',
+  'route_not_offered',
+  'over_budget',
+  'no_template',
+  'failed',
+] as const;
+export const quoteUnavailableReasonSchema = z.enum(QUOTE_UNAVAILABLE_REASONS);
+export type QuoteUnavailableReason = z.infer<typeof quoteUnavailableReasonSchema>;
+
+/** A route the operator does not sell, as the tourist app must display it. */
+export const unroutableRouteSchema = z.object({
+  from: z.string().min(1),
+  to: z.string().min(1),
+  /** `missing`: no `trajets` row at all; `inactive`: exists but switched off; `on_quote`: level 3. */
+  why: z.enum(['missing', 'inactive', 'on_quote']),
+  day: z.number().int().min(1).nullable().default(null),
+});
+export type UnroutableRoute = z.infer<typeof unroutableRouteSchema>;
+
 export const tripStepViewSchema = z.object({
   stepRef: z.string().min(1),
   day: z.number().int().min(1),
@@ -146,6 +171,15 @@ export const tripViewSchema = z.object({
   budgetCents: centsSchema.nullable(),
   itinerary: itinerarySchema.nullable(),
   quote: quoteViewSchema.nullable(),
+  /**
+   * Why there is no quote yet, when `quote` is null. Without this the tourist app cannot tell
+   * "the agents are still working" from "we do not sell this route", and the refusal rule of
+   * R8 ("a route missing from `trajets` is not proposed: say so and invite the tourist to
+   * contact the operator") has nowhere to surface.
+   */
+  quoteUnavailableReason: quoteUnavailableReasonSchema.nullable().default(null),
+  /** The routes that could not be priced, when the reason is `route_not_offered`. */
+  unroutable: z.array(unroutableRouteSchema).default([]),
   touristNotes: z.array(z.string()).default([]),
   steps: z.array(tripStepViewSchema),
   contacts: contactsViewSchema,

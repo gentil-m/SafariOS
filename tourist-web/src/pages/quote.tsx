@@ -9,7 +9,12 @@
  * here is $40.00, and rendering it by hand is the one mistake this page must never make.
  */
 
-import type { QuoteView } from '@safarios/shared';
+import type {
+  Cents,
+  QuoteUnavailableReason,
+  QuoteView,
+  UnroutableRoute,
+} from '@safarios/shared';
 import { useState } from 'react';
 import { Link } from 'react-router';
 import { TripError, TripLoading } from '../components/trip-load-fallback';
@@ -77,7 +82,14 @@ export function QuotePage() {
         </p>
       </header>
 
-      {quote === null ? <NotPricedYet status={view.status} /> : null}
+      {quote === null ? (
+        <NotPricedYet
+          status={view.status}
+          reason={view.quoteUnavailableReason ?? null}
+          unroutable={view.unroutable ?? []}
+          budgetCents={view.budgetCents}
+        />
+      ) : null}
 
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_20rem]">
         <section aria-labelledby="itinerary-title" className="flex flex-col gap-3">
@@ -271,18 +283,74 @@ function MoneyRow({ label, value }: { label: string; value: QuoteView['subtotalC
 }
 
 /**
- * No quote yet. Two honest cases, one screen:
- *  - the planner is still working (`draft`);
- *  - the trip has been quoted or later but the current quote is not in the view — a data problem
- *    we cannot paper over, so we say what to do.
- *
- * Note on `route_not_offered`: the API has that error code (§11), but `TripView` carries no field
- * that reports it — a route the operator does not price simply produces no quote. The wording
- * below therefore covers both "still working" and "we could not price this route", and always
- * offers the operator contact. Recorded in the handoff as a contract gap.
+ * No quote yet. The API now says why (`quoteUnavailableReason`), so each case gets its own
+ * wording instead of a generic "not available":
+ *  - `pending`: an agent run is in flight, the page updates by itself;
+ *  - `route_not_offered`: the R8 refusal — name the leg plainly and offer the operator;
+ *  - `over_budget`: the trip costs more than the budget given, with the amount;
+ *  - `no_template` / `failed`: nothing we can fix from here, so offer the operator.
  */
-function NotPricedYet({ status }: { status: string }) {
-  const stillPlanning = status === 'draft';
+function NotPricedYet({
+  status,
+  reason,
+  unroutable,
+  budgetCents,
+}: {
+  status: string;
+  reason: QuoteUnavailableReason | null;
+  unroutable: readonly UnroutableRoute[];
+  budgetCents: Cents | null;
+}) {
+  const stillPlanning = reason === null ? status === 'draft' : reason === 'pending';
+
+  if (reason === 'route_not_offered' && unroutable.length > 0) {
+    return (
+      <Card className="flex flex-col gap-2">
+        <SectionTitle>We do not operate this route yet</SectionTitle>
+        <p className="text-sm text-ink-soft">
+          So we will not put a price on it. Rather than inventing one, we would rather hand you to
+          an operator who can quote it by hand.
+        </p>
+        <ul className="flex flex-col gap-1 text-sm text-ink-soft">
+          {unroutable.map((route) => (
+            <li key={`${route.from}-${route.to}-${String(route.day)}`}>
+              {route.day === null ? '' : `Day ${String(route.day)} · `}
+              {route.from} → {route.to}
+              {route.why === 'on_quote' ? ' (quoted case by case)' : ''}
+            </li>
+          ))}
+        </ul>
+        <p className="text-sm text-ink-soft">
+          <a className="underline" href="mailto:hello@safarios.example">
+            hello@safarios.example
+          </a>{' '}
+          — tell us the trip you have in mind and we will come back with a price.
+        </p>
+        <Link to="/chat" className="text-sm font-semibold text-brand underline">
+          Change the trip in the conversation
+        </Link>
+      </Card>
+    );
+  }
+
+  if (reason === 'over_budget') {
+    return (
+      <Card className="flex flex-col gap-2">
+        <SectionTitle>This trip costs more than your budget</SectionTitle>
+        <p className="text-sm text-ink-soft">
+          {budgetCents === null
+            ? 'The itinerary is priced above the budget you gave us.'
+            : `The itinerary is priced above the ${money(budgetCents)} you gave us.`}{' '}
+          Ask us for a cheaper version — a lower hotel tier or one fewer park day usually closes
+          the gap.
+        </p>
+        <Link to="/chat" className="text-sm font-semibold text-brand underline">
+          Ask for a cheaper version
+        </Link>
+      </Card>
+    );
+  }
+
   return (
     <Card className="flex flex-col gap-2">
       <SectionTitle>
@@ -291,14 +359,12 @@ function NotPricedYet({ status }: { status: string }) {
       <p className="text-sm text-ink-soft">
         {stillPlanning
           ? 'The planner is building the days and finance is pricing them. This page updates by itself — no need to reload.'
-          : 'The current quote is not available in this view. If you expected one, the route may not be one we operate yet. Contact us and an operator will quote it by hand.'}
+          : 'The current quote is not available in this view. If you expected one, contact us and an operator will quote it by hand.'}
       </p>
       <p className="text-sm text-ink-soft">
-        If a leg of your trip is not in our catalogue, we say so rather than inventing a price:{' '}
         <a className="underline" href="mailto:hello@safarios.example">
           hello@safarios.example
         </a>
-        .
       </p>
       <Link to="/chat" className="text-sm font-semibold text-brand underline">
         Back to the conversation

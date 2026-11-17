@@ -160,6 +160,66 @@ describe('QuotePage', () => {
     resetFetchMock();
   });
 
+  /**
+   * R8: a route missing from `trajets` is never priced — the tourist must be told which leg is
+   * not sold, and offered the operator, rather than left waiting for a quote that cannot come.
+   * This is the behaviour the generic "no quote" screen used to hide.
+   */
+  it('names the route we do not operate instead of waiting for a quote', async () => {
+    installFetchMock([
+      {
+        method: 'GET',
+        path: `/api/trips/${TRIP_REF}`,
+        respond: () => ({
+          json: buildTripView({
+            quote: null,
+            quoteUnavailableReason: 'route_not_offered',
+            unroutable: [{ from: 'Kigali', to: 'Goma', why: 'missing', day: 3 }],
+          }),
+        }),
+      },
+      ...BASE_ROUTES,
+    ]);
+
+    renderWithProviders(<QuotePage />, { route: '/quote' });
+
+    expect(await screen.findByText('We do not operate this route yet')).toBeInTheDocument();
+    expect(screen.getByText(/Kigali → Goma/)).toBeInTheDocument();
+    expect(screen.getByText(/Day 3/)).toBeInTheDocument();
+    // The operator contact must be reachable from here, not buried elsewhere.
+    expect(screen.getByRole('link', { name: 'hello@safarios.example' })).toHaveAttribute(
+      'href',
+      'mailto:hello@safarios.example',
+    );
+    resetFetchMock();
+  });
+
+  it('says the trip is over budget and offers a cheaper version', async () => {
+    installFetchMock([
+      {
+        method: 'GET',
+        path: `/api/trips/${TRIP_REF}`,
+        respond: () => ({
+          json: buildTripView({
+            quote: null,
+            quoteUnavailableReason: 'over_budget',
+            budgetCents: asCents(400_000),
+          }),
+        }),
+      },
+      ...BASE_ROUTES,
+    ]);
+
+    renderWithProviders(<QuotePage />, { route: '/quote' });
+
+    expect(
+      await screen.findByText('This trip costs more than your budget'),
+    ).toBeInTheDocument();
+    // The budget is shown in dollars, never as raw cents.
+    expect(screen.getByText(/\$4,000\.00/)).toBeInTheDocument();
+    resetFetchMock();
+  });
+
   it('renders the invalid-link page for an access failure, never a blank screen', async () => {
     installFetchMock([
       {

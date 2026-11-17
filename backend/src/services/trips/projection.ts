@@ -23,6 +23,7 @@ import {
   parseItinerary,
   type QuoteLine,
   type QuoteRow,
+  type QuoteUnavailableReason,
   type QuoteView,
   type StepKind,
   type TrajetRow,
@@ -32,6 +33,7 @@ import {
   type TripStepRow,
   type TripStepView,
   type TripView,
+  type UnroutableRoute,
 } from '@safarios/shared';
 
 /** The rows a trip view is built from. Every list may be empty. */
@@ -254,6 +256,9 @@ export function buildTripView(input: TripProjectionInput): TripView {
   const quoteView = quote === null ? null : toQuoteView(quote);
   const itinerary = readItinerary(input.trip.itinerary_json);
   const steps = toStepViews(input.steps, input);
+  // Only meaningful when there is no quote: the tourist app must be able to say "we do not sell
+  // this route" (R8) instead of showing a generic spinner or a bare error.
+  const unavailable = quote === null ? explainMissingQuote(input, itinerary) : null;
   return {
     tripRef: input.trip.ref,
     title: input.trip.title,
@@ -265,6 +270,8 @@ export function buildTripView(input: TripProjectionInput): TripView {
     // `itinerarySchema` is mutable by contract; the parsed `Itinerary` is readonly by design.
     itinerary: itinerary === null ? null : (itinerary as unknown as TripView['itinerary']),
     quote: quoteView,
+    quoteUnavailableReason: unavailable?.reason ?? null,
+    unroutable: unavailable?.unroutable ?? [],
     touristNotes: quoteView?.touristNotes ?? collectStepNotes(steps),
     steps,
     contacts: toContacts(input),
@@ -272,6 +279,105 @@ export function buildTripView(input: TripProjectionInput): TripView {
     incidents: toIncidentViews(input.incidents),
     updatedAt: input.trip.updated_at,
   };
+}
+
+/**
+ * Why a trip has no quote yet.
+ *
+ * Deterministic and derived from rows only — never from the LLM's opinion. The important case is
+ * `route_not_offered`: we check every transfer of the itinerary against the **active** `trajets`
+ * rows, exactly as `computeQuote` does, so the tourist is told "we do not sell this route" rather
+ * than being left waiting for a quote that will never come (R8).
+ */
+function explainMissingQuote(
+  input: TripProjectionInput,
+  itinerary: Itinerary | null,
+): { reason: QuoteUnavailableReason; unroutable: UnroutableRoute[] } | null {
+  if (itinerary === null) {
+    // No itinerary yet: either an agent run is in flight, or the trip was just created.
+    return {
+      reason: input.trip.status === 'draft' ? 'pending' : 'no_template',
+      unroutable: [],
+    };
+  }
+
+  const unroutable = findUnroutableRoutes(itinerary, input.trajets);
+  if (unroutable.length > 0) return { reason: 'route_not_offered', unroutable };
+
+  const priced = priceableTotalCents(itinerary, input);
+  if (
+    priced !== null &&
+    input.trip.budget_usd !== null &&
+    priced > input.trip.budget_usd
+  ) {
+    return { reason: 'over_budget', unroutable: [] };
+  }
+
+  return { reason: 'pending', unroutable: [] };
+}
+
+/** Transfers of the itinerary that no active `trajets` row prices. Mirrors `computeQuote`. */
+function findUnroutableRoutes(
+  itinerary: Itinerary,
+  trajets: readonly TrajetRow[],
+): UnroutableRoute[] {
+  const result: UnroutableRoute[] = [];
+  const same = (a: string, b: string): boolean =>
+    a.trim().toLowerCase() === b.trim().toLowerCase();
+
+  for (const day of itinerary.days) {
+    for (const step of day.steps) {
+      if (step.kind !== 'transfer') continue;
+      const matches = trajets.filter(
+        (row) =>
+          same(row.depart, step.from) &&
+          same(row.arrivee, step.to) &&
+          row.type_vehicule === step.vehicleType,
+      );
+      const active = matches.find((row) => row.actif && !row.sur_devis);
+      if (active !== undefined) continue;
+      const onQuote = matches.some((row) => row.sur_devis);
+      result.push({
+        from: step.from,
+        to: step.to,
+        why: onQuote ? 'on_quote' : matches.length > 0 ? 'inactive' : 'missing',
+        day: day.day,
+      });
+    }
+  }
+  return result;
+}
+
+/**
+ * Sum of the transfer prices only, or `null` when a transfer is unpriced.
+ *
+ * Deliberately partial: this exists to tell the tourist "your budget will not cover this", which
+ * the transfers alone already answer. The authoritative total is `computeQuote`, owned by the
+ * Finance agent — never duplicated here.
+ */
+function priceableTotalCents(
+  itinerary: Itinerary,
+  input: TripProjectionInput,
+): Cents | null {
+  const same = (a: string, b: string): boolean =>
+    a.trim().toLowerCase() === b.trim().toLowerCase();
+  let total = 0;
+  for (const day of itinerary.days) {
+    for (const step of day.steps) {
+      if (step.kind !== 'transfer') continue;
+      const row = input.trajets.find(
+        (candidate) =>
+          same(candidate.depart, step.from) &&
+          same(candidate.arrivee, step.to) &&
+          candidate.type_vehicule === step.vehicleType &&
+          candidate.actif &&
+          !candidate.sur_devis,
+      );
+      if (row === undefined) return null;
+      total += row.prix_usd * (step.vehicles ?? 1);
+    }
+  }
+  return Object.is(total, 0) ? null : (total as Cents);
 }
 
 /** Fallback tourist notes when there is no quote yet: the notes of the routes in use. */
