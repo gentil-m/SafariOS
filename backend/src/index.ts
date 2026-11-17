@@ -1,0 +1,161 @@
+/**
+ * Safari OS backend — Hono app on Cloudflare Workers (prompt.md §4, §11, §18).
+ *
+ * Structure:
+ *   /api/*      tourist + operator + simulators + logs (public, trip-token or sync-token auth)
+ *   /sync/*     Peg → backend (X-Sync-Token)
+ *   /ws         realtime upgrade, forwarded to the RealtimeHub Durable Object
+ *   /health     liveness + replica freshness
+ *
+ * Middleware order matters: request id → services → CORS → routes; every error funnels through
+ * `onError`, which is the only place that writes an error body (§11).
+ */
+import { OPERATOR_ROOM, realtimeQuerySchema } from '@safarios/shared';
+import { Hono } from 'hono';
+import { cors } from 'hono/cors';
+import type { AppEnv } from './app-env';
+import type { Env } from './env';
+import { constantTimeEqualsVariable } from './lib/crypto';
+import { ApiError, errorResponse } from './lib/errors';
+import { INTERNAL_ORIGIN } from './lib/http';
+import { corsHeaders, readTripToken } from './middleware/auth';
+import { operatorRoutes } from './routes/operator';
+import { healthRoutes, logRoutes, simulatorRoutes } from './routes/sim';
+import { syncRoutes } from './routes/sync';
+import { touristRoutes } from './routes/tourist';
+import { buildServices } from './services/index';
+
+export { OrchestratorDO } from './do/orchestrator';
+export { RealtimeHub } from './do/realtime-hub';
+export { ReplicaDO } from './do/replica';
+
+const app = new Hono<AppEnv>();
+
+/* ------------------------------------------------------------------------- */
+/* Per-request wiring                                                        */
+/* ------------------------------------------------------------------------- */
+
+app.use('*', async (c, next) => {
+  c.set('requestId', crypto.randomUUID());
+  c.set('services', buildServices(c.env));
+  await next();
+});
+
+/** CORS: `ALLOWED_ORIGINS` + the Peg origins; the answer is computed per request (origin echo). */
+app.use('*', async (c, next) => {
+  const headers = corsHeaders(c.req.raw, c.var.services.config.allowedOrigins);
+  if (c.req.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers });
+  }
+  await next();
+  for (const [name, value] of Object.entries(headers)) c.res.headers.set(name, value);
+  return;
+});
+
+/**
+ * `hono/cors` is not used directly because the Peg origin rule is a pattern
+ * (`<namespace>.dev.workpeg.com`), not a fixed list; `corsHeaders` owns that policy and the
+ * middleware above applies it to every response including errors.
+ */
+void cors;
+
+/* ------------------------------------------------------------------------- */
+/* Health                                                                    */
+/* ------------------------------------------------------------------------- */
+
+app.route('/health', healthRoutes);
+
+/* ------------------------------------------------------------------------- */
+/* Tourist + operator + simulators + logs                                    */
+/* ------------------------------------------------------------------------- */
+
+app.route('/api', touristRoutes);
+app.route('/api/operator', operatorRoutes);
+app.route('/api/sim', simulatorRoutes);
+app.route('/api', logRoutes);
+
+/* ------------------------------------------------------------------------- */
+/* Sync (Peg → backend)                                                      */
+/* ------------------------------------------------------------------------- */
+
+app.route('/sync', syncRoutes);
+
+/* ------------------------------------------------------------------------- */
+/* Realtime upgrade                                                          */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * `GET /ws?room=operator&token=<sync token>` or `?room=trip:<ref>&token=<tripToken>`.
+ *
+ * Authorisation is decided here, in the Worker, before the hub ever sees the socket:
+ *  - `operator` needs the sync token (the Peg is the only operator client);
+ *  - a trip room needs that trip's own token.
+ */
+app.get('/ws', async (c) => {
+  const url = new URL(c.req.url);
+  const parsed = realtimeQuerySchema.safeParse({
+    room: url.searchParams.get('room') ?? '',
+    token: url.searchParams.get('token') ?? '',
+  });
+  if (!parsed.success) {
+    throw new ApiError('validation_failed', 'room and token query parameters are required.');
+  }
+  const services = c.var.services;
+  const room = parsed.data.room;
+
+  if (room === OPERATOR_ROOM) {
+    // A WebSocket upgrade cannot set headers from a browser, so the sync token arrives in the
+    // query string; the header is still accepted for a non-browser client (the Peg's `http.*`).
+    const expected = services.config.syncToken;
+    if (expected === null || expected === '') {
+      throw ApiError.unauthorized('SYNC_TOKEN is not configured on this deployment.');
+    }
+    const presented = parsed.data.token;
+    if (!constantTimeEqualsVariable(presented, expected)) {
+      throw ApiError.forbidden('This sync token is not valid.');
+    }
+  } else if (room.startsWith('trip:')) {
+    const tripRef = room.slice('trip:'.length);
+    const token = readTripToken(c.req.raw, url);
+    if (token === null) throw ApiError.unauthorized('Missing trip token.');
+    const valid = await services.replica.verifyTripToken(tripRef, token);
+    if (!valid) throw ApiError.forbidden('This trip token is not valid.');
+  } else {
+    throw new ApiError('validation_failed', 'Unknown room.');
+  }
+
+  const hub = c.env.HUB;
+  if (hub === undefined) throw new ApiError('internal_error', 'Realtime is not configured.');
+  const stub = hub.get(hub.idFromName('hub'));
+  // Forward the upgrade untouched: the hub tags the socket with the room on `acceptWebSocket`.
+  return stub.fetch(`${INTERNAL_ORIGIN}/?room=${encodeURIComponent(room)}`, c.req.raw);
+});
+
+/* ------------------------------------------------------------------------- */
+/* Errors                                                                    */
+/* ------------------------------------------------------------------------- */
+
+app.notFound((c) => c.json({ error: { code: 'not_found', message: 'Unknown route.' } }, 404));
+
+app.onError((error, c) => {
+  const response = errorResponse(error);
+  // Never leak a stack or a binding value; the request id is enough to correlate a report.
+  if (response.status >= 500) {
+    console.error(
+      JSON.stringify({
+        level: 'error',
+        requestId: c.var.requestId,
+        path: new URL(c.req.url).pathname,
+        message: error instanceof Error ? error.message : 'unknown error',
+      }),
+    );
+  }
+  for (const [name, value] of Object.entries(
+    corsHeaders(c.req.raw, c.var.services.config.allowedOrigins),
+  )) {
+    response.headers.set(name, value);
+  }
+  return response;
+});
+
+export default app satisfies ExportedHandler<Env>;

@@ -1,0 +1,32 @@
+{
+  "name": "@safarios/backend",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Safari OS backend: Hono on Cloudflare Workers + Durable Objects (replica, realtime hub, orchestrator)",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "gen:seed": "node scripts/gen-seed-index.mjs",
+    "typecheck": "node scripts/gen-seed-index.mjs && tsc -p tsconfig.json",
+    "test": "node scripts/gen-seed-index.mjs && vitest run",
+    "test:watch": "vitest",
+    "dry-run": "wrangler deploy --dry-run --outdir dist"
+  },
+  "dependencies": {
+    "@hono/zod-validator": "0.9.1",
+    "@safarios/shared": "workspace:*",
+    "hono": "4.13.19",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.8.3",
+    "@cloudflare/workers-types": "5.20261117.1",
+    "@types/node": "catalog:",
+    "@vitest/runner": "4.1.12",
+    "@vitest/snapshot": "4.1.12",
+    "typescript": "catalog:",
+    "vitest": "4.1.12",
+    "wrangler": "4.163.0"
+  }
+}

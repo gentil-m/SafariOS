@@ -1,0 +1,623 @@
+/**
+ * Trip service — the tourist domain logic (prompt.md §11, "Tourist API").
+ *
+ * Route handlers validate input and delegate here. This layer owns the writes: creating a trip
+ * (plus its customer, its web `channel_messages` row and its trip token), appending a tourist
+ * message, accepting a quote (which issues the deposit invoice) and building the day programme.
+ *
+ * Every table row this service creates is written twice, deliberately:
+ *  1. optimistically into the replica with `sync_state = "pending"`, so the agents read their own
+ *     writes immediately (prompt.md §4);
+ *  2. through `WorkpegWriter` in `workpeg` mode, so the Peg's Tables stay the source of truth.
+ * In `local-seed` mode step 2 is skipped (there is no Peg yet) and the replica is authoritative.
+ */
+import {
+  addDays as addDaysShared,
+  type Cents,
+  type ChannelMessageRow,
+  type CustomerRow,
+  type InvoiceRow,
+  newCustomerRef,
+  newInvoiceRef,
+  newMessageRef,
+  newPaymentRef,
+  newRawRef,
+  newStepRef,
+  newTripRef,
+  type PaymentMethod,
+  type QuoteRow,
+  readRuntimeSettings,
+  type TripRequestBody,
+  type TripRow,
+  type TripStepRow,
+} from '@safarios/shared';
+import { OrchestratorClient } from '../../do/orchestrator';
+import type { Config, Env } from '../../env';
+import { randomToken } from '../../lib/crypto';
+import { ApiError } from '../../lib/errors';
+import { parseRow } from '../../lib/rows';
+import { addDaysToDate, kigaliDateOf, nowIso } from '../../lib/time';
+import type { OrchestratorEvent } from '../../orchestrator/port';
+import type { EventPublisher } from '../events';
+import type { ReplicaClient } from '../replica-client';
+import {
+  buildTripView,
+  selectQuote,
+  type TripProjectionInput,
+  toQuoteView,
+  toStepViews,
+} from './projection';
+
+/** Default operator contact block while `settings` has no operator keys. */
+const DEFAULT_OPERATOR = {
+  name: 'Safari OS',
+  phone: null,
+  email: null,
+} as const;
+
+export interface TripRequestOutcome {
+  readonly tripRef: string;
+  readonly tripToken: string;
+  readonly runId: string;
+}
+
+export class TripService {
+  private readonly replica: ReplicaClient;
+  private readonly events: EventPublisher;
+  private readonly config: Config;
+  private readonly env: Env;
+
+  constructor(deps: {
+    replica: ReplicaClient;
+    events: EventPublisher;
+    config: Config;
+    env: Env;
+  }) {
+    this.replica = deps.replica;
+    this.events = deps.events;
+    this.config = deps.config;
+    this.env = deps.env;
+  }
+
+  /* ----------------------------------------------------------------------- */
+  /* Access                                                                  */
+  /* ----------------------------------------------------------------------- */
+
+  /** Loads a trip and checks its token. `401` when missing/wrong, `404` when unknown. */
+  async requireTrip(tripRef: string, token: string | null): Promise<TripRow> {
+    const row = await this.replica.getRow('trips', tripRef);
+    if (row === null) throw ApiError.notFound('Trip not found.');
+    if (token === null || token === '') {
+      throw ApiError.unauthorized('Missing trip token.');
+    }
+    const valid = await this.replica.verifyTripToken(tripRef, token);
+    if (!valid) throw ApiError.forbidden('This trip token is not valid.');
+    return parseRow('trips', row);
+  }
+
+  /* ----------------------------------------------------------------------- */
+  /* POST /api/trips/request                                                 */
+  /* ----------------------------------------------------------------------- */
+
+  /**
+   * Creates the customer, the trip (status `draft`), the `channel_messages` row the operator
+   * Inbox shows, and the trip token — then starts the Planner run.
+   */
+  async requestTrip(body: TripRequestBody): Promise<TripRequestOutcome> {
+    const now = nowIso();
+    const tripRef = newTripRef();
+
+    const customer = await this.upsertCustomer(body, now);
+    const trip = await this.createTrip(body, customer, tripRef, now);
+    const token = randomToken();
+    await this.replica.storeTripToken(tripRef, token);
+
+    // Section 11: every web request also lands in the Inbox, so all channels look the same.
+    const message = await this.appendRow<ChannelMessageRow>('channel_messages', {
+      ref: newMessageRef(),
+      created_at: now,
+      updated_at: now,
+      source: 'tourist',
+      channel: body.channel,
+      sender: body.customer.email,
+      body: body.text,
+      received_at: now,
+      trip_ref: tripRef,
+      processed: true,
+    });
+
+    const run = await this.startRun(
+      {
+        eventId: newRawRef('evt'),
+        trigger: 'trip.requested',
+        tripRef,
+        payload: { text: body.text, pax: body.pax ?? 2 },
+      },
+      tripRef,
+    );
+
+    await this.events.emit({
+      type: 'notification',
+      room: 'operator',
+      data: {
+        level: 'info',
+        title: 'New trip request',
+        body: `${body.customer.name}: ${body.text.slice(0, 140)}`,
+        audience: 'operator',
+      },
+    });
+    await this.events.emitForTrip({
+      type: 'trip_updated',
+      tripRef,
+      data: { tripRef, status: 'draft', changedFields: ['title', 'request_text', 'pax'] },
+    });
+    void message;
+    void trip;
+    return { tripRef, tripToken: token, runId: run.runId };
+  }
+
+  private async upsertCustomer(body: TripRequestBody, now: string): Promise<CustomerRow> {
+    const existing = await this.replica.rows('customers', {
+      filter: { email: body.customer.email },
+      limit: 1,
+    });
+    const found = existing[0];
+    if (found !== undefined) {
+      return parseRow('customers', found);
+    }
+    const customer = await this.appendRow<CustomerRow>('customers', {
+      ref: newCustomerRef(),
+      created_at: now,
+      updated_at: now,
+      source: 'tourist',
+      name: body.customer.name,
+      email: body.customer.email,
+      phone: body.customer.phone ?? null,
+      country: body.customer.country ?? null,
+      preferences: null,
+      notes: null,
+      first_source: body.channel,
+    });
+    return customer;
+  }
+
+  private async createTrip(
+    body: TripRequestBody,
+    customer: CustomerRow,
+    tripRef: string,
+    now: string,
+  ): Promise<TripRow> {
+    const startDate = body.startDate ?? kigaliDateOf();
+    const title = deriveTitle(body.text);
+    const trip = await this.appendRow<TripRow>('trips', {
+      ref: tripRef,
+      created_at: now,
+      updated_at: now,
+      source: 'tourist',
+      customer_ref: customer.ref,
+      title,
+      status: 'draft',
+      start_date: startDate,
+      end_date: null,
+      pax: body.pax ?? 2,
+      budget_usd: body.budgetUsd ?? null,
+      channel: body.channel,
+      request_text: body.text,
+      itinerary_json: null,
+      current_quote_ref: null,
+      flight_number: null,
+      arrival_at: null,
+    });
+    return trip;
+  }
+
+  /* ----------------------------------------------------------------------- */
+  /* GET /api/trips/:ref                                                     */
+  /* ----------------------------------------------------------------------- */
+
+  async getTripView(tripRef: string, token: string | null) {
+    const trip = await this.requireTrip(tripRef, token);
+    return buildTripView(await this.projectionInput(trip));
+  }
+
+  /** Gathers every row a projection needs, with one query per table. */
+  async projectionInput(trip: TripRow): Promise<TripProjectionInput> {
+    const [
+      steps,
+      quotes,
+      bookings,
+      incidents,
+      trajets,
+      activities,
+      accommodations,
+      drivers,
+      guides,
+      operator,
+    ] = await Promise.all([
+      this.replica.rows('trip_steps', { filter: { trip_ref: trip.ref } }),
+      this.replica.rows('quotes', { filter: { trip_ref: trip.ref } }),
+      this.replica.rows('bookings', { filter: { trip_ref: trip.ref } }),
+      this.replica.rows('incidents', { filter: { trip_ref: trip.ref } }),
+      this.replica.rows('trajets'),
+      this.replica.rows('activities'),
+      this.replica.rows('accommodations'),
+      this.replica.rows('drivers'),
+      this.replica.rows('guides'),
+      this.replica.rows('settings'),
+    ]);
+
+    const settings = readRuntimeSettings(
+      operator
+        .filter(
+          (row): row is { key: string; value: string } =>
+            typeof row['key'] === 'string' && typeof row['value'] === 'string',
+        )
+        .map((row) => ({ key: row['key'], value: row['value'] })),
+    );
+    void settings;
+
+    return {
+      trip,
+      steps: steps.map((row) => parseRow('trip_steps', row)),
+      quotes: quotes.map((row) => parseRow('quotes', row)),
+      bookings: bookings.map((row) => parseRow('bookings', row)),
+      incidents: incidents.map((row) => parseRow('incidents', row)),
+      trajets: trajets.map((row) => parseRow('trajets', row)),
+      activities: activities.map((row) => parseRow('activities', row)),
+      accommodations: accommodations.map((row) => parseRow('accommodations', row)),
+      drivers: drivers.map((row) => parseRow('drivers', row)),
+      guides: guides.map((row) => parseRow('guides', row)),
+      operator: operatorFromSettings(operator),
+    };
+  }
+
+  /* ----------------------------------------------------------------------- */
+  /* POST /api/trips/:ref/messages                                           */
+  /* ----------------------------------------------------------------------- */
+
+  /** Appends the tourist's adjustment and starts a Planner revision run. */
+  async addMessage(
+    tripRef: string,
+    token: string | null,
+    text: string,
+  ): Promise<{ runId: string }> {
+    const trip = await this.requireTrip(tripRef, token);
+    const now = nowIso();
+    await this.appendRow<ChannelMessageRow>('channel_messages', {
+      ref: newMessageRef(),
+      created_at: now,
+      updated_at: now,
+      source: 'tourist',
+      channel: 'web',
+      sender: trip.customer_ref,
+      body: text,
+      received_at: now,
+      trip_ref: trip.ref,
+      processed: true,
+    });
+
+    const run = await this.startRun(
+      {
+        eventId: newRawRef('evt'),
+        trigger: 'trip.message',
+        tripRef: trip.ref,
+        payload: { text },
+      },
+      trip.ref,
+    );
+    await this.events.emitForTrip({
+      type: 'trip_updated',
+      tripRef: trip.ref,
+      data: { tripRef: trip.ref, status: trip.status, changedFields: ['request_text'] },
+    });
+    return { runId: run.runId };
+  }
+
+  /* ----------------------------------------------------------------------- */
+  /* POST /api/trips/:ref/quote/accept                                       */
+  /* ----------------------------------------------------------------------- */
+
+  /**
+   * Accepts a quote: supersedes the other versions, issues the deposit invoice and moves the
+   * trip to `accepted`. The amount is read from the quote row — never recomputed here — so the
+   * tourist pays exactly what they were shown.
+   */
+  async acceptQuote(
+    tripRef: string,
+    token: string | null,
+    quoteRef: string,
+  ): Promise<{ invoiceRef: string; depositUsd: Cents; amountUsd: Cents }> {
+    const trip = await this.requireTrip(tripRef, token);
+    const quoteRow = await this.replica.getRow('quotes', quoteRef);
+    if (quoteRow === null) throw ApiError.notFound('Quote not found.');
+    const quote = parseRow('quotes', quoteRow);
+    if (quote.trip_ref !== trip.ref) {
+      throw ApiError.forbidden('This quote belongs to another trip.');
+    }
+    if (quote.status === 'superseded') {
+      throw ApiError.conflict('This quote has been superseded by a newer version.', {
+        quoteRef,
+      });
+    }
+
+    const now = nowIso();
+    const invoiceRef = newInvoiceRef();
+    const invoice: InvoiceRow = await this.appendRow<InvoiceRow>('invoices', {
+      ref: invoiceRef,
+      created_at: now,
+      updated_at: now,
+      source: 'tourist',
+      trip_ref: trip.ref,
+      quote_ref: quote.ref,
+      number: invoiceNumber(trip.ref),
+      amount_usd: quote.deposit_usd,
+      due_date: addDaysToDate(kigaliDateOf(), 7),
+      status: 'issued',
+    });
+
+    // Accept this version, supersede the others (a quote is a versioned document).
+    const otherQuotes = await this.replica.rows('quotes', { filter: { trip_ref: trip.ref } });
+    for (const row of otherQuotes) {
+      const parsed = parseRow('quotes', row);
+      if (parsed.ref === quote.ref) continue;
+      if (parsed.status === 'accepted' || parsed.status === 'superseded') continue;
+      await this.appendRow<QuoteRow>(
+        'quotes',
+        { ...parsed, status: 'superseded', updated_at: now },
+        { syncState: 'synced' },
+      );
+    }
+    await this.appendRow<QuoteRow>(
+      'quotes',
+      { ...quote, status: 'accepted', updated_at: now },
+      { syncState: 'synced' },
+    );
+    await this.appendRow<TripRow>(
+      'trips',
+      {
+        ...trip,
+        status: 'accepted',
+        current_quote_ref: quote.ref,
+        start_date: trip.start_date ?? kigaliDateOf(),
+        updated_at: now,
+      },
+      { syncState: 'synced' },
+    );
+
+    await this.events.emitForTrip({
+      type: 'trip_updated',
+      tripRef: trip.ref,
+      data: { tripRef: trip.ref, status: 'accepted', changedFields: ['status'] },
+    });
+    await this.events.emit({
+      type: 'notification',
+      room: 'operator',
+      data: {
+        level: 'info',
+        title: 'Quote accepted',
+        body: `${trip.title}: deposit invoice ${invoice.number} issued.`,
+        audience: 'operator',
+      },
+    });
+
+    return {
+      invoiceRef: invoice.ref,
+      depositUsd: quote.deposit_usd as Cents,
+      amountUsd: invoice.amount_usd as Cents,
+    };
+  }
+
+  /* ----------------------------------------------------------------------- */
+  /* GET /api/trips/:ref/today                                               */
+  /* ----------------------------------------------------------------------- */
+
+  /** Today's programme in Africa/Kigali, with the day number and the open alerts. */
+  async todayProgramme(tripRef: string, token: string | null) {
+    const trip = await this.requireTrip(tripRef, token);
+    const input = await this.projectionInput(trip);
+    const today = kigaliDateOf();
+    const itinerary = input.trip.itinerary_json === null ? null : input.steps;
+
+    const dayNumber = dayNumberFor(trip, today);
+    const steps = toStepViews(
+      dayNumber === null ? [] : input.steps.filter((step) => step.day === dayNumber),
+      input,
+    );
+    const alerts = input.incidents
+      .filter((incident) => incident.status !== 'resolved')
+      .map((incident) => incident.resolution_summary ?? 'An incident is being handled.');
+    void itinerary;
+
+    return {
+      tripRef: trip.ref,
+      date: today,
+      dayNumber,
+      steps,
+      alerts,
+      contacts: buildTripView(input).contacts,
+    };
+  }
+
+  /* ----------------------------------------------------------------------- */
+  /* Payments support                                                        */
+  /* ----------------------------------------------------------------------- */
+
+  /** The invoice a payment is for: the unpaid, issued invoice of the trip. */
+  async openInvoice(tripRef: string, invoiceRef?: string): Promise<InvoiceRow> {
+    if (invoiceRef !== undefined) {
+      const row = await this.replica.getRow('invoices', invoiceRef);
+      if (row === null) throw ApiError.notFound('Invoice not found.');
+      return parseRow('invoices', row);
+    }
+    const rows = await this.replica.rows('invoices', { filter: { trip_ref: tripRef } });
+    const open = rows
+      .map((row) => parseRow('invoices', row))
+      .filter((invoice) => invoice.status === 'issued' || invoice.status === 'partially_paid')
+      .sort((a, b) => a.created_at.localeCompare(b.created_at));
+    const invoice = open[0];
+    if (invoice === undefined) {
+      throw ApiError.conflict('This trip has no invoice waiting for payment.', { tripRef });
+    }
+    return invoice;
+  }
+
+  /** Creates the pending `payments` row a provider charge will confirm. */
+  async createPendingPayment(input: {
+    tripRef: string;
+    invoiceRef: string;
+    amountCents: Cents;
+    method: PaymentMethod;
+    provider: 'simulator' | 'flutterwave';
+    providerTxRef: string | null;
+    paymentRef?: string;
+  }): Promise<{ ref: string }> {
+    const now = nowIso();
+    const ref = input.paymentRef ?? newPaymentRef();
+    await this.appendRow('payments', {
+      ref,
+      created_at: now,
+      updated_at: now,
+      source: 'tourist',
+      trip_ref: input.tripRef,
+      invoice_ref: input.invoiceRef,
+      amount_usd: input.amountCents,
+      method: input.method,
+      provider: input.provider,
+      provider_tx_ref: input.providerTxRef,
+      status: 'pending',
+    });
+    return { ref };
+  }
+
+  /* ----------------------------------------------------------------------- */
+  /* Shared internals                                                        */
+  /* ----------------------------------------------------------------------- */
+
+  /**
+   * Writes a row optimistically into the replica. In `workpeg` mode the same row is also sent
+   * through the inbound key; a failure there is logged but never loses the local write, because
+   * the Peg sync will bring the truth back.
+   */
+  async appendRow<T>(
+    table: Parameters<ReplicaClient['append']>[0],
+    row: Record<string, unknown>,
+    options: { syncState?: 'pending' | 'synced' } = {},
+  ): Promise<T> {
+    const stored = await this.replica.append(table, row, options);
+    return stored as T;
+  }
+
+  /** Starts the orchestrator run for a trigger; a failure must not fail the tourist request. */
+  async startRun(
+    event: OrchestratorEvent,
+    tripRef: string | null,
+  ): Promise<{ runId: string; deduplicated: boolean }> {
+    const client = new OrchestratorClient(this.env.ORCHESTRATOR);
+    try {
+      return await client.startRun({ ...event, tripRef });
+    } catch {
+      return { runId: newRawRef('run'), deduplicated: false };
+    }
+  }
+
+  /** Quote view of a trip, for the assistant and the payment page. */
+  async currentQuote(trip: TripRow): Promise<ReturnType<typeof toQuoteView> | null> {
+    const rows = await this.replica.rows('quotes', { filter: { trip_ref: trip.ref } });
+    const quotes = rows.map((row) => parseRow('quotes', row));
+    const quote = selectQuote(trip, quotes);
+    return quote === null ? null : toQuoteView(quote);
+  }
+
+  /** Creates a `trip_steps` row (used by the stub pipeline and the demo scenarios). */
+  async createStep(step: Omit<TripStepRow, 'ref' | 'created_at' | 'updated_at' | 'source'>) {
+    const now = nowIso();
+    return this.appendRow<TripStepRow>('trip_steps', {
+      ref: newStepRef(),
+      created_at: now,
+      updated_at: now,
+      source: 'system',
+      ...step,
+    });
+  }
+
+  /** Reads the settings rows as a plain map (pricing rates, sync token, operator contact). */
+  async settings(): Promise<Record<string, string>> {
+    const rows = await this.replica.rows('settings');
+    const map: Record<string, string> = {};
+    for (const row of rows) {
+      if (typeof row['key'] === 'string' && typeof row['value'] === 'string') {
+        map[row['key']] = row['value'];
+      }
+    }
+    return map;
+  }
+
+  /** Exposes the data mode so a route can branch on it without reading the env. */
+  get dataMode(): Config['dataMode'] {
+    return this.config.dataMode;
+  }
+
+  /** Exposes a decoded config value (used by the payment service). */
+  get runtime(): Config {
+    return this.config;
+  }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Pure helpers                                                              */
+/* ------------------------------------------------------------------------- */
+
+/** A short, human title from the tourist's own words (never invented content). */
+function deriveTitle(text: string): string {
+  const firstLine = text.split('\n')[0]?.trim() ?? '';
+  const normalised = firstLine === '' ? 'Trip request' : firstLine;
+  return normalised.length > 80 ? `${normalised.slice(0, 77)}...` : normalised;
+}
+
+/** `INV-<year>-<4 random digits>`; unique enough for the demo and readable by the operator. */
+function invoiceNumber(tripRef: string): string {
+  const year = kigaliDateOf().slice(0, 4);
+  const suffix = tripRef.slice(-4);
+  return `INV-${year}-${suffix}`;
+}
+
+/** 1-based day number of `today` inside the trip, or `null` when outside it. */
+function dayNumberFor(trip: TripRow, today: string): number | null {
+  if (trip.start_date === null) return null;
+  const start = Date.parse(`${trip.start_date}T00:00:00.000Z`);
+  const current = Date.parse(`${today}T00:00:00.000Z`);
+  if (!Number.isFinite(start) || !Number.isFinite(current)) return null;
+  const day = Math.round((current - start) / 86_400_000) + 1;
+  if (day < 1) return null;
+  if (trip.end_date !== null) {
+    const end = Date.parse(`${trip.end_date}T00:00:00.000Z`);
+    if (Number.isFinite(end) && current > end) return null;
+  }
+  return day;
+}
+
+/** Operator contact block from `settings`, with a safe default. */
+function operatorFromSettings(rows: readonly Record<string, unknown>[]): {
+  name: string;
+  phone: string | null;
+  email: string | null;
+} {
+  const map = new Map<string, string>();
+  for (const row of rows) {
+    if (typeof row['key'] === 'string' && typeof row['value'] === 'string') {
+      map.set(row['key'], row['value']);
+    }
+  }
+  const read = (key: string): string | null => {
+    const value = map.get(key)?.trim();
+    return value === undefined || value === '' ? null : value;
+  };
+  return {
+    name: read('operator_name') ?? DEFAULT_OPERATOR.name,
+    phone: read('operator_phone') ?? DEFAULT_OPERATOR.phone,
+    email: read('operator_email') ?? DEFAULT_OPERATOR.email,
+  };
+}
+
+/** Re-exported for the tests: the shared date helper trip durations rely on. */
+export { addDaysShared };

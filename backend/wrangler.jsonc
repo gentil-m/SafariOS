@@ -1,0 +1,42 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "safarios-backend",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-16",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true
+  },
+  "vars": {
+    "DATA_MODE": "local-seed",
+    "DEMO_MODE": "true",
+    "PAYMENT_PROVIDER": "simulator",
+    "ALLOWED_ORIGINS": "http://localhost:5173,http://localhost:8788",
+    "WORKPEG_INBOUND_URL": "https://api.workpeg.com/v1/inbound/rows/",
+    "OPENROUTER_MODEL": "openai/gpt-4o-mini",
+    "OPENROUTER_MODEL_FALLBACK": "openai/gpt-4.1-mini"
+  },
+  "secrets": {
+    "required": [
+      "OPENROUTER_API_KEY",
+      "WORKPEG_INBOUND_KEYS",
+      "SYNC_TOKEN",
+      "FLW_PUBLIC_KEY",
+      "FLW_SECRET_KEY",
+      "FLW_WEBHOOK_HASH"
+    ]
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "REPLICA", "class_name": "ReplicaDO" },
+      { "name": "HUB", "class_name": "RealtimeHub" },
+      { "name": "ORCHESTRATOR", "class_name": "OrchestratorDO" }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["OrchestratorDO", "RealtimeHub", "ReplicaDO"]
+    }
+  ]
+}
