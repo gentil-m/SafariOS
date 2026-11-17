@@ -1,0 +1,42 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Build output
+dist/
+build/
+.wrangler/
+peg/safarios/ui/dist/
+peg/safarios/ui/generated/__pycache__/
+
+# Secrets and local env
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Tooling caches
+.turbo/
+coverage/
+playwright-report/
+test-results/
+*.tsbuildinfo
+
+# Playwright / demo artifacts
+row.json
+
+# Editor / OS
+.DS_Store
+.idea/
+*.swp

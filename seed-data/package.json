@@ -1,0 +1,19 @@
+{
+  "name": "@safarios/seed-data",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Realistic Rwanda demo data (JSON) + zod validation. The JSON content is owned by the lead; this package only provides tooling.",
+  "scripts": {
+    "typecheck": "if ls src/*.ts >/dev/null 2>&1; then tsc -p tsconfig.json; fi",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@safarios/shared": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

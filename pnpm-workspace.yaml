@@ -1,0 +1,23 @@
+# pnpm workspace root for Safari OS.
+#
+# Only packages that already exist are listed: pnpm fails when a listed directory is missing.
+# Full future list (uncomment each entry as the package lands — pnpm errors on missing dirs):
+#   - shared        @safarios/shared       THE CONTRACT (zod schemas, pricing, itinerary, api) — exists
+#   - agents        @safarios/agents       prompts, tools, orchestrator (pure TS)
+#   - backend       @safarios/backend      Hono on Cloudflare Workers + Durable Objects
+#   - tourist-web   @safarios/tourist-web  React + Vite tourist app
+#   - seed-data     @safarios/seed-data    demo data (JSON) + validation — exists
+#   - scripts       @safarios/scripts      dev helpers (gen, smoke tests, demo reset)
+packages:
+  - shared
+  - seed-data
+
+# Single source of truth for dependency versions across the workspace (pnpm catalog).
+# The project targets Node 22 LTS (see .nvmrc); pnpm 12.8.1 is pinned in package.json.
+catalog:
+  '@biomejs/biome': 2.6.8
+  '@types/node': 22.20.5
+  typescript: 5.9.3
+  vitest: 5.1.0
+  zod: 4.6.7
+  ulid: 3.0.2

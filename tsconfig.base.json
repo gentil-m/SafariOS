@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json.schemastore.org/tsconfig",
+  "compilerOptions": {
+    /* Language and runtime target: Node 22 LTS, Cloudflare Workers (workerd) and Vite all
+       support ES2022 output. Workers + Vite consume ESM. */
+    "target": "ES2022",
+    "lib": ["ES2023"],
+    "types": ["node"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "moduleDetection": "force",
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "resolveJsonModule": true,
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+
+    /* Strictness: no `any`, no implicit anything, no unchecked index access. */
+    "strict": true,
+    "noImplicitOverride": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUncheckedIndexedAccess": true,
+    "noPropertyAccessFromIndexSignature": true,
+    "exactOptionalPropertyTypes": true,
+    "useUnknownInCatchVariables": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+
+    /* No emit: bundlers (Vite / wrangler / vitest) do the emit; tsc is the type checker. */
+    "noEmit": true,
+    "declaration": false,
+    "sourceMap": true,
+    "skipLibCheck": true,
+
+    /* Path mapping — @safarios/shared resolves to its source, so no build step is needed
+       between packages during development. */
+    "baseUrl": ".",
+    "paths": {
+      "@safarios/shared": ["./shared/src/index.ts"],
+      "@safarios/shared/*": ["./shared/src/*"]
+    }
+  }
+}

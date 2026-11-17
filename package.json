@@ -1,0 +1,24 @@
+{
+  "name": "safarios",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Safari OS — AI-managed trips and operator management system (Workpeg Kigali Tourism Hackathon 2026)",
+  "license": "UNLICENSED",
+  "packageManager": "pnpm@12.8.1",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "format": "biome format --write .",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "gen": "node -e \"console.log('[gen] TODO: generate peg/safarios/ui/generated/*.py from shared/ + seed-data/ (Peg generator not implemented yet). Nothing to do, exiting 0.')\""
+  },
+  "devDependencies": {
+    "@biomejs/biome": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}
