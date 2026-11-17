@@ -1,0 +1,662 @@
+/**
+ * Planner tools (prompt.md §10, agent 1).
+ *
+ * Every handler is deterministic TypeScript over the ports; the LLM only chooses *which* to call
+ * and *with what*. Two handlers are the load-bearing ones for R7/R8:
+ *  - `get_trajet` reports a leg the operator does not sell (Kigali → Goma) as `offered: false`
+ *    with `reason: "not_offered"`, and never a price;
+ *  - `validate_itinerary` builds from a template and runs the real `validateItinerary`, so
+ *    `route_not_offered`, `budget_exceeded` and `permit_unavailable` come from the contract,
+ *    not from the model.
+ */
+import {
+  type AccommodationTier,
+  type ActivityRow,
+  asCents,
+  type Itinerary,
+  type ItineraryValidation,
+  isoDateSchema,
+  parseItinerary,
+  validateItinerary,
+} from '@safarios/shared';
+import { z } from 'zod';
+import { resolveLocation } from '../../data/rows';
+import { permitAvailability, roomsAvailability } from '../../domain/availability';
+import { type Catalogue, itineraryContext, loadCatalogue } from '../../domain/catalogue';
+import {
+  activityLocationRef,
+  buildItinerary,
+  pickAccommodation,
+} from '../../domain/itinerary-builder';
+import { type ExtractedRequest, extractRequest } from '../../domain/request';
+import { type AgentTemplate, rankTemplates, scoreTemplate } from '../../domain/templates';
+import { fail, succeed } from '../../errors';
+import type { AgentContext } from '../../ports';
+import { defineTool, type ToolSpec } from '../../tools/define';
+
+/* ------------------------------------------------------------------------- */
+/* Schemas                                                                   */
+/* ------------------------------------------------------------------------- */
+
+const tierSchema = z.enum(['budget', 'mid', 'luxury']);
+const vehicleTypeSchema = z.enum(['4x4', 'minibus']);
+
+const extractRequestInput = z
+  .object({
+    text: z.string().min(1).max(4000).describe('The tourist message, verbatim.'),
+  })
+  .strict();
+
+const listTemplatesInput = z
+  .object({
+    text: z
+      .string()
+      .max(4000)
+      .optional()
+      .describe(
+        'The tourist request, used to rank the templates. Omit to list them in file order.',
+      ),
+    days: z.number().int().min(1).max(30).optional().describe('Trip length in days, if stated.'),
+    location_refs: z
+      .array(z.string().min(1))
+      .max(12)
+      .optional()
+      .describe('Location refs or names the tourist mentioned.'),
+  })
+  .strict();
+
+const searchLocationsInput = z
+  .object({
+    query: z
+      .string()
+      .max(120)
+      .optional()
+      .describe('Free text to match against the place name or region. Omit to list every place.'),
+    kind: z
+      .enum(['city', 'park', 'lake', 'border'])
+      .optional()
+      .describe('Restrict to one kind of place.'),
+  })
+  .strict();
+
+const searchActivitiesInput = z
+  .object({
+    location: z
+      .string()
+      .min(1)
+      .optional()
+      .describe('Location ref or name; matches the activity area.'),
+    park_ref: z.string().min(1).optional().describe('Park ref, when known.'),
+  })
+  .strict();
+
+const searchAccommodationsInput = z
+  .object({
+    location: z.string().min(1).describe('Location ref or name of the area.'),
+    tier: tierSchema.optional().describe('Comfort tier the tourist wants.'),
+    dates: z
+      .array(isoDateSchema)
+      .max(60)
+      .optional()
+      .describe('Nights to check availability for. Omit to skip the availability check.'),
+    rooms: z.number().int().min(1).max(20).optional().describe('Rooms needed per night.'),
+  })
+  .strict();
+
+const getTrajetInput = z
+  .object({
+    from: z.string().min(1).describe('Departure location ref or name.'),
+    to: z.string().min(1).describe('Arrival location ref or name.'),
+    vehicle_type: vehicleTypeSchema
+      .optional()
+      .describe('Vehicle category; the tool reports both when omitted.'),
+  })
+  .strict();
+
+const checkPermitInput = z
+  .object({
+    permit_type: z
+      .string()
+      .min(1)
+      .describe('Permit type name or ref, e.g. "gorilla" or pmt_01....'),
+    date: isoDateSchema.describe('Trek day, YYYY-MM-DD.'),
+    qty: z.number().int().min(1).max(30).describe('Number of permits needed.'),
+  })
+  .strict();
+
+const validateItineraryInput = z
+  .object({
+    template_ref: z.string().min(1).describe('Ref of the template to build from (R12).'),
+    start_date: isoDateSchema.describe('First day of the trip, YYYY-MM-DD.'),
+    pax: z.number().int().min(1).max(30).describe('Travellers.'),
+    budget_cents: z
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe('Tourist budget in US cents (integer). Omit when the tourist gave none.'),
+    tier: tierSchema
+      .optional()
+      .describe('Force one comfort tier for every night — the lever to fit a budget.'),
+    drop_activity_refs: z
+      .array(z.string().min(1))
+      .max(12)
+      .optional()
+      .describe('Activity refs to leave out, to lower the total.'),
+    vehicle_type: vehicleTypeSchema.optional(),
+    rooms: z.number().int().min(1).max(20).optional().describe('Rooms per night.'),
+    arrival_at: z
+      .string()
+      .min(1)
+      .optional()
+      .describe('Day-1 pickup datetime, ISO 8601 UTC (the tourist arrival).'),
+    itinerary: z
+      .unknown()
+      .optional()
+      .describe('An itinerary to validate as-is instead of building one from the template.'),
+  })
+  .strict();
+
+/* ------------------------------------------------------------------------- */
+/* Output types                                                              */
+/* ------------------------------------------------------------------------- */
+
+export interface ExtractedRequestOutput extends ExtractedRequest {
+  /** Places resolved to catalogue refs. */
+  readonly resolvedPlaces: readonly { readonly ref: string; readonly name: string }[];
+  /** Same budget in dollars, for display only — the agents never compute with it. */
+  readonly budgetUsd: number | null;
+}
+
+export interface ItineraryTemplateSummary {
+  readonly ref: string;
+  readonly name: string;
+  readonly days: number;
+  readonly score: number;
+  readonly summary: string;
+  readonly locationRefs: readonly string[];
+  readonly notes: string;
+}
+
+export interface TrajetOption {
+  readonly vehicleType: '4x4' | 'minibus';
+  readonly offered: boolean;
+  readonly reason: 'not_offered' | null;
+  readonly why: 'missing' | 'inactive' | 'on_quote' | null;
+  readonly durationMinutes: number | null;
+  readonly pricePerVehicleCents: number | null;
+  readonly notes: string | null;
+  readonly ref: string | null;
+}
+
+export interface GetTrajetOutput {
+  readonly from: { readonly ref: string; readonly name: string };
+  readonly to: { readonly ref: string; readonly name: string };
+  readonly offered: boolean;
+  readonly options: readonly TrajetOption[];
+  /** Ready-to-repeat sentence when the route is not sold (R8); `null` otherwise. */
+  readonly message: string | null;
+}
+
+export interface ValidateItineraryOutput {
+  readonly valid: boolean;
+  readonly templateRef: string | null;
+  readonly templateName: string | null;
+  readonly startDate: string;
+  readonly endDate: string;
+  readonly pax: number;
+  readonly totalCents: number | null;
+  readonly violations: ItineraryValidation['violations'];
+  readonly unpricedLegs: readonly {
+    readonly from: string;
+    readonly to: string;
+    readonly day: number;
+  }[];
+  readonly itinerary: Itinerary;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Handlers                                                                  */
+/* ------------------------------------------------------------------------- */
+
+/** Templates of this run. Supplied by the caller: they are data, not a Workpeg table. */
+export function templatesOf(context: AgentContext): readonly AgentTemplate[] {
+  return context.templates ?? [];
+}
+
+async function extractRequestHandler(
+  input: { text: string },
+  context: AgentContext,
+): Promise<{ ok: true; output: ExtractedRequestOutput }> {
+  const extracted = extractRequest(input.text);
+  const catalogue = await loadCatalogue(context);
+  const resolved = extracted.placeMentions
+    .map((mention) => resolveLocation(catalogue.locations, mention))
+    .filter((row): row is NonNullable<typeof row> => row !== null)
+    .map((row) => ({ ref: row.ref, name: row.name }));
+
+  return succeed({
+    ...extracted,
+    resolvedPlaces: resolved,
+    budgetUsd: extracted.budgetCents === null ? null : extracted.budgetCents / 100,
+  });
+}
+
+async function listTemplatesHandler(
+  input: {
+    text?: string | undefined;
+    days?: number | undefined;
+    location_refs?: string[] | undefined;
+  },
+  context: AgentContext,
+): Promise<{ ok: true; output: ItineraryTemplateSummary[] }> {
+  const templates = templatesOf(context);
+  const catalogue = await loadCatalogue(context);
+  const resolvedRefs = (input.location_refs ?? []).map(
+    (entry) => resolveLocation(catalogue.locations, entry)?.ref ?? entry,
+  );
+
+  const request = {
+    days: input.days ?? null,
+    pax: 2,
+    text: input.text ?? '',
+    locationRefs: resolvedRefs,
+  };
+  // Ranking needs a request; without one the file order is the honest answer.
+  const ranked =
+    input.text === undefined && input.days === undefined
+      ? templates
+      : rankTemplates(templates, request);
+
+  return succeed(
+    ranked.map((template) => ({
+      ref: template.ref,
+      name: template.name,
+      days: template.days,
+      score: Number(scoreTemplate(template, request).toFixed(3)),
+      summary: template.summary,
+      locationRefs: template.location_refs,
+      notes: template.notes,
+    })),
+  );
+}
+
+async function searchLocationsHandler(
+  input: { query?: string | undefined; kind?: 'city' | 'park' | 'lake' | 'border' | undefined },
+  context: AgentContext,
+) {
+  const catalogue = await loadCatalogue(context);
+  const needle = input.query?.trim().toLowerCase() ?? '';
+  const rows = catalogue.locations
+    .filter((row) => input.kind === undefined || row.kind === input.kind)
+    .filter(
+      (row) =>
+        needle === '' ||
+        row.name.toLowerCase().includes(needle) ||
+        row.region.toLowerCase().includes(needle),
+    );
+  return succeed({ locations: rows, count: rows.length });
+}
+
+async function searchActivitiesHandler(
+  input: { location?: string | undefined; park_ref?: string | undefined },
+  context: AgentContext,
+) {
+  const catalogue = await loadCatalogue(context);
+  const location =
+    input.location === undefined ? null : resolveLocation(catalogue.locations, input.location);
+  if (input.location !== undefined && location === null) {
+    return fail('not_found', `Unknown location "${input.location}".`, {
+      known: catalogue.locations.map((row) => row.name),
+    });
+  }
+
+  const matchArea = (activity: ActivityRow): boolean => {
+    if (input.park_ref !== undefined) return activity.park_ref === input.park_ref;
+    if (location === null) return true;
+    return activityLocationRef(activity, catalogue.parks) === location.ref;
+  };
+
+  const rows = catalogue.activities.filter(matchArea);
+  return succeed({
+    activities: rows.map((activity) => ({
+      ref: activity.ref,
+      name: activity.name,
+      parkRef: activity.park_ref,
+      locationRef: activity.location_ref,
+      startTime: activity.start_time,
+      durationMinutes: activity.duration_minutes,
+      pricePerPersonCents: activity.price_usd_per_person,
+      permitTypeRef: activity.permit_type_ref,
+      requiresGuide: activity.requires_guide,
+    })),
+    count: rows.length,
+  });
+}
+
+async function searchAccommodationsHandler(
+  input: {
+    location: string;
+    tier?: AccommodationTier | undefined;
+    dates?: string[] | undefined;
+    rooms?: number | undefined;
+  },
+  context: AgentContext,
+) {
+  const catalogue = await loadCatalogue(context);
+  const location = resolveLocation(catalogue.locations, input.location);
+  if (location === null) {
+    return fail('not_found', `Unknown location "${input.location}".`, {
+      known: catalogue.locations.map((row) => row.name),
+    });
+  }
+
+  const candidates = catalogue.accommodations
+    .filter((row) => row.location_ref === location.ref)
+    .filter((row) => input.tier === undefined || row.tier === input.tier)
+    .sort((a, b) => a.price_per_night_usd - b.price_per_night_usd || (a.ref < b.ref ? -1 : 1));
+
+  const rooms = input.rooms ?? 1;
+  const dates = input.dates ?? [];
+
+  const results = candidates.map((accommodation) => {
+    const checks = dates.map((date) =>
+      roomsAvailability({
+        accommodation,
+        bookings: catalogue.bookings,
+        date,
+        requested: rooms,
+        excludeTripRef: context.tripRef,
+      }),
+    );
+    const availableRooms = checks.reduce<number | null>(
+      (min, check) => (min === null ? check.available : Math.min(min, check.available)),
+      null,
+    );
+    return {
+      ref: accommodation.ref,
+      name: accommodation.name,
+      tier: accommodation.tier,
+      pricePerNightCents: accommodation.price_per_night_usd,
+      roomsTotal: accommodation.rooms_total,
+      commissionPct: accommodation.commission_pct,
+      available: checks.every((check) => check.ok),
+      availableRooms,
+    };
+  });
+
+  return succeed({
+    location: { ref: location.ref, name: location.name },
+    roomsRequested: rooms,
+    datesChecked: dates,
+    accommodations: results,
+  });
+}
+
+async function getTrajetHandler(
+  input: { from: string; to: string; vehicle_type?: '4x4' | 'minibus' | undefined },
+  context: AgentContext,
+): Promise<{ ok: true; output: GetTrajetOutput } | ReturnType<typeof fail>> {
+  const catalogue = await loadCatalogue(context);
+  const from = resolveLocation(catalogue.locations, input.from);
+  const to = resolveLocation(catalogue.locations, input.to);
+  if (from === null || to === null) {
+    return fail(
+      'not_found',
+      `Unknown location: ${from === null ? `"${input.from}"` : `"${input.to}"`}.`,
+      { known: catalogue.locations.map((row) => row.name) },
+    );
+  }
+  if (from.ref === to.ref) {
+    return fail('invalid_arguments', 'The departure and the arrival are the same place.');
+  }
+
+  const wanted: readonly ('4x4' | 'minibus')[] =
+    input.vehicle_type === undefined ? ['4x4', 'minibus'] : [input.vehicle_type];
+
+  const options: TrajetOption[] = wanted.map((vehicleType) => {
+    const row = catalogue.trajets.find(
+      (trajet) =>
+        trajet.depart === from.ref &&
+        trajet.arrivee === to.ref &&
+        trajet.type_vehicule === vehicleType,
+    );
+    if (row === undefined) {
+      return {
+        vehicleType,
+        offered: false,
+        reason: 'not_offered',
+        why: 'missing',
+        durationMinutes: null,
+        pricePerVehicleCents: null,
+        notes: null,
+        ref: null,
+      };
+    }
+    const offered = row.actif && !row.sur_devis;
+    return {
+      vehicleType,
+      offered,
+      reason: offered ? null : 'not_offered',
+      why: offered ? null : row.sur_devis ? 'on_quote' : 'inactive',
+      durationMinutes: row.duree_minutes,
+      pricePerVehicleCents: offered ? row.prix_usd : null,
+      notes: row.notes_touriste,
+      ref: row.ref,
+    };
+  });
+
+  const anyOffered = options.some((option) => option.offered);
+  return succeed({
+    from: { ref: from.ref, name: from.name },
+    to: { ref: to.ref, name: to.name },
+    offered: anyOffered,
+    options,
+    message: anyOffered
+      ? null
+      : `The route ${from.name} → ${to.name} is not offered yet. Contact the operator to discuss it; there is no price for it.`,
+  });
+}
+
+async function checkPermitHandler(
+  input: { permit_type: string; date: string; qty: number },
+  context: AgentContext,
+) {
+  const catalogue = await loadCatalogue(context);
+  const needle = input.permit_type.trim().toLowerCase();
+  const permitType =
+    catalogue.permitTypes.find((row) => row.ref === input.permit_type) ??
+    catalogue.permitTypes.find((row) => row.name.toLowerCase().includes(needle)) ??
+    null;
+  if (permitType === null) {
+    return fail('not_found', `Unknown permit type "${input.permit_type}".`, {
+      known: catalogue.permitTypes.map((row) => row.name),
+    });
+  }
+  const check = permitAvailability(
+    catalogue.permitAvailability,
+    permitType.ref,
+    input.date,
+    input.qty,
+  );
+  return succeed({
+    permitType: { ref: permitType.ref, name: permitType.name, minAge: permitType.min_age },
+    date: input.date,
+    requested: input.qty,
+    available: check.available,
+    ok: check.ok,
+    reason: check.reason,
+    pricePerPermitCents: permitType.price_usd_foreign,
+    notes: permitType.notes,
+  });
+}
+
+/**
+ * Builds an itinerary from a template and validates it with the contract.
+ *
+ * When `itinerary` is supplied it is validated as-is (the model may have adapted one), otherwise
+ * the deterministic builder produces it — which is also the fallback path, so both go through the
+ * exact same validation.
+ */
+async function validateItineraryHandler(
+  input: {
+    template_ref: string;
+    start_date: string;
+    pax: number;
+    budget_cents?: number | undefined;
+    tier?: AccommodationTier | undefined;
+    drop_activity_refs?: string[] | undefined;
+    vehicle_type?: '4x4' | 'minibus' | undefined;
+    rooms?: number | undefined;
+    arrival_at?: string | undefined;
+    itinerary?: unknown;
+  },
+  context: AgentContext,
+) {
+  const catalogue = await loadCatalogue(context);
+  const templates = templatesOf(context);
+  const template = templates.find((row) => row.ref === input.template_ref);
+  if (template === undefined) {
+    return fail('not_found', `Unknown template "${input.template_ref}".`, {
+      known: templates.map((row) => ({ ref: row.ref, name: row.name })),
+    });
+  }
+
+  const built = buildItinerary(
+    {
+      locations: catalogue.locations,
+      trajets: catalogue.trajets,
+      accommodations: catalogue.accommodations,
+      activities: catalogue.activities,
+      parks: catalogue.parks,
+      permitTypes: catalogue.permitTypes,
+      permitAvailability: catalogue.permitAvailability,
+      bookings: catalogue.bookings,
+      settings: {
+        maxDrivingMinutesPerDay: catalogue.settings.maxDrivingMinutesPerDay,
+        earlyTrekBefore: catalogue.settings.earlyTrekBefore,
+        marginPct: catalogue.pricing.marginPct,
+        taxPct: catalogue.pricing.taxPct,
+        depositPct: catalogue.pricing.depositPct,
+      },
+    },
+    {
+      template,
+      startDate: input.start_date,
+      pax: input.pax,
+      budgetCents: input.budget_cents === undefined ? undefined : asCents(input.budget_cents),
+      tier: input.tier ?? null,
+      vehicleType: input.vehicle_type ?? null,
+      dropActivityRefs: input.drop_activity_refs ?? [],
+      ...(input.rooms === undefined ? {} : { rooms: input.rooms }),
+      arrivalAt: input.arrival_at ?? null,
+    },
+  );
+
+  let itinerary: Itinerary;
+  if (input.itinerary === undefined) {
+    itinerary = built.itinerary;
+  } else {
+    try {
+      itinerary = parseItinerary(input.itinerary);
+    } catch (error) {
+      return fail(
+        'invalid_arguments',
+        `The itinerary you supplied is not a valid Itinerary object: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  const validation = validateWithContext(itinerary, catalogue, templates);
+  const output: ValidateItineraryOutput = {
+    valid: validation.valid,
+    templateRef: itinerary.templateRef,
+    templateName: itinerary.templateName,
+    startDate: itinerary.startDate,
+    endDate: itinerary.endDate,
+    pax: itinerary.pax,
+    totalCents: validation.totalCents,
+    violations: validation.violations,
+    unpricedLegs: built.unpricedLegs.map((leg) => ({
+      from: leg.from,
+      to: leg.to,
+      day: leg.day,
+    })),
+    itinerary,
+  };
+  return succeed(output);
+}
+
+/** Runs `validateItinerary` with the context assembled from a catalogue. */
+export function validateWithContext(
+  itinerary: Itinerary,
+  catalogue: Catalogue,
+  templates: readonly AgentTemplate[],
+): ItineraryValidation {
+  return validateItinerary(itinerary, itineraryContext(catalogue, templates));
+}
+
+/* ------------------------------------------------------------------------- */
+/* The toolset                                                               */
+/* ------------------------------------------------------------------------- */
+
+export const plannerTools: readonly ToolSpec[] = [
+  defineTool({
+    name: 'extract_request',
+    description:
+      'Parses the tourist message into pax, days, budget (integer US cents), start date, places and interests, and resolves the places against the catalogue. Call this first; never guess these values.',
+    schema: extractRequestInput,
+    handler: extractRequestHandler,
+  }),
+  defineTool({
+    name: 'list_itinerary_templates',
+    description:
+      'The prepared itinerary templates (3-10 days), ranked against the request. Pick the first one that matches; never build an itinerary from scratch.',
+    schema: listTemplatesInput,
+    handler: listTemplatesHandler,
+  }),
+  defineTool({
+    name: 'search_locations',
+    description: 'Places the operator sells: cities, parks, lakes and borders.',
+    schema: searchLocationsInput,
+    handler: searchLocationsHandler,
+  }),
+  defineTool({
+    name: 'search_activities',
+    description:
+      'Activities available in an area, with their duration, price per person and required permit.',
+    schema: searchActivitiesInput,
+    handler: searchActivitiesHandler,
+  }),
+  defineTool({
+    name: 'search_accommodations',
+    description:
+      'Hotels in an area, by comfort tier, with room availability for the given nights. Prices are the partner cost per room per night in US cents.',
+    schema: searchAccommodationsInput,
+    handler: searchAccommodationsHandler,
+  }),
+  defineTool({
+    name: 'get_trajet',
+    description:
+      'The operator fixed price and drive time for one leg. Returns offered=false when the route is not sold: then say the route is not offered yet and invite the tourist to contact the operator. Never estimate a price.',
+    schema: getTrajetInput,
+    handler: getTrajetHandler,
+  }),
+  defineTool({
+    name: 'check_permit_availability',
+    description:
+      'Permits left for a permit type on one date. A missing inventory row means zero available.',
+    schema: checkPermitInput,
+    handler: checkPermitHandler,
+  }),
+  defineTool({
+    name: 'validate_itinerary',
+    description:
+      'Builds the itinerary of a template for the dates and pax, then validates it with the operator rules (driving time, early trek, permits, rooms, priced routes, budget). Returns the violations to fix and the computed total. Nothing you write is accepted unless this returns valid=true.',
+    schema: validateItineraryInput,
+    handler: validateItineraryHandler,
+  }),
+];
+
+/** Exported for the tests: the accommodation used for a `(location, tier)` night. */
+export { pickAccommodation };

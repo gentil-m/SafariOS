@@ -305,11 +305,7 @@ function explainMissingQuote(
   if (unroutable.length > 0) return { reason: 'route_not_offered', unroutable };
 
   const priced = priceableTotalCents(itinerary, input);
-  if (
-    priced !== null &&
-    input.trip.budget_usd !== null &&
-    priced > input.trip.budget_usd
-  ) {
+  if (priced !== null && input.trip.budget_usd !== null && priced > input.trip.budget_usd) {
     return { reason: 'over_budget', unroutable: [] };
   }
 
@@ -322,8 +318,7 @@ function findUnroutableRoutes(
   trajets: readonly TrajetRow[],
 ): UnroutableRoute[] {
   const result: UnroutableRoute[] = [];
-  const same = (a: string, b: string): boolean =>
-    a.trim().toLowerCase() === b.trim().toLowerCase();
+  const same = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
 
   for (const day of itinerary.days) {
     for (const step of day.steps) {
@@ -355,12 +350,8 @@ function findUnroutableRoutes(
  * the transfers alone already answer. The authoritative total is `computeQuote`, owned by the
  * Finance agent — never duplicated here.
  */
-function priceableTotalCents(
-  itinerary: Itinerary,
-  input: TripProjectionInput,
-): Cents | null {
-  const same = (a: string, b: string): boolean =>
-    a.trim().toLowerCase() === b.trim().toLowerCase();
+function priceableTotalCents(itinerary: Itinerary, input: TripProjectionInput): Cents | null {
+  const same = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
   let total = 0;
   for (const day of itinerary.days) {
     for (const step of day.steps) {

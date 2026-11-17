@@ -29,7 +29,7 @@
         },
         "filters": ["status"]
       },
-      "parameters": {"type": "object", "properties": {}}
+      "parameters": { "type": "object", "properties": {} }
     },
     {
       "name": "get_trip",
@@ -56,7 +56,7 @@
         },
         "key": "ref"
       },
-      "parameters": {"type": "object", "properties": {}}
+      "parameters": { "type": "object", "properties": {} }
     },
     {
       "name": "update_trip",
@@ -78,7 +78,7 @@
         },
         "key": "ref"
       },
-      "parameters": {"type": "object", "properties": {}},
+      "parameters": { "type": "object", "properties": {} },
       "confirm": "Update trip {ref}?"
     },
     {
@@ -108,7 +108,7 @@
         },
         "filters": ["trip_ref"]
       },
-      "parameters": {"type": "object", "properties": {}}
+      "parameters": { "type": "object", "properties": {} }
     },
     {
       "name": "list_bookings",
@@ -132,7 +132,7 @@
         },
         "filters": ["status", "trip_ref"]
       },
-      "parameters": {"type": "object", "properties": {}}
+      "parameters": { "type": "object", "properties": {} }
     },
     {
       "name": "list_vehicles",
@@ -153,7 +153,7 @@
         },
         "filters": ["status"]
       },
-      "parameters": {"type": "object", "properties": {}}
+      "parameters": { "type": "object", "properties": {} }
     },
     {
       "name": "update_vehicle",
@@ -170,7 +170,7 @@
         },
         "key": "ref"
       },
-      "parameters": {"type": "object", "properties": {}},
+      "parameters": { "type": "object", "properties": {} },
       "confirm": "Update vehicle {ref}?"
     },
     {
@@ -191,7 +191,7 @@
         },
         "filters": ["status"]
       },
-      "parameters": {"type": "object", "properties": {}}
+      "parameters": { "type": "object", "properties": {} }
     },
     {
       "name": "list_guides",
@@ -213,7 +213,7 @@
         },
         "filters": ["status"]
       },
-      "parameters": {"type": "object", "properties": {}}
+      "parameters": { "type": "object", "properties": {} }
     },
     {
       "name": "list_customers",
@@ -233,7 +233,7 @@
         },
         "filters": ["first_source"]
       },
-      "parameters": {"type": "object", "properties": {}}
+      "parameters": { "type": "object", "properties": {} }
     },
     {
       "name": "get_customer",
@@ -255,7 +255,7 @@
         },
         "key": "ref"
       },
-      "parameters": {"type": "object", "properties": {}}
+      "parameters": { "type": "object", "properties": {} }
     },
     {
       "name": "list_invoices",
@@ -276,7 +276,7 @@
         },
         "filters": ["status"]
       },
-      "parameters": {"type": "object", "properties": {}}
+      "parameters": { "type": "object", "properties": {} }
     },
     {
       "name": "update_invoice",
@@ -293,7 +293,7 @@
         },
         "key": "ref"
       },
-      "parameters": {"type": "object", "properties": {}},
+      "parameters": { "type": "object", "properties": {} },
       "confirm": "Update invoice {ref}?"
     },
     {
@@ -315,7 +315,7 @@
         },
         "filters": ["status"]
       },
-      "parameters": {"type": "object", "properties": {}}
+      "parameters": { "type": "object", "properties": {} }
     },
     {
       "name": "list_trajets",
@@ -338,7 +338,7 @@
         },
         "filters": ["actif"]
       },
-      "parameters": {"type": "object", "properties": {}}
+      "parameters": { "type": "object", "properties": {} }
     },
     {
       "name": "create_trajet",
@@ -359,7 +359,7 @@
           "sur_devis": "sur_devis"
         }
       },
-      "parameters": {"type": "object", "properties": {}},
+      "parameters": { "type": "object", "properties": {} },
       "confirm": "Add a route price from {depart} to {arrivee}?"
     },
     {
@@ -380,7 +380,7 @@
         },
         "key": "ref"
       },
-      "parameters": {"type": "object", "properties": {}},
+      "parameters": { "type": "object", "properties": {} },
       "confirm": "Update route {ref}?"
     },
     {
@@ -400,7 +400,7 @@
         },
         "filters": ["status"]
       },
-      "parameters": {"type": "object", "properties": {}}
+      "parameters": { "type": "object", "properties": {} }
     },
     {
       "name": "list_agent_orders",
@@ -423,7 +423,7 @@
         },
         "filters": ["status", "risk"]
       },
-      "parameters": {"type": "object", "properties": {}}
+      "parameters": { "type": "object", "properties": {} }
     },
     {
       "name": "update_agent_order",
@@ -441,7 +441,7 @@
         },
         "key": "ref"
       },
-      "parameters": {"type": "object", "properties": {}},
+      "parameters": { "type": "object", "properties": {} },
       "confirm": "Update agent order {ref}?"
     },
     {
@@ -465,7 +465,7 @@
         },
         "filters": ["tier"]
       },
-      "parameters": {"type": "object", "properties": {}}
+      "parameters": { "type": "object", "properties": {} }
     },
     {
       "name": "list_permit_inventory",
@@ -485,7 +485,7 @@
         },
         "filters": ["date"]
       },
-      "parameters": {"type": "object", "properties": {}}
+      "parameters": { "type": "object", "properties": {} }
     }
   ],
   "skills": [
@@ -494,25 +494,14 @@
       "version": "1.0.0",
       "title": "Who is free on a date",
       "instructions": "Answer questions about which drivers, guides and vehicles are free on a date.\n\n1. Read the bookings with list_bookings and keep the ones whose date_from..date_to range covers the date asked for and whose status is held or confirmed.\n2. Read list_drivers, list_guides and list_vehicles.\n3. A driver, guide or vehicle is busy on that date when a booking of kind driver, guide or vehicle names its ref. A vehicle whose status is maintenance or broken is unavailable whatever the bookings say, and a person whose status is off_duty is unavailable.\n4. Answer with three short lists: free, busy (say which trip holds it), unavailable.\n5. If the date is missing from the question, ask for it and stop.\n6. Never claim a resource is free when a booking covers the date; say it is held by that trip instead.",
-      "tools": [
-        "list_bookings",
-        "list_drivers",
-        "list_guides",
-        "list_vehicles",
-        "list_trips"
-      ]
+      "tools": ["list_bookings", "list_drivers", "list_guides", "list_vehicles", "list_trips"]
     },
     {
       "name": "remind-unpaid",
       "version": "1.0.0",
       "title": "Draft unpaid-invoice reminders",
       "instructions": "Prepare reminders for unpaid invoices. Drafts only: nothing is ever sent from here.\n\n1. Read list_invoices. Overdue means status overdue, or status issued or partially_paid with a due_date before today.\n2. Read list_payments to know how much each invoice has already received.\n3. Read list_trips and get_customer to name the customer and the trip of each unpaid invoice.\n4. Show one table: invoice number, customer, trip, amount due in dollars (the stored amount is US cents, so divide by 100), due date, days late.\n5. Then draft a short, polite reminder per invoice, in English, giving the trip dates and the deposit or balance owed. Sign as Safari OS.\n6. End with the total owed in dollars and the number of invoices.\n7. State plainly that these are drafts for the operator to send.",
-      "tools": [
-        "list_invoices",
-        "list_payments",
-        "list_trips",
-        "get_customer"
-      ]
+      "tools": ["list_invoices", "list_payments", "list_trips", "get_customer"]
     },
     {
       "name": "weekly-report",

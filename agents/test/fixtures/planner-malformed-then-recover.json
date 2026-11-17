@@ -1,0 +1,53 @@
+{
+  "agent": "planner",
+  "turns": [
+    {
+      "kind": "tools",
+      "calls": [
+        {
+          "name": "extract_request",
+          "arguments": "{\"text\": \"six days, gorillas"
+        }
+      ]
+    },
+    {
+      "kind": "tools",
+      "calls": [
+        {
+          "name": "search_hotels_elsewhere",
+          "arguments": {}
+        }
+      ]
+    },
+    {
+      "kind": "tools",
+      "calls": [
+        {
+          "name": "validate_itinerary",
+          "arguments": {
+            "template_ref": "tpl_DOES_NOT_EXIST",
+            "start_date": "2026-12-05",
+            "pax": 2
+          }
+        }
+      ]
+    },
+    {
+      "kind": "tools",
+      "calls": [
+        {
+          "name": "validate_itinerary",
+          "arguments": {
+            "template_ref": "tpl_01M3TC5HZ80000000000000001",
+            "start_date": "2026-12-05",
+            "pax": 2
+          }
+        }
+      ]
+    },
+    {
+      "kind": "text",
+      "content": "Recovered: the Gorillas + Lake Kivu itinerary validates."
+    }
+  ]
+}

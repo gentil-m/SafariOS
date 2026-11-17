@@ -1,0 +1,95 @@
+{
+  "agent": "planner",
+  "turns": [
+    {
+      "kind": "tools",
+      "calls": [
+        {
+          "name": "search_locations",
+          "arguments": {}
+        }
+      ]
+    },
+    {
+      "kind": "tools",
+      "calls": [
+        {
+          "name": "search_locations",
+          "arguments": {}
+        }
+      ]
+    },
+    {
+      "kind": "tools",
+      "calls": [
+        {
+          "name": "search_locations",
+          "arguments": {}
+        }
+      ]
+    },
+    {
+      "kind": "tools",
+      "calls": [
+        {
+          "name": "search_locations",
+          "arguments": {}
+        }
+      ]
+    },
+    {
+      "kind": "tools",
+      "calls": [
+        {
+          "name": "search_locations",
+          "arguments": {}
+        }
+      ]
+    },
+    {
+      "kind": "tools",
+      "calls": [
+        {
+          "name": "search_locations",
+          "arguments": {}
+        }
+      ]
+    },
+    {
+      "kind": "tools",
+      "calls": [
+        {
+          "name": "search_locations",
+          "arguments": {}
+        }
+      ]
+    },
+    {
+      "kind": "tools",
+      "calls": [
+        {
+          "name": "search_locations",
+          "arguments": {}
+        }
+      ]
+    },
+    {
+      "kind": "tools",
+      "calls": [
+        {
+          "name": "search_locations",
+          "arguments": {}
+        }
+      ]
+    },
+    {
+      "kind": "tools",
+      "calls": [
+        {
+          "name": "search_locations",
+          "arguments": {}
+        }
+      ]
+    }
+  ]
+}

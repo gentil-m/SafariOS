@@ -212,9 +212,7 @@ describe('QuotePage', () => {
 
     renderWithProviders(<QuotePage />, { route: '/quote' });
 
-    expect(
-      await screen.findByText('This trip costs more than your budget'),
-    ).toBeInTheDocument();
+    expect(await screen.findByText('This trip costs more than your budget')).toBeInTheDocument();
     // The budget is shown in dollars, never as raw cents.
     expect(screen.getByText(/\$4,000\.00/)).toBeInTheDocument();
     resetFetchMock();

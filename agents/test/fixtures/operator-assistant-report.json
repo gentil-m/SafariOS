@@ -1,0 +1,20 @@
+{
+  "agent": "operator_assistant",
+  "turns": [
+    {
+      "kind": "tools",
+      "calls": [
+        {
+          "name": "generate_report",
+          "arguments": {
+            "period": "week"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "text",
+      "content": "This week: trips are running, and one invoice is still unpaid."
+    }
+  ]
+}

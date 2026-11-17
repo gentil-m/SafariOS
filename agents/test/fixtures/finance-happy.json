@@ -1,0 +1,33 @@
+{
+  "agent": "finance",
+  "turns": [
+    {
+      "kind": "tools",
+      "calls": [
+        {
+          "name": "compute_quote",
+          "arguments": {
+            "trip_ref": "TRIP_REF"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "tools",
+      "calls": [
+        {
+          "name": "create_quote_draft",
+          "arguments": {
+            "trip_ref": "TRIP_REF",
+            "status": "sent",
+            "supersede_previous": true
+          }
+        }
+      ]
+    },
+    {
+      "kind": "text",
+      "content": "Your trip totals what the quote says; the deposit confirms it."
+    }
+  ]
+}

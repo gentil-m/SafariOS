@@ -1,0 +1,18 @@
+{
+  "agent": "travel_assistant",
+  "turns": [
+    {
+      "kind": "tools",
+      "calls": [
+        {
+          "name": "get_today_schedule",
+          "arguments": {}
+        }
+      ]
+    },
+    {
+      "kind": "text",
+      "content": "Today you have the gorilla trek at 07:00; your driver is Eric."
+    }
+  ]
+}

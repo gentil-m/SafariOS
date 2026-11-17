@@ -1,0 +1,20 @@
+{
+  "agent": "finance",
+  "turns": [
+    {
+      "kind": "tools",
+      "calls": [
+        {
+          "name": "compute_quote",
+          "arguments": {
+            "trip_ref": "TRIP_REF"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "text",
+      "content": "That route is not offered yet; please contact the operator."
+    }
+  ]
+}

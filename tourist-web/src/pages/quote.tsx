@@ -9,12 +9,7 @@
  * here is $40.00, and rendering it by hand is the one mistake this page must never make.
  */
 
-import type {
-  Cents,
-  QuoteUnavailableReason,
-  QuoteView,
-  UnroutableRoute,
-} from '@safarios/shared';
+import type { Cents, QuoteUnavailableReason, QuoteView, UnroutableRoute } from '@safarios/shared';
 import { useState } from 'react';
 import { Link } from 'react-router';
 import { TripError, TripLoading } from '../components/trip-load-fallback';
@@ -341,8 +336,8 @@ function NotPricedYet({
           {budgetCents === null
             ? 'The itinerary is priced above the budget you gave us.'
             : `The itinerary is priced above the ${money(budgetCents)} you gave us.`}{' '}
-          Ask us for a cheaper version — a lower hotel tier or one fewer park day usually closes
-          the gap.
+          Ask us for a cheaper version — a lower hotel tier or one fewer park day usually closes the
+          gap.
         </p>
         <Link to="/chat" className="text-sm font-semibold text-brand underline">
           Ask for a cheaper version

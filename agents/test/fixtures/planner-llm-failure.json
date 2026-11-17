@@ -1,0 +1,10 @@
+{
+  "agent": "planner",
+  "turns": [
+    {
+      "kind": "failure",
+      "reason": "timeout",
+      "message": "The model did not answer within 45000 ms."
+    }
+  ]
+}

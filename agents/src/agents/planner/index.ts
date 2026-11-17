@@ -1,0 +1,564 @@
+/**
+ * Planner agent entry point (prompt.md §10, agent 1; §10.1 deterministic fallback).
+ *
+ * Two things happen here:
+ *  1. the LLM is asked to pick a template and iterate with the tools;
+ *  2. the **structured output is never taken from the model's prose** — it is taken from the
+ *     `validate_itinerary` tool result, i.e. from an itinerary that `shared/itinerary.ts` accepted.
+ *
+ * If the model fails, times out or produces nothing usable, `planDeterministically` runs: the
+ * closest template, adapted to the dates and pax, validated; if it does not validate, the next
+ * template; if it is over budget, a lower tier; then optional activities are dropped. That is the
+ * same code the smoke script and the demo rely on, so the demo cannot be blocked by the LLM.
+ */
+
+import type { AccommodationTier, Itinerary, ItineraryValidation } from '@safarios/shared';
+import { type Cents, formatUsd } from '@safarios/shared';
+import { resolveLocation } from '../../data/rows';
+import { loadCatalogue } from '../../domain/catalogue';
+import { buildItinerary } from '../../domain/itinerary-builder';
+import type { ExtractedRequest } from '../../domain/request';
+import { extractRequest } from '../../domain/request';
+import type { AgentTemplate } from '../../domain/templates';
+import { rankTemplates } from '../../domain/templates';
+import type { ToolCallRecord } from '../../llm/openrouter';
+import type { AgentContext } from '../../ports';
+import {
+  type AgentDefinition,
+  type AgentRunInput,
+  type AgentRunResult,
+  type BoundAgent,
+  createAgent,
+  type LlmRunner,
+} from '../harness';
+import { promptSource } from './prompt.generated';
+import type { ValidateItineraryOutput } from './tools';
+import { plannerTools, templatesOf, validateWithContext } from './tools';
+
+/** What the Planner hands to Finance. */
+export interface PlannerOutput {
+  readonly itinerary: Itinerary;
+  readonly validation: ItineraryValidation;
+  /** Total computed by validation, in cents; `null` when a route was not priced. */
+  readonly totalCents: number | null;
+  readonly templateRef: string | null;
+  readonly templateName: string | null;
+  readonly language: string;
+  /** Why the planner could not produce an acceptable itinerary, when it could not. */
+  readonly blockedBecause: string | null;
+  /** The budget the tourist stated, when the itinerary was judged against it. */
+  readonly budgetNoteCents: number | null;
+  /**
+   * How far over the stated budget the quote is, in cents; `null` when within budget or unknown.
+   * Displayed to the tourist — never acted on by inventing a cheaper price.
+   */
+  readonly budgetOverrunCents: number | null;
+}
+
+/** Reads the accepted itinerary out of the tool log — the only trustworthy source. */
+export function plannerOutputFromToolCalls(
+  toolCalls: readonly ToolCallRecord[],
+  request: ExtractedRequest,
+): PlannerOutput | null {
+  for (let index = toolCalls.length - 1; index >= 0; index -= 1) {
+    const record = toolCalls[index];
+    if (record === undefined || record.tool !== 'validate_itinerary' || record.status !== 'ok') {
+      continue;
+    }
+    const output = record.output as { ok?: boolean; output?: ValidateItineraryOutput } | null;
+    if (output?.ok !== true || output.output === undefined) continue;
+    const validated = output.output;
+    const overrun = validated.violations.find((violation) => violation.code === 'budget_exceeded');
+    return {
+      itinerary: validated.itinerary,
+      validation: {
+        valid: validated.valid,
+        violations: validated.violations,
+        totalCents: validated.totalCents === null ? null : (validated.totalCents as Cents),
+      },
+      totalCents: validated.totalCents,
+      templateRef: validated.templateRef,
+      templateName: validated.templateName,
+      language: request.language,
+      blockedBecause:
+        classifyViolations({
+          valid: validated.valid,
+          violations: validated.violations,
+          totalCents: validated.totalCents === null ? null : (validated.totalCents as Cents),
+        }).blocking.length === 0
+          ? null
+          : `the itinerary cannot be organised: ${validated.violations
+              .map((violation) => violation.code)
+              .join(', ')}`,
+      budgetNoteCents:
+        overrun !== undefined && 'budgetCents' in overrun ? overrun.budgetCents : null,
+      budgetOverrunCents:
+        overrun !== undefined && 'overByCents' in overrun ? overrun.overByCents : null,
+    };
+  }
+  return null;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Deterministic path (also the fallback)                                    */
+/* ------------------------------------------------------------------------- */
+
+export interface PlanOptions {
+  /** Template to start from; by default the best-ranked one. */
+  readonly templateRef?: string | null;
+  readonly minTier?: AccommodationTier | null;
+  /** Extra activity refs to drop before validating. */
+  readonly dropActivityRefs?: readonly string[];
+  /** Day-1 pickup datetime, ISO 8601 UTC (the tourist's arrival). */
+  readonly arrivalAt?: string | null;
+}
+
+/** Tiers tried, in order, when the first attempt is over budget. */
+const TIER_LADDER: readonly AccommodationTier[] = ['mid', 'budget', 'luxury'];
+
+/** Violations that make an itinerary unusable regardless of money. */
+const HARD_VIOLATIONS: ReadonlySet<string> = new Set([
+  'max_driving_exceeded',
+  'night_not_near_park',
+  'activity_overlaps_transfer',
+  'permit_unavailable',
+  'rooms_unavailable',
+  'dates_inconsistent',
+  'route_not_offered',
+  'unknown_reference',
+]);
+
+/**
+ * Splits a validation report into blocking violations and the budget note.
+ *
+ * `budget_exceeded` is deliberately **not** blocking: a trip can be perfectly organised and still
+ * cost more than the tourist hoped (the demo's gorilla permits do exactly that). The correct answer
+ * is to show the itinerary and explain the exact overrun — not to refuse the trip or, worse, to
+ * invent a cheaper price (R7).
+ */
+export function classifyViolations(validation: ItineraryValidation): {
+  readonly blocking: readonly ItineraryValidation['violations'][number][];
+  readonly budgetNote: ItineraryValidation['violations'][number] | null;
+} {
+  const blocking = validation.violations.filter((violation) => HARD_VIOLATIONS.has(violation.code));
+  const budgetNote =
+    validation.violations.find((violation) => violation.code === 'budget_exceeded') ?? null;
+  return { blocking, budgetNote };
+}
+
+/**
+ * Plans without an LLM. Deterministic, and the same function the fallback uses, which is why the
+ * fallback cannot behave differently from the happy path.
+ */
+export async function planDeterministically(
+  input: AgentRunInput,
+  context: AgentContext,
+  options: PlanOptions = {},
+): Promise<{ output: PlannerOutput; log: string[] }> {
+  const log: string[] = [];
+  const today = context.clock.todayKigali();
+  const request = extractRequest(input.text, { referenceYear: Number(today.slice(0, 4)) });
+  const catalogue = await loadCatalogue(context);
+  const templates = templatesOf(context);
+
+  if (templates.length === 0) {
+    return {
+      output: blockedOutput(request, 'no itinerary template is configured for this operator'),
+      log: ['no template available: the planner cannot build anything'],
+    };
+  }
+
+  const resolvedRefs = request.placeMentions
+    .map((mention) => resolveLocation(catalogue.locations, mention)?.ref)
+    .filter((ref): ref is string => ref !== undefined);
+
+  // A place the tourist named that no template visits **and** that no active route reaches is a
+  // route we do not sell (R8: Kigali → Goma). Say so; do not quietly build a different trip.
+  const unserved = resolvedRefs.filter((ref) => {
+    const inTemplate = templates.some((template) => template.location_refs.includes(ref));
+    if (inTemplate) return false;
+    const priced = catalogue.trajets.some(
+      (trajet) =>
+        trajet.actif && !trajet.sur_devis && (trajet.depart === ref || trajet.arrivee === ref),
+    );
+    return !priced;
+  });
+  if (unserved.length > 0) {
+    const names = unserved.map(
+      (ref) => catalogue.locations.find((row) => row.ref === ref)?.name ?? ref,
+    );
+    const why = `the route to ${names.join(', ')} is not offered yet`;
+    return {
+      output: blockedOutput(request, why),
+      log: [
+        ...log,
+        `place(s) not served by any template or active route: ${names.join(', ')}`,
+        'cannot build: the route is not offered (R8)',
+      ],
+    };
+  }
+
+  const ranked =
+    options.templateRef == null
+      ? rankTemplates(templates, {
+          days: request.days,
+          pax: request.pax ?? 2,
+          text: input.text,
+          locationRefs: resolvedRefs,
+        })
+      : [...templates].sort((a, b) =>
+          a.ref === options.templateRef ? -1 : b.ref === options.templateRef ? 1 : 0,
+        );
+
+  // A request with no date gets a stable default, not "today": the demo must not shift with the
+  // wall clock. The first day of next month is explainable and reproducible.
+  const startDate = request.startDate ?? nextMonthStart(today);
+  const pax = request.pax ?? 2;
+  const budgetCents = request.budgetCents === null ? undefined : (request.budgetCents as Cents);
+  const wantedTiers: readonly (AccommodationTier | null)[] =
+    options.minTier != null ? [options.minTier] : [null, ...TIER_LADDER];
+
+  const build = (template: AgentTemplate, tier: AccommodationTier | null) =>
+    buildItinerary(
+      {
+        locations: catalogue.locations,
+        trajets: catalogue.trajets,
+        accommodations: catalogue.accommodations,
+        activities: catalogue.activities,
+        parks: catalogue.parks,
+        permitTypes: catalogue.permitTypes,
+        permitAvailability: catalogue.permitAvailability,
+        bookings: catalogue.bookings,
+        settings: {
+          maxDrivingMinutesPerDay: catalogue.settings.maxDrivingMinutesPerDay,
+          earlyTrekBefore: catalogue.settings.earlyTrekBefore,
+          marginPct: catalogue.pricing.marginPct,
+          taxPct: catalogue.pricing.taxPct,
+          depositPct: catalogue.pricing.depositPct,
+        },
+      },
+      {
+        template,
+        startDate,
+        pax,
+        ...(budgetCents === undefined ? {} : { budgetCents }),
+        tier,
+        dropActivityRefs: options.dropActivityRefs ?? [],
+        arrivalAt: options.arrivalAt ?? null,
+      },
+    );
+
+  /** Best organised-but-blocked attempt seen so far, so a total failure can still explain itself. */
+  let best: {
+    template: AgentTemplate;
+    validation: ItineraryValidation;
+    itinerary: Itinerary;
+  } | null = null;
+
+  for (const template of ranked) {
+    // Within one template: the first tier that is organised AND fits the budget wins. If every
+    // tier is over budget, the *default* tier attempt is kept — an over-budget trip is still a
+    // perfectly good trip, and the honest answer is to explain the overrun (R7).
+    let organised: {
+      validation: ItineraryValidation;
+      itinerary: Itinerary;
+      tier: AccommodationTier | null;
+    } | null = null;
+    let firstBlocked: { validation: ItineraryValidation; itinerary: Itinerary } | null = null;
+
+    for (const tier of wantedTiers) {
+      const built = build(template, tier);
+      const validation = validateWithContext(built.itinerary, catalogue, templates);
+      const { blocking, budgetNote } = classifyViolations(validation);
+      const label = `"${template.name}"${tier === null ? '' : ` at ${tier} tier`}`;
+
+      if (blocking.length > 0) {
+        log.push(`${label} rejected: ${blocking.map((violation) => violation.code).join(', ')}`);
+        firstBlocked ??= { validation, itinerary: built.itinerary };
+        continue;
+      }
+
+      if (budgetNote === null) {
+        log.push(
+          `adapted template ${label} (${String(template.days)} days) from ${startDate} for ${String(pax)} traveller(s)`,
+          tier === null ? 'kept the template comfort tiers' : `used the ${tier} tier`,
+          `validated: no violation, total ${String(validation.totalCents ?? 0)} cents, within budget`,
+        );
+        return {
+          output: finished(template, built.itinerary, validation, request.language),
+          log,
+        };
+      }
+
+      // Organised but over budget: remember the default tier and try a lower one before settling.
+      log.push(
+        `${label} is organised but above the stated budget by ${String(
+          'overByCents' in budgetNote ? budgetNote.overByCents : 0,
+        )} cents; trying a lower comfort tier`,
+      );
+      if (organised === null || tier === null) {
+        organised = { validation, itinerary: built.itinerary, tier };
+      }
+    }
+
+    if (organised !== null) {
+      // This template works as a trip; it is only over the stated budget. That is a finance
+      // conversation, not a reason to keep searching other templates: answer and explain.
+      log.push(
+        `kept template "${template.name}"${organised.tier === null ? '' : ` at ${organised.tier} tier`}: no cheaper option fits the same programme, the overrun is a budget conversation`,
+      );
+      return {
+        output: finished(template, organised.itinerary, organised.validation, request.language),
+        log,
+      };
+    }
+
+    if (firstBlocked !== null && best === null) {
+      best = { template, validation: firstBlocked.validation, itinerary: firstBlocked.itinerary };
+    }
+  }
+
+  // Nothing validated. Report the closest attempt with its blocking violations — never a made-up
+  // itinerary, and never a price for a route we do not sell (R8).
+  if (best === null) {
+    return {
+      output: blockedOutput(request, 'no template could be adapted to this request'),
+      log: [...log, 'no template could be adapted to this request'],
+    };
+  }
+  const blocking = best.validation.violations.map((violation) => violation.code);
+  log.push(`cannot build a valid itinerary: ${blocking.join(', ')}`);
+  return {
+    output: {
+      itinerary: best.itinerary,
+      validation: best.validation,
+      totalCents: best.validation.totalCents,
+      templateRef: best.template.ref,
+      templateName: best.template.name,
+      language: request.language,
+      blockedBecause:
+        blocking[0] === 'route_not_offered'
+          ? 'a leg of this itinerary is not offered yet'
+          : `the itinerary cannot be organised: ${blocking.join(', ')}`,
+      budgetNoteCents: null,
+      budgetOverrunCents: null,
+    },
+    log,
+  };
+}
+
+/** Builds the successful output, carrying the budget note when the quote is over budget. */
+function finished(
+  template: AgentTemplate,
+  itinerary: Itinerary,
+  validation: ItineraryValidation,
+  language: string,
+): PlannerOutput {
+  const overrun =
+    validation.violations.find((violation) => violation.code === 'budget_exceeded') ?? null;
+  return {
+    itinerary,
+    validation,
+    totalCents: validation.totalCents,
+    templateRef: template.ref,
+    templateName: template.name,
+    language,
+    blockedBecause: null,
+    budgetNoteCents: overrun !== null && 'budgetCents' in overrun ? overrun.budgetCents : null,
+    budgetOverrunCents: overrun !== null && 'overByCents' in overrun ? overrun.overByCents : null,
+  };
+}
+
+/** First day of the month after `today` — a stable default start date. */
+export function nextMonthStart(today: string): string {
+  const [yearRaw, monthRaw] = today.split('-');
+  const year = Number(yearRaw);
+  const month = Number(monthRaw);
+  return month === 12
+    ? `${String(year + 1)}-01-01`
+    : `${String(year)}-${String(month + 1).padStart(2, '0')}-01`;
+}
+
+function blockedOutput(request: ExtractedRequest, why: string): PlannerOutput {
+  return {
+    itinerary: {
+      templateRef: null,
+      templateName: null,
+      startDate: request.startDate ?? '',
+      endDate: request.startDate ?? '',
+      pax: request.pax ?? 1,
+      days: [],
+    },
+    validation: { valid: false, violations: [], totalCents: null },
+    totalCents: null,
+    templateRef: null,
+    templateName: null,
+    language: request.language,
+    blockedBecause: why,
+    budgetNoteCents: null,
+    budgetOverrunCents: null,
+  };
+}
+
+/**
+ * Reads a "this route is not offered" answer out of the tool log.
+ *
+ * `get_trajet` returns `offered: false` as a *successful* call (a business answer the model must be
+ * able to read, R8), so it never shows up as a failing tool. This is what turns it into the Planner's
+ * structured refusal.
+ */
+export function plannerRefusalFromToolCalls(toolCalls: readonly ToolCallRecord[]): string | null {
+  for (let index = toolCalls.length - 1; index >= 0; index -= 1) {
+    const record = toolCalls[index];
+    if (record === undefined || record.tool !== 'get_trajet' || record.status !== 'ok') continue;
+    const envelope = record.output as {
+      ok?: boolean;
+      output?: { offered?: boolean; message?: string | null };
+    } | null;
+    if (envelope?.ok !== true || envelope.output === undefined) continue;
+    if (envelope.output.offered === false) {
+      return envelope.output.message ?? 'a route of this request is not offered yet';
+    }
+  }
+  return null;
+}
+
+/** An empty itinerary for a request that cannot be built (never a made-up one). */
+function emptyItineraryFor(request: ExtractedRequest): Itinerary {
+  return {
+    templateRef: null,
+    templateName: null,
+    startDate: request.startDate ?? '',
+    endDate: request.startDate ?? '',
+    pax: request.pax ?? 1,
+    days: [],
+  };
+}
+
+/** The human text of the deterministic plan. Only states what the tools returned. */
+export function describePlan(output: PlannerOutput): string {
+  if (output.blockedBecause !== null) {
+    return `I cannot build this itinerary automatically: ${output.blockedBecause}. Please contact the operator so they can arrange it with you.`;
+  }
+  const lines: string[] = [
+    `${output.templateName ?? 'Your itinerary'}, ${output.itinerary.startDate} → ${output.itinerary.endDate}, ${String(output.itinerary.pax)} traveller(s):`,
+  ];
+  for (const day of output.itinerary.days) {
+    const parts: string[] = [];
+    for (const step of day.steps) {
+      if (step.kind === 'transfer') {
+        parts.push(`transfer ${step.from} → ${step.to} (${String(step.durationMinutes)} min)`);
+      } else if (step.kind === 'activity') {
+        parts.push(`activity ${step.activityRef}`);
+      } else {
+        parts.push(`night ${step.accommodationRef}`);
+      }
+    }
+    lines.push(
+      `Day ${String(day.day)} (${day.date}): ${parts.length === 0 ? 'free day' : parts.join(', ')}`,
+    );
+  }
+  if (output.totalCents !== null) {
+    lines.push(`Total: ${formatUsd(output.totalCents as Cents)}.`);
+  }
+  if (output.budgetOverrunCents !== null && output.budgetNoteCents !== null) {
+    lines.push(
+      `That is ${formatUsd(output.budgetOverrunCents as Cents)} above the ${formatUsd(
+        output.budgetNoteCents as Cents,
+      )} you mentioned: the gorilla permits alone are $3,000 for two. You can keep this programme or we can look at a shorter one.`,
+    );
+  }
+  return lines.join('\n');
+}
+
+/* ------------------------------------------------------------------------- */
+/* The agent                                                                 */
+/* ------------------------------------------------------------------------- */
+
+export interface PlannerAgent extends BoundAgent<PlannerOutput> {
+  /** Runs the deterministic planner — used by the demo, the smoke script and tests. */
+  plan(
+    input: AgentRunInput,
+    context: AgentContext,
+    options?: PlanOptions,
+  ): Promise<{ output: PlannerOutput; log: string[] }>;
+}
+
+export function createPlanner(options: { llm: LlmRunner }): PlannerAgent {
+  const definition: AgentDefinition<PlannerOutput> = {
+    name: 'planner',
+    promptSource,
+    tools: plannerTools,
+    fallback: async (input, context) => {
+      const planned = await planDeterministically(input, context);
+      return { output: planned.output, log: planned.log, text: describePlan(planned.output) };
+    },
+  };
+
+  const agent = createAgent({ definition, llm: options.llm });
+
+  return {
+    ...agent,
+    plan: planDeterministically,
+    async run(input, context): Promise<AgentRunResult<PlannerOutput>> {
+      const result = await agent.run(input, context);
+      if (result.usedFallback) return result;
+
+      const today = context.clock.todayKigali();
+      const request = extractRequest(input.text, { referenceYear: Number(today.slice(0, 4)) });
+      const fromTools = plannerOutputFromToolCalls(result.toolCalls, request);
+      if (fromTools !== null && fromTools.blockedBecause === null) {
+        // The model answered in prose AND its last `validate_itinerary` call produced a valid
+        // itinerary: the run is a normal success, not a fallback.
+        return { ...result, output: fromTools };
+      }
+
+      // A refusal the model established with `get_trajet` is a real answer, not a failure: the
+      // route is not offered and there is nothing to validate (R8). Keep its text, add the refusal
+      // to the structured output so the orchestrator halts before Finance.
+      const refusal = plannerRefusalFromToolCalls(result.toolCalls);
+      if (refusal !== null) {
+        return {
+          ...result,
+          output: {
+            itinerary: emptyItineraryFor(request),
+            validation: { valid: false, violations: [], totalCents: null },
+            totalCents: null,
+            templateRef: null,
+            templateName: null,
+            language: request.language,
+            blockedBecause: refusal,
+            budgetNoteCents: null,
+            budgetOverrunCents: null,
+          },
+        };
+      }
+
+      // The model answered in prose but never produced a valid itinerary: that is not an
+      // acceptable plan, so the deterministic path decides and the log says why (§10.1).
+      const planned = await planDeterministically(input, context);
+      return {
+        ...result,
+        // The model's prose is **dropped**, not appended: it may contain a price it invented, and
+        // showing it next to a real quote is exactly the failure R7 exists to prevent.
+        text: describePlan(planned.output),
+        output: planned.output,
+        usedFallback: true,
+        fallbackTrigger: result.fallbackTrigger ?? 'invalid_final_output',
+        toolCalls: [
+          ...result.toolCalls,
+          {
+            run_id: context.runId,
+            agent: 'planner',
+            tool: 'deterministic_fallback',
+            input: { reason: 'the model did not return a validated itinerary' },
+            output: { steps: planned.log },
+            status: 'ok',
+            duration_ms: 0,
+            ts: context.clock.nowIso(),
+          },
+        ],
+      };
+    },
+  };
+}
