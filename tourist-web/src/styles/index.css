@@ -1,0 +1,93 @@
+@import "tailwindcss";
+
+/*
+ * Design tokens. Mobile-first, one accent (deep green, Rwanda), warm neutrals, no gradient soup:
+ * this has to read clearly on a projector without looking like a template.
+ *
+ * Tailwind v4 exposes theme variables through `@theme`, so `bg-surface`, `text-ink` and
+ * `border-line` are available everywhere without a config file.
+ */
+@theme {
+  --color-ink: #17211b;
+  --color-ink-soft: #4b5a51;
+  --color-surface: #ffffff;
+  --color-surface-muted: #f4f6f4;
+  --color-line: #dbe2dd;
+
+  --color-brand: #14532d;
+  --color-brand-soft: #e8f1ea;
+  --color-brand-strong: #0b3b1f;
+
+  --color-accent: #b45309;
+  --color-accent-soft: #fdf3e3;
+
+  --color-danger: #b42318;
+  --color-danger-soft: #fdeceb;
+
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue",
+    Arial, sans-serif;
+
+  --radius-card: 0.875rem;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  @apply bg-surface-muted text-ink font-sans antialiased;
+  /* Tourists read this on a phone in the sun: keep the base a touch larger than 16px defaults. */
+  font-size: 16px;
+  line-height: 1.55;
+}
+
+/* A single, visible focus treatment: keyboard users must never guess where they are. */
+:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* Screen-reader-only helper for status announcements (aria-live regions). */
+.sr-only-focusable:not(:focus):not(:focus-within) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border-width: 0;
+}
+
+/* On a projector the demo scrolls fast; keep in-page anchors clear of the sticky header. */
+:target {
+  scroll-margin-top: 5rem;
+}
+
+/* The "agents are working" dots: a slow opacity fade with a gentle downward settle, no bounce.
+   Motion is decorative only (the text says the same thing), so it is disabled for anyone who
+   asked for reduced motion. */
+@keyframes dot-pulse {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: translateY(0);
+  }
+  40% {
+    opacity: 1;
+    transform: translateY(-1px);
+  }
+}
+
+.dot-pulse {
+  animation: dot-pulse 1.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dot-pulse {
+    animation: none;
+    opacity: 0.6;
+  }
+}

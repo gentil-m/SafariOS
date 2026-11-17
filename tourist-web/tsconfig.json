@@ -1,0 +1,17 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    /* The app runs in a browser: DOM libs + the Vite env types replace the Node ones inherited
+       from the base config. `types` is narrowed so Node globals never leak into app code. */
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": ["vite/client", "@testing-library/jest-dom"],
+    "jsx": "react-jsx",
+    "paths": {
+      "@safarios/shared": ["../shared/src/index.ts"],
+      "@safarios/shared/*": ["../shared/src/*"],
+      "@/*": ["./src/*"]
+    }
+  },
+  "include": ["src/**/*.ts", "src/**/*.tsx", "vite.config.ts", "vitest.setup.ts"]
+}

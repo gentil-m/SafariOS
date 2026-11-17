@@ -1,0 +1,333 @@
+/**
+ * Typed API client for the tourist endpoints (prompt.md §11).
+ *
+ * Two rules make this file worth reading before changing it:
+ *
+ * 1. **Every response is parsed by its shared zod schema** (`@safarios/shared`). A backend change
+ *    that drifts from the contract throws here, in one place, instead of producing `undefined`
+ *    somewhere in a component. Never re-declare a response shape locally.
+ *
+ * 2. **Errors become `ApiError`** with a `code` the UI can branch on. The backend always answers
+ *    `{ error: { code, message, details? } }` (§11); anything else (offline, HTML error page,
+ *    schema drift) is normalised into the two client-only codes `network_error` and
+ *    `invalid_response` so callers only ever handle `ApiError`.
+ *
+ * Money on the wire is integer US cents; this layer only parses, it never converts or formats.
+ */
+import {
+  type AcceptQuoteBody,
+  type AcceptQuoteResponse,
+  type AgentLogsQuery,
+  type AgentLogsResponse,
+  type ApiErrorCode,
+  type AssistantAnswerResponse,
+  acceptQuoteResponseSchema,
+  agentLogsResponseSchema,
+  apiErrorSchema,
+  assistantAnswerResponseSchema,
+  type CreatePaymentBody,
+  type CreatePaymentResponse,
+  createPaymentResponseSchema,
+  type TodayProgramme,
+  type TripMessageResponse,
+  type TripRequestBody,
+  type TripRequestResponse,
+  type TripView,
+  todayProgrammeSchema,
+  tripMessageResponseSchema,
+  tripRequestResponseSchema,
+  tripViewSchema,
+} from '@safarios/shared';
+import { API_BASE_URL } from './config';
+import { markReachable, markUnreachable } from './connection';
+
+/* ------------------------------------------------------------------------- */
+/* Errors                                                                    */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * Failure codes the UI branches on: the contract's own codes, plus two that only exist between
+ * the browser and the network.
+ *  - `network_error`: no response at all (backend down, CORS, offline).
+ *  - `invalid_response`: a response arrived but did not match its schema (contract drift).
+ */
+export type ClientErrorCode = ApiErrorCode | 'network_error' | 'invalid_response';
+
+export class ApiError extends Error {
+  readonly code: ClientErrorCode;
+  /** HTTP status, or `null` when no response was received. */
+  readonly status: number | null;
+  /** Machine-readable context from the backend (`details`), or zod issues on drift. */
+  readonly details: unknown;
+
+  constructor(
+    code: ClientErrorCode,
+    message: string,
+    options: { status?: number | null; details?: unknown; cause?: unknown } = {},
+  ) {
+    super(message, options.cause === undefined ? undefined : { cause: options.cause });
+    this.name = 'ApiError';
+    this.code = code;
+    this.status = options.status ?? null;
+    this.details = options.details;
+  }
+}
+
+export function isApiError(error: unknown): error is ApiError {
+  return error instanceof ApiError;
+}
+
+/**
+ * True when the trip token is missing, wrong or the trip is gone. This is the "this link is not
+ * valid" case (§B of the brief): there is no auth, the token *is* the access.
+ */
+export function isAccessError(error: unknown): boolean {
+  return (
+    isApiError(error) &&
+    (error.code === 'forbidden' || error.code === 'unauthorized' || error.code === 'not_found')
+  );
+}
+
+/** True when we could not reach the backend at all — the "keep the previous data" case. */
+export function isUnreachable(error: unknown): boolean {
+  return isApiError(error) && (error.code === 'network_error' || error.code === 'internal_error');
+}
+
+/* ------------------------------------------------------------------------- */
+/* Request plumbing                                                          */
+/* ------------------------------------------------------------------------- */
+
+interface RequestOptions {
+  method: 'GET' | 'POST';
+  path: string;
+  /** Per-trip call: adds `x-trip-token`, the only credential for that trip (§11). */
+  tripToken?: string;
+  body?: unknown;
+  signal?: AbortSignal;
+}
+
+function buildUrl(path: string): string {
+  return `${API_BASE_URL}${path}`;
+}
+
+/**
+ * Turns a response body into an `ApiError`. The body is trusted only as far as the error
+ * envelope: an HTML page from a proxy becomes a plain message, never a parse crash.
+ */
+async function toApiError(response: Response): Promise<ApiError> {
+  let payload: unknown = null;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+  const parsed = apiErrorSchema.safeParse(payload);
+  if (parsed.success) {
+    return new ApiError(parsed.data.error.code, parsed.data.error.message, {
+      status: response.status,
+      details: parsed.data.error.details,
+    });
+  }
+  return new ApiError(
+    response.status >= 500 ? 'internal_error' : 'invalid_response',
+    `Unexpected response from the server (HTTP ${String(response.status)}).`,
+    { status: response.status, details: payload },
+  );
+}
+
+/**
+ * One request, one schema. `T` is always inferred from the schema, so a caller cannot ask for a
+ * type the contract does not define.
+ */
+async function request<T>(
+  options: RequestOptions,
+  schema: { parse: (value: unknown) => T },
+): Promise<T> {
+  const headers: Record<string, string> = { accept: 'application/json' };
+  if (options.body !== undefined) headers['content-type'] = 'application/json';
+  if (options.tripToken !== undefined) headers['x-trip-token'] = options.tripToken;
+
+  let response: Response;
+  try {
+    response = await fetch(buildUrl(options.path), {
+      method: options.method,
+      headers,
+      ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    });
+  } catch (cause) {
+    // AbortError is a caller decision (unmount, new request), not a network failure.
+    if (cause instanceof DOMException && cause.name === 'AbortError') throw cause;
+    markUnreachable();
+    throw new ApiError('network_error', 'Could not reach the Safari OS server.', { cause });
+  }
+
+  // Any HTTP answer — even an error — proves the backend is up.
+  markReachable();
+
+  if (!response.ok) throw await toApiError(response);
+
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch (cause) {
+    throw new ApiError('invalid_response', 'The server sent a body that is not JSON.', {
+      status: response.status,
+      cause,
+    });
+  }
+
+  try {
+    return schema.parse(payload);
+  } catch (cause) {
+    // Loud on purpose: a schema mismatch is a contract bug, not a user-facing situation.
+    if (import.meta.env.DEV) {
+      console.error('[api] response did not match the shared contract', options.path, cause);
+    }
+    throw new ApiError(
+      'invalid_response',
+      'The server answered in a shape this app does not understand.',
+      { status: response.status, details: cause, cause },
+    );
+  }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Endpoints (one function per route of prompt.md §11)                        */
+/* ------------------------------------------------------------------------- */
+
+/** `POST /api/trips/request` → the trip ref and the token that unlocks it. */
+export function requestTrip(body: TripRequestBody): Promise<TripRequestResponse> {
+  return request({ method: 'POST', path: '/api/trips/request', body }, tripRequestResponseSchema);
+}
+
+/** `GET /api/trips/:ref` → the whole trip view the Quote and MyTrip pages render. */
+export function getTrip(
+  tripRef: string,
+  tripToken: string,
+  signal?: AbortSignal,
+): Promise<TripView> {
+  return request(
+    {
+      method: 'GET',
+      path: `/api/trips/${encodeURIComponent(tripRef)}`,
+      tripToken,
+      ...(signal === undefined ? {} : { signal }),
+    },
+    tripViewSchema,
+  );
+}
+
+/** `POST /api/trips/:ref/messages` → a new agent run started for the adjustment. */
+export function sendTripMessage(
+  tripRef: string,
+  tripToken: string,
+  text: string,
+): Promise<TripMessageResponse> {
+  return request(
+    {
+      method: 'POST',
+      path: `/api/trips/${encodeURIComponent(tripRef)}/messages`,
+      tripToken,
+      body: { text },
+    },
+    tripMessageResponseSchema,
+  );
+}
+
+/**
+ * `POST /api/trips/:ref/quote/accept` → the deposit invoice.
+ * The response's `depositUsd` / `amountUsd` are **integer cents** despite the field names
+ * (money rule, prompt.md §7): render them with `formatUsd`, never as dollars.
+ */
+export function acceptQuote(
+  tripRef: string,
+  tripToken: string,
+  body: AcceptQuoteBody,
+): Promise<AcceptQuoteResponse> {
+  return request(
+    {
+      method: 'POST',
+      path: `/api/trips/${encodeURIComponent(tripRef)}/quote/accept`,
+      tripToken,
+      body,
+    },
+    acceptQuoteResponseSchema,
+  );
+}
+
+/** `POST /api/trips/:ref/payments` → a pending payment (simulator or Flutterwave checkout). */
+export function createPayment(
+  tripRef: string,
+  tripToken: string,
+  body: CreatePaymentBody,
+): Promise<CreatePaymentResponse> {
+  return request(
+    {
+      method: 'POST',
+      path: `/api/trips/${encodeURIComponent(tripRef)}/payments`,
+      tripToken,
+      body,
+    },
+    createPaymentResponseSchema,
+  );
+}
+
+/** `GET /api/trips/:ref/today` → today's programme, alerts and contacts. */
+export function getToday(
+  tripRef: string,
+  tripToken: string,
+  signal?: AbortSignal,
+): Promise<TodayProgramme> {
+  return request(
+    {
+      method: 'GET',
+      path: `/api/trips/${encodeURIComponent(tripRef)}/today`,
+      tripToken,
+      ...(signal === undefined ? {} : { signal }),
+    },
+    todayProgrammeSchema,
+  );
+}
+
+/** `POST /api/trips/:ref/assistant` → the Travel Assistant's answer. */
+export function askAssistant(
+  tripRef: string,
+  tripToken: string,
+  question: string,
+): Promise<AssistantAnswerResponse> {
+  return request(
+    {
+      method: 'POST',
+      path: `/api/trips/${encodeURIComponent(tripRef)}/assistant`,
+      tripToken,
+      body: { question },
+    },
+    assistantAnswerResponseSchema,
+  );
+}
+
+/**
+ * `GET /api/agent-logs?since=&tripRef=` → the live agent log.
+ * Public (no trip token): it is the polling fallback when the WebSocket cannot connect, so it
+ * must not depend on socket-specific plumbing.
+ */
+export function listAgentLogs(
+  query: AgentLogsQuery,
+  signal?: AbortSignal,
+): Promise<AgentLogsResponse> {
+  const params = new URLSearchParams();
+  if (query.since !== undefined) params.set('since', query.since);
+  if (query.tripRef !== undefined) params.set('tripRef', query.tripRef);
+  if (query.runId !== undefined) params.set('runId', query.runId);
+  if (query.limit !== undefined) params.set('limit', String(query.limit));
+  const suffix = params.size === 0 ? '' : `?${params.toString()}`;
+  return request(
+    {
+      method: 'GET',
+      path: `/api/agent-logs${suffix}`,
+      ...(signal === undefined ? {} : { signal }),
+    },
+    agentLogsResponseSchema,
+  );
+}

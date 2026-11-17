@@ -12,6 +12,8 @@ packages:
   - shared
   - seed-data
   - backend
+  - agents
+  - tourist-web
 
 # Single source of truth for dependency versions across the workspace (pnpm catalog).
 # The project targets Node 22 LTS (see .nvmrc); pnpm 12.8.1 is pinned in package.json.
@@ -37,3 +39,5 @@ minimumReleaseAgeExclude:
   - miniflare@5.20261116.0-beta
   - wrangler@4.163.0
   - '@cloudflare/vitest-plugin@1.8.3'
+  - '@tanstack/query-core@5.107.2'
+  - '@tanstack/react-query@5.107.2'

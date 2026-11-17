@@ -1,0 +1,229 @@
+/**
+ * Quote page: money rendering, tourist notes next to the route, and the accept flow.
+ *
+ * The money assertions are the point: the API sends integer cents, and a component that formatted
+ * by hand would show $176681.00 instead of $1,766.81.
+ */
+
+import { asCents } from '@safarios/shared';
+import { screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it } from 'vitest';
+import {
+  apiErrorBody,
+  buildAcceptQuoteResponse,
+  buildAgentLogsResponse,
+  buildQuoteView,
+  buildTripView,
+  installFetchMock,
+  resetFetchMock,
+  TRIP_REF,
+} from '../test/fixtures';
+import { renderWithProviders } from '../test/render';
+import { QuotePage } from './quote';
+
+const BASE_ROUTES = [
+  {
+    method: 'GET' as const,
+    path: '/api/agent-logs',
+    respond: () => ({ json: buildAgentLogsResponse() }),
+  },
+];
+
+describe('QuotePage', () => {
+  it('renders integer cents as dollars and never as a raw number', async () => {
+    installFetchMock([
+      { method: 'GET', path: `/api/trips/${TRIP_REF}`, respond: () => ({ json: buildTripView() }) },
+      ...BASE_ROUTES,
+    ]);
+
+    renderWithProviders(<QuotePage />, { route: '/quote' });
+
+    // Total 588_938 cents and deposit 176_681 cents, formatted by formatUsd.
+    expect(await screen.findByText('$5,889.38')).toBeInTheDocument();
+    expect(screen.getByText('$1,766.81')).toBeInTheDocument();
+    // The raw cents value must not appear anywhere: that is the bug this test exists for.
+    expect(screen.queryByText('588938')).not.toBeInTheDocument();
+    expect(screen.queryByText('$588938.00')).not.toBeInTheDocument();
+    resetFetchMock();
+  });
+
+  it('shows the tourist notes next to the itinerary and in the "good to know" list', async () => {
+    installFetchMock([
+      { method: 'GET', path: `/api/trips/${TRIP_REF}`, respond: () => ({ json: buildTripView() }) },
+      ...BASE_ROUTES,
+    ]);
+
+    renderWithProviders(<QuotePage />, { route: '/quote' });
+
+    // The same note appears on the itinerary step, on the quote line, and in "good to know":
+    // that repetition is intentional — the note belongs next to whatever the tourist is reading.
+    expect(
+      (await screen.findAllByText('Long drive: water, breaks, motion sickness.')).length,
+    ).toBeGreaterThan(0);
+    expect(screen.getAllByText('Passport required at the park gate.').length).toBeGreaterThan(0);
+    expect(screen.getByText('Good to know')).toBeInTheDocument();
+    resetFetchMock();
+  });
+
+  it('accepts the quote and points at the payment page', async () => {
+    let accepted = false;
+    const mock = installFetchMock([
+      {
+        method: 'GET',
+        path: `/api/trips/${TRIP_REF}`,
+        respond: () => ({
+          json: buildTripView({
+            status: accepted ? 'accepted' : 'quoted',
+            quote: buildQuoteView({ status: accepted ? 'accepted' : 'sent' }),
+          }),
+        }),
+      },
+      {
+        method: 'POST',
+        path: `/api/trips/${TRIP_REF}/quote/accept`,
+        respond: () => {
+          accepted = true;
+          return { json: buildAcceptQuoteResponse() };
+        },
+      },
+      ...BASE_ROUTES,
+    ]);
+    const user = userEvent.setup();
+    renderWithProviders(<QuotePage />, { route: '/quote' });
+
+    await user.click(await screen.findByRole('button', { name: 'Accept this quote' }));
+
+    expect(await screen.findByText('Quote accepted')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Pay the deposit' })).toHaveAttribute('href', '/pay');
+    const [call] = mock.callsTo('/quote/accept');
+    expect(call?.body).toEqual({ quoteRef: 'quo_01M3TC5HZ80000000000000001' });
+    resetFetchMock();
+  });
+
+  it('explains a superseded quote and refuses nothing silently', async () => {
+    installFetchMock([
+      {
+        method: 'GET',
+        path: `/api/trips/${TRIP_REF}`,
+        respond: () => ({
+          json: buildTripView({ quote: buildQuoteView({ status: 'superseded' }) }),
+        }),
+      },
+      ...BASE_ROUTES,
+    ]);
+
+    renderWithProviders(<QuotePage />, { route: '/quote' });
+
+    expect(await screen.findByText('This version has been replaced')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Accept this quote' })).not.toBeInTheDocument();
+    resetFetchMock();
+  });
+
+  it('shows the conflict message when the backend refuses the accept', async () => {
+    installFetchMock([
+      { method: 'GET', path: `/api/trips/${TRIP_REF}`, respond: () => ({ json: buildTripView() }) },
+      {
+        method: 'POST',
+        path: `/api/trips/${TRIP_REF}/quote/accept`,
+        respond: () => ({
+          status: 409,
+          json: apiErrorBody('conflict', 'This quote has been superseded by a newer version.'),
+        }),
+      },
+      ...BASE_ROUTES,
+    ]);
+    const user = userEvent.setup();
+    renderWithProviders(<QuotePage />, { route: '/quote' });
+
+    await user.click(await screen.findByRole('button', { name: 'Accept this quote' }));
+
+    expect(
+      await screen.findByText('This quote has been superseded by a newer version.'),
+    ).toBeInTheDocument();
+    resetFetchMock();
+  });
+
+  it('says the trip is being priced while there is no quote yet', async () => {
+    installFetchMock([
+      {
+        method: 'GET',
+        path: `/api/trips/${TRIP_REF}`,
+        respond: () => ({ json: buildTripView({ status: 'draft', quote: null }) }),
+      },
+      ...BASE_ROUTES,
+    ]);
+
+    renderWithProviders(<QuotePage />, { route: '/quote' });
+
+    expect(await screen.findByText('We are pricing your trip')).toBeInTheDocument();
+    resetFetchMock();
+  });
+
+  it('renders the invalid-link page for an access failure, never a blank screen', async () => {
+    installFetchMock([
+      {
+        method: 'GET',
+        path: `/api/trips/${TRIP_REF}`,
+        respond: () => ({
+          status: 403,
+          json: apiErrorBody('forbidden', 'This trip token is not valid.'),
+        }),
+      },
+      ...BASE_ROUTES,
+    ]);
+
+    renderWithProviders(<QuotePage />, { route: '/quote' });
+
+    // A 403 is not retryable: the tourist gets the dedicated page with two ways forward.
+    expect(await screen.findByText('This link is not valid')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Start a new request' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+    // And no raw error text leaks onto the page.
+    expect(screen.queryByText('This trip token is not valid.')).not.toBeInTheDocument();
+    resetFetchMock();
+  });
+
+  it('offers a retry when the backend is unreachable', async () => {
+    installFetchMock([
+      {
+        method: 'GET',
+        path: `/api/trips/${TRIP_REF}`,
+        respond: () => {
+          throw new TypeError('Failed to fetch');
+        },
+      },
+      ...BASE_ROUTES,
+    ]);
+
+    renderWithProviders(<QuotePage />, { route: '/quote' });
+
+    expect(await screen.findByText('We could not load your quote')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+    resetFetchMock();
+  });
+
+  it('formats a small deposit without losing the cents', async () => {
+    installFetchMock([
+      {
+        method: 'GET',
+        path: `/api/trips/${TRIP_REF}`,
+        respond: () => ({
+          json: buildTripView({
+            quote: buildQuoteView({
+              depositCents: asCents(4_000),
+              totalCents: asCents(40_000),
+            }),
+          }),
+        }),
+      },
+      ...BASE_ROUTES,
+    ]);
+
+    renderWithProviders(<QuotePage />, { route: '/quote' });
+
+    // 4_000 cents is $40.00, never "$4000".
+    expect(await screen.findByText('$40.00')).toBeInTheDocument();
+    resetFetchMock();
+  });
+});

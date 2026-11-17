@@ -1,0 +1,41 @@
+{
+  "name": "@safarios/tourist-web",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Safari OS tourist web app: describe the trip, get an itinerary and quote, pay the deposit, follow the trip live",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -p tsconfig.json && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "deploy:assets": "vite build && wrangler deploy",
+    "dry-run:assets": "vite build && wrangler deploy --dry-run"
+  },
+  "dependencies": {
+    "@safarios/shared": "workspace:*",
+    "@tanstack/react-query": "5.107.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-router": "8.5.1",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.3.5",
+    "@testing-library/jest-dom": "7.0.1",
+    "@testing-library/react": "16.3.3",
+    "@testing-library/user-event": "14.6.12",
+    "@types/node": "catalog:",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.0",
+    "jsdom": "31.0.1",
+    "tailwindcss": "4.3.5",
+    "typescript": "catalog:",
+    "vite": "8.3.8",
+    "vitest": "catalog:",
+    "wrangler": "4.163.0"
+  }
+}

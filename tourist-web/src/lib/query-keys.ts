@@ -1,0 +1,11 @@
+/**
+ * TanStack Query keys, in one place so an invalidation can never miss a cache entry.
+ *
+ * `trip` and `today` are per trip ref: the token is not part of the key (it never changes for a
+ * given trip during a session, and putting a credential in a cache key invites it into devtools).
+ */
+export const queryKeys = {
+  trip: (tripRef: string) => ['trip', tripRef] as const,
+  today: (tripRef: string) => ['today', tripRef] as const,
+  agentLogs: (tripRef: string) => ['agent-logs', tripRef] as const,
+};

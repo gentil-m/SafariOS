@@ -1,0 +1,291 @@
+/**
+ * Small UI primitives, shared by every page.
+ *
+ * Hand-written rather than pulled from a component library: the whole set is a button, a field,
+ * a card, a pill and states — Tailwind alone is enough (brief §B), and a dependency would cost
+ * more to review than it saves. Every interactive element keeps a visible focus ring and a real
+ * label; nothing is a `<div role="button">`.
+ */
+import type {
+  ButtonHTMLAttributes,
+  InputHTMLAttributes,
+  ReactNode,
+  TextareaHTMLAttributes,
+} from 'react';
+
+/* ------------------------------------------------------------------------- */
+/* Button                                                                    */
+/* ------------------------------------------------------------------------- */
+
+type ButtonVariant = 'primary' | 'secondary' | 'ghost';
+
+const BUTTON_BASE =
+  'inline-flex items-center justify-center gap-2 rounded-xl font-semibold transition ' +
+  'disabled:cursor-not-allowed disabled:opacity-55 focus-visible:outline-2 ' +
+  'focus-visible:outline-offset-2 focus-visible:outline-brand';
+
+const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
+  primary: 'bg-brand text-white px-5 py-3 hover:bg-brand-strong active:bg-brand-strong',
+  secondary:
+    'bg-surface text-ink border border-line px-5 py-3 hover:bg-surface-muted active:bg-surface-muted',
+  ghost: 'text-brand px-3 py-2 hover:bg-brand-soft',
+};
+
+interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+  variant?: ButtonVariant;
+  /** Shows a spinner and blocks input; the label stays visible so the action is still readable. */
+  busy?: boolean;
+}
+
+export function Button({
+  variant = 'primary',
+  busy = false,
+  className = '',
+  children,
+  disabled,
+  ...rest
+}: ButtonProps) {
+  return (
+    <button
+      type={rest.type ?? 'button'}
+      className={`${BUTTON_BASE} ${BUTTON_VARIANTS[variant]} ${className}`}
+      aria-busy={busy || undefined}
+      disabled={disabled === true || busy}
+      {...rest}
+    >
+      {busy ? <Spinner /> : null}
+      {children}
+    </button>
+  );
+}
+
+export function Spinner({ label = 'Working' }: { label?: string }) {
+  return (
+    <span
+      className="inline-block size-4 animate-spin rounded-full border-2 border-current border-t-transparent"
+      role="img"
+      aria-label={label}
+    />
+  );
+}
+
+/* ------------------------------------------------------------------------- */
+/* Layout                                                                    */
+/* ------------------------------------------------------------------------- */
+
+export function Card({
+  children,
+  className = '',
+  role,
+  live,
+}: {
+  children: ReactNode;
+  className?: string;
+  /** For containers that are also a status region (`role="status"`). */
+  role?: 'status' | 'alert' | 'region';
+  /** Renders `aria-live`; only meaningful together with `role`. */
+  live?: 'polite' | 'assertive';
+}) {
+  return (
+    <section
+      className={`rounded-card border border-line bg-surface p-4 shadow-sm ${className}`}
+      {...(role === undefined ? {} : { role })}
+      {...(live === undefined ? {} : { 'aria-live': live })}
+    >
+      {children}
+    </section>
+  );
+}
+
+export function SectionTitle({ children, id }: { children: ReactNode; id?: string }) {
+  return (
+    <h2 id={id} className="text-base font-semibold tracking-tight text-ink">
+      {children}
+    </h2>
+  );
+}
+
+/**
+ * A dismissible-looking but non-blocking banner. `tone` drives colour only; the text always says
+ * what happened, because colour alone is not an accessible signal.
+ */
+export function Banner({
+  tone = 'info',
+  title,
+  children,
+  action,
+}: {
+  tone?: 'info' | 'warning' | 'error' | 'success';
+  title: string;
+  children?: ReactNode;
+  action?: ReactNode;
+}) {
+  const tones: Record<typeof tone, string> = {
+    info: 'border-brand/25 bg-brand-soft text-brand-strong',
+    success: 'border-brand/25 bg-brand-soft text-brand-strong',
+    warning: 'border-accent/30 bg-accent-soft text-accent',
+    error: 'border-danger/30 bg-danger-soft text-danger',
+  };
+  return (
+    <div
+      className={`flex flex-col gap-2 rounded-xl border p-3 text-sm sm:flex-row sm:items-center sm:justify-between ${tones[tone]}`}
+      role={tone === 'error' ? 'alert' : 'status'}
+    >
+      <div>
+        <p className="font-semibold">{title}</p>
+        {children === undefined ? null : <div className="mt-1">{children}</div>}
+      </div>
+      {action}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------------- */
+/* Form fields                                                               */
+/* ------------------------------------------------------------------------- */
+
+interface FieldProps {
+  id: string;
+  label: string;
+  /** Shown under the label, before the input: format hints, not errors. */
+  hint?: string;
+  /** Validation message; wired to the input with `aria-describedby` and `aria-invalid`. */
+  error?: string | null;
+  optional?: boolean;
+  children: (props: { id: string; describedBy: string | undefined; invalid: boolean }) => ReactNode;
+}
+
+/**
+ * One labelled field. The error text is always rendered in the DOM next to the input (not in a
+ * toast) and referenced by `aria-describedby`, so a screen reader announces it on focus.
+ */
+export function Field({ id, label, hint, error, optional, children }: FieldProps) {
+  const hintId = hint === undefined ? undefined : `${id}-hint`;
+  const errorId = error === undefined || error === null ? undefined : `${id}-error`;
+  const describedBy = [hintId, errorId].filter((value): value is string => value !== undefined);
+  return (
+    <div className="flex flex-col gap-1.5">
+      <label htmlFor={id} className="text-sm font-medium text-ink">
+        {label}
+        {optional === true ? (
+          <span className="ml-1 font-normal text-ink-soft">(optional)</span>
+        ) : null}
+      </label>
+      {hint === undefined ? null : (
+        <p id={hintId} className="text-xs text-ink-soft">
+          {hint}
+        </p>
+      )}
+      {children({
+        id,
+        describedBy: describedBy.length === 0 ? undefined : describedBy.join(' '),
+        invalid: error !== undefined && error !== null,
+      })}
+      {error === undefined || error === null ? null : (
+        <p id={errorId} className="text-xs font-medium text-danger">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+const INPUT_CLASS =
+  'w-full rounded-xl border bg-surface px-3.5 py-3 text-base text-ink placeholder:text-ink-soft/70 ' +
+  'focus:border-brand focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-1 ' +
+  'focus-visible:outline-brand disabled:bg-surface-muted';
+
+export function TextInput({
+  invalid = false,
+  className = '',
+  ...rest
+}: InputHTMLAttributes<HTMLInputElement> & { invalid?: boolean }) {
+  return (
+    <input
+      className={`${INPUT_CLASS} ${invalid ? 'border-danger' : 'border-line'} ${className}`}
+      aria-invalid={invalid || undefined}
+      {...rest}
+    />
+  );
+}
+
+export function TextArea({
+  invalid = false,
+  className = '',
+  ...rest
+}: TextareaHTMLAttributes<HTMLTextAreaElement> & { invalid?: boolean }) {
+  return (
+    <textarea
+      className={`${INPUT_CLASS} min-h-28 resize-y ${invalid ? 'border-danger' : 'border-line'} ${className}`}
+      aria-invalid={invalid || undefined}
+      {...rest}
+    />
+  );
+}
+
+/* ------------------------------------------------------------------------- */
+/* Badges                                                                    */
+/* ------------------------------------------------------------------------- */
+
+export function Pill({
+  children,
+  tone = 'neutral',
+}: {
+  children: ReactNode;
+  tone?: 'neutral' | 'brand' | 'accent' | 'danger';
+}) {
+  const tones = {
+    neutral: 'bg-surface-muted text-ink-soft border-line',
+    brand: 'bg-brand-soft text-brand-strong border-brand/25',
+    accent: 'bg-accent-soft text-accent border-accent/30',
+    danger: 'bg-danger-soft text-danger border-danger/30',
+  } as const;
+  return (
+    <span
+      className={`inline-flex items-center rounded-full border px-2.5 py-1 text-xs font-semibold ${tones[tone]}`}
+    >
+      {children}
+    </span>
+  );
+}
+
+/* ------------------------------------------------------------------------- */
+/* States                                                                    */
+/* ------------------------------------------------------------------------- */
+
+/** A loading placeholder with a shape, so the layout does not jump when data lands. */
+export function Skeleton({ className = '' }: { className?: string }) {
+  return <div className={`animate-pulse rounded-lg bg-line/60 ${className}`} aria-hidden="true" />;
+}
+
+/** Loading state that announces itself once, for screen readers. */
+export function LoadingBlock({ label = 'Loading…' }: { label?: string }) {
+  return (
+    <div className="flex flex-col gap-3" role="status" aria-live="polite">
+      <span className="sr-only">{label}</span>
+      <Skeleton className="h-5 w-2/3" />
+      <Skeleton className="h-4 w-full" />
+      <Skeleton className="h-4 w-5/6" />
+      <Skeleton className="h-24 w-full" />
+    </div>
+  );
+}
+
+/** Empty state: says what is missing and, when useful, what to do next. */
+export function EmptyState({
+  title,
+  children,
+  action,
+}: {
+  title: string;
+  children?: ReactNode;
+  action?: ReactNode;
+}) {
+  return (
+    <div className="flex flex-col items-start gap-2 rounded-card border border-dashed border-line bg-surface p-5">
+      <p className="font-semibold text-ink">{title}</p>
+      {children === undefined ? null : <div className="text-sm text-ink-soft">{children}</div>}
+      {action}
+    </div>
+  );
+}
