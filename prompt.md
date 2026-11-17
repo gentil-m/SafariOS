@@ -261,8 +261,8 @@ Verify Cloudflare specifics (config keys, limits) at https://developers.cloudfla
 ### 6.4 AI agents
 | Tool | Use | Setup |
 |---|---|---|
-| OpenRouter | LLM gateway, OpenAI-compatible Chat Completions with `tools` | `POST https://openrouter.ai/api/v1/chat/completions` with `Authorization: Bearer $OPENROUTER_API_KEY`; plain `fetch` client in `agents/src/llm/openrouter.ts` (no heavy SDK needed in Workers) |
-| Model choice | Configurable | `OPENROUTER_MODEL` + `OPENROUTER_MODEL_FALLBACK` env vars; pick models that support tool calling on https://openrouter.ai/models (filter "tools"); do not hard-code model names in code |
+| LLM provider | OpenAI-compatible Chat Completions with `tools` | **Currently DeepSeek** (`LLM_BASE_URL=https://api.deepseek.com`, `LLM_MODEL=deepseek-flash`), used because only DeepSeek credits are available while OpenRouter credits are pending. The client takes the base URL, key and model as configuration, so switching to OpenRouter (`https://openrouter.ai/api/v1`, `Authorization: Bearer $OPENROUTER_API_KEY`) is an env change only, no code change. Plain `fetch` client in `agents/src/llm/` (no heavy SDK needed in Workers). **Verified on 17 Nov 2026:** DeepSeek serves exactly two models (`deepseek-flash`, `deepseek-v4-pro`) — there is no `deepseek-chat` on this endpoint — and `deepseek-flash` supports tool calling. Two provider facts that break naive clients: (a) the model emits **several `tool_calls` in one response** (six at once in a test), and every one must be answered with a `role:"tool"` message or the next call is rejected with 400; (b) it bills **reasoning tokens** as completion tokens. |
+| Model choice | Configurable | No model name in code. Today: `LLM_MODEL=deepseek-flash` + `LLM_MODEL_FALLBACK=deepseek-flash` (DeepSeek serves no cheaper model; the two available are `deepseek-flash` and `deepseek-v4-pro`). If we move to OpenRouter, use `OPENROUTER_MODEL` + `OPENROUTER_MODEL_FALLBACK` and pick models that support tool calling there (filter "tools" on https://openrouter.ai/models). |
 | zod-to-json-schema | Tool parameter schemas from zod | `pnpm --filter @safarios/agents add zod-to-json-schema` |
 
 ### 6.5 Tourist web
@@ -451,8 +451,11 @@ Never commit secrets. Commit only `*.example` files. `.gitignore` must include: 
 
 | Variable | Where | Notes |
 |---|---|---|
-| `OPENROUTER_API_KEY` | Worker secret (`wrangler secret put`), `.dev.vars` locally | |
-| `OPENROUTER_MODEL`, `OPENROUTER_MODEL_FALLBACK` | `wrangler.jsonc` vars | |
+| `LLM_BASE_URL` | vars | OpenAI-compatible base URL. Today `https://api.deepseek.com`; `https://openrouter.ai/api/v1` to switch back. |
+| `LLM_API_KEY` | Worker secret (`wrangler secret put`), `.env` locally | Provider credential. Never committed, never logged. |
+| `LLM_MODEL`, `LLM_MODEL_FALLBACK` | vars | Today `deepseek-flash` (cheapest available with tool calling). |
+| `OPENROUTER_API_KEY` | Worker secret, `.env` locally | Only needed when `LLM_BASE_URL` points at OpenRouter. |
+| `OPENROUTER_MODEL`, `OPENROUTER_MODEL_FALLBACK` | `wrangler.jsonc` vars | Only needed when `LLM_BASE_URL` points at OpenRouter. |
 | `WORKPEG_INBOUND_URL` | vars | `https://api.workpeg.com/v1/inbound/rows/` |
 | `WORKPEG_INBOUND_KEYS` | secret | JSON map `{ "<table alias>": "<inbound key>" }`, created in the Peg Admin page |
 | `SYNC_TOKEN` | secret + Peg `settings` table | long random string, rotate if leaked |
