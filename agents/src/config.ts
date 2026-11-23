@@ -2,12 +2,10 @@
  * Agent runtime configuration (prompt.md §4, §10.1, §18).
  *
  * **No `process.env` read happens in this package.** It runs inside a Cloudflare Worker, where
- * configuration arrives as bindings; the host (the Worker, or `scripts/smoke.ts`) maps its
- * environment onto `OpenRouterConfig` and passes it in. `readOpenRouterConfig` below is that
- * mapping, kept pure so it is testable and so a missing key fails loudly and early.
+ * configuration arrives as bindings; the host maps them onto `BedrockConfig` (production) or
+ * `OpenRouterConfig` (legacy tests) and passes them in.
  *
- * Model ids are NEVER hard-coded: they come from `OPENROUTER_MODEL` and
- * `OPENROUTER_MODEL_FALLBACK` (prompt.md §6.4).
+ * Production uses Amazon Bedrock Converse with **Mistral models only** (`BEDROCK_MODEL_ID`).
  */
 
 /** Per-LLM-call timeout: 45 s (prompt.md §4). */
@@ -21,6 +19,112 @@ export const RETRY_AFTER_MAX_MS = 2_000;
 
 /** Default OpenRouter gateway root; `POST {baseUrl}/chat/completions`. */
 export const DEFAULT_OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1';
+
+/** Default Bedrock region — Paris is the closest EU region with Mistral Large (measured for Kigali). */
+export const DEFAULT_AWS_REGION = 'eu-west-3';
+
+/**
+ * Default primary model: Mistral Large 2 (24.07), Converse + tool use on `bedrock-runtime`.
+ * @see https://docs.aws.amazon.com/code-library/latest/ug/bedrock-runtime_example_bedrock-runtime_Converse_Mistral_section.html
+ */
+export const DEFAULT_BEDROCK_MODEL_ID = 'mistral.mistral-large-2407-v1:0';
+
+export interface BedrockConfig {
+  readonly region: string;
+  readonly model: string;
+  readonly fallbackModel: string | null;
+  readonly bearerToken: string | null;
+  readonly accessKeyId: string | null;
+  readonly secretAccessKey: string | null;
+  readonly sessionToken: string | null;
+  readonly timeoutMs: number;
+  readonly maxIterations: number;
+  readonly maxLlmCallsPerRun: number;
+  readonly retryAfterMaxMs: number;
+  readonly temperature: number;
+}
+
+export type BedrockConfigReadResult =
+  | { readonly ok: true; readonly config: BedrockConfig }
+  | ConfigReadFailure;
+
+/** `true` when `modelId` is an on-demand Mistral id or an EU (etc.) cross-region inference profile for Mistral. */
+export function isMistralBedrockModelId(modelId: string): boolean {
+  const id = modelId.trim().toLowerCase();
+  if (id.startsWith('mistral.')) return true;
+  return /^[a-z]{2}\./.test(id) && id.includes('mistral');
+}
+
+export interface ReadBedrockOptions {
+  readonly timeoutMs?: number;
+  readonly maxIterations?: number;
+  readonly maxLlmCallsPerRun?: number;
+  readonly temperature?: number;
+}
+
+/**
+ * Maps an environment-like record onto `BedrockConfig`. Requires a Mistral model id and either a
+ * Bedrock API key bearer token or IAM access keys for SigV4.
+ */
+export function readBedrockConfig(
+  source: Readonly<Record<string, string | undefined>>,
+  options: ReadBedrockOptions = {},
+): BedrockConfigReadResult {
+  const region = readString(source, 'AWS_REGION') ?? DEFAULT_AWS_REGION;
+  const model = readString(source, 'BEDROCK_MODEL_ID') ?? DEFAULT_BEDROCK_MODEL_ID;
+  const fallbackRaw = readString(source, 'BEDROCK_MODEL_ID_FALLBACK');
+
+  if (!isMistralBedrockModelId(model)) {
+    return {
+      ok: false,
+      missing: ['BEDROCK_MODEL_ID'],
+      message: `BEDROCK_MODEL_ID must be a Mistral on-demand id (mistral.*) or a regional Mistral inference profile; got "${model}".`,
+    };
+  }
+  if (fallbackRaw !== null && !isMistralBedrockModelId(fallbackRaw)) {
+    return {
+      ok: false,
+      missing: ['BEDROCK_MODEL_ID_FALLBACK'],
+      message: `BEDROCK_MODEL_ID_FALLBACK must be a Mistral model id when set; got "${fallbackRaw}".`,
+    };
+  }
+
+  const bearerToken = readString(source, 'AWS_BEARER_TOKEN_BEDROCK');
+  const accessKeyId = readString(source, 'AWS_ACCESS_KEY_ID');
+  const secretAccessKey = readString(source, 'AWS_SECRET_ACCESS_KEY');
+  const sessionToken = readString(source, 'AWS_SESSION_TOKEN');
+
+  const hasBearer = bearerToken !== null;
+  const hasSigV4 = accessKeyId !== null && secretAccessKey !== null;
+  if (!hasBearer && !hasSigV4) {
+    return {
+      ok: false,
+      missing: ['AWS_BEARER_TOKEN_BEDROCK'],
+      message:
+        'Missing Bedrock credentials: set AWS_BEARER_TOKEN_BEDROCK (Bedrock API key) or AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY for SigV4.',
+    };
+  }
+
+  const fallbackModel = fallbackRaw === null || fallbackRaw === model ? null : fallbackRaw;
+
+  return {
+    ok: true,
+    config: {
+      region,
+      model,
+      fallbackModel,
+      bearerToken,
+      accessKeyId: hasSigV4 ? accessKeyId : null,
+      secretAccessKey: hasSigV4 ? secretAccessKey : null,
+      sessionToken,
+      timeoutMs: options.timeoutMs ?? LLM_TIMEOUT_MS,
+      maxIterations: options.maxIterations ?? MAX_TOOL_ITERATIONS,
+      maxLlmCallsPerRun: options.maxLlmCallsPerRun ?? MAX_TOOL_ITERATIONS + 2,
+      retryAfterMaxMs: RETRY_AFTER_MAX_MS,
+      temperature: options.temperature ?? 0.2,
+    },
+  };
+}
 
 export interface OpenRouterConfig {
   readonly apiKey: string;

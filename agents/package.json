@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "@safarios/shared": "workspace:*",
+    "aws4fetch": "^1.0.20",
     "zod": "catalog:"
   },
   "devDependencies": {

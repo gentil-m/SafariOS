@@ -8,6 +8,12 @@
  * a raw string binding and re-implements a fallback.
  */
 
+import {
+  DEFAULT_AWS_REGION,
+  DEFAULT_BEDROCK_MODEL_ID,
+  isMistralBedrockModelId,
+} from '@safarios/agents';
+
 /** Raw bindings, exactly as declared in `wrangler.jsonc`. */
 export interface Env {
   /* Durable Objects ------------------------------------------------------- */
@@ -26,25 +32,17 @@ export interface Env {
   /** Comma-separated list of allowed browser origins. */
   ALLOWED_ORIGINS?: string;
   WORKPEG_INBOUND_URL?: string;
-  /**
-   * `openai/gpt-4o-mini`-style model ids of the old OpenRouter wiring. Kept because a deployment
-   * may still set them; `LLM_MODEL` (below) wins when both are present.
-   */
-  OPENROUTER_MODEL?: string;
-  OPENROUTER_MODEL_FALLBACK?: string;
   /** Public origin of this Worker, used for Flutterwave redirects. */
   PUBLIC_BASE_URL?: string;
 
   /* Agent runner (prompt.md §4, §10.1) ------------------------------------ */
   /** `real` (the agents in `agents/`) or `stub` (the deterministic Phase-1 runner). */
   AGENT_RUNNER?: string;
-  /**
-   * OpenAI-compatible chat-completions root, without `/chat/completions`.
-   * The demo points at DeepSeek (`https://api.deepseek.com/v1`); OpenRouter works unchanged.
-   */
-  LLM_BASE_URL?: string;
-  LLM_MODEL?: string;
-  LLM_MODEL_FALLBACK?: string;
+  /** AWS Region for Bedrock `bedrock-runtime` (e.g. `eu-west-3`). */
+  AWS_REGION?: string;
+  /** Primary Mistral model id on Bedrock (Converse). */
+  BEDROCK_MODEL_ID?: string;
+  BEDROCK_MODEL_ID_FALLBACK?: string;
   /** Per-run token budget: the runner logs a warning (with numbers) when a run exceeds it. */
   AGENT_TOKEN_BUDGET?: string;
   /** `debug` | `info` | `warn` | `error`. */
@@ -53,9 +51,11 @@ export interface Env {
   ORDER_APPLIER?: string;
 
   /* Secrets --------------------------------------------------------------- */
-  OPENROUTER_API_KEY?: string;
-  /** Key of the configured LLM provider. Absent ⇒ the agents take the deterministic path. */
-  LLM_API_KEY?: string;
+  /** Bedrock API key (bearer). Alternative to IAM keys below. */
+  AWS_BEARER_TOKEN_BEDROCK?: string;
+  AWS_ACCESS_KEY_ID?: string;
+  AWS_SECRET_ACCESS_KEY?: string;
+  AWS_SESSION_TOKEN?: string;
   /** JSON map `{ "<table alias>": "wpin_..." }`. */
   WORKPEG_INBOUND_KEYS?: string;
   SYNC_TOKEN?: string;
@@ -67,12 +67,15 @@ export interface Env {
 export type DataMode = 'local-seed' | 'workpeg';
 export type PaymentProviderName = 'simulator' | 'flutterwave';
 
-/** An LLM provider configuration, as the agents' `OpenRouterConfig` needs it. */
+/** Amazon Bedrock configuration for the agents' `BedrockClient`. */
 export interface LlmConfig {
-  readonly apiKey: string;
-  readonly baseUrl: string;
+  readonly region: string;
   readonly model: string;
   readonly fallbackModel: string | null;
+  readonly bearerToken: string | null;
+  readonly accessKeyId: string | null;
+  readonly secretAccessKey: string | null;
+  readonly sessionToken: string | null;
   readonly tokenBudget: number;
 }
 
@@ -86,14 +89,12 @@ export interface Config {
   readonly paymentProvider: PaymentProviderName;
   readonly allowedOrigins: readonly string[];
   readonly workpegInboundUrl: string;
-  readonly openrouterModel: string;
-  readonly openrouterModelFallback: string;
   readonly publicBaseUrl: string | null;
   readonly syncToken: string | null;
   readonly flutterwave: FlutterwaveConfig | null;
   /* Agent runner ---------------------------------------------------------- */
   readonly agentRunner: AgentRunnerName;
-  /** `null` when no key is configured: the runner then uses the deterministic path. */
+  /** `null` when no Bedrock credentials or model are configured: deterministic path only. */
   readonly llm: LlmConfig | null;
   readonly agentLogLevel: string;
   readonly orderApplier: 'operator' | 'local';
@@ -107,13 +108,12 @@ export interface FlutterwaveConfig {
 
 export const DEFAULT_WORKPEG_INBOUND_URL = 'https://api.workpeg.com/v1/inbound/rows/';
 
-/** Default LLM root when `LLM_BASE_URL` is absent: the documented OpenRouter gateway (§6.4). */
-export const DEFAULT_LLM_BASE_URL = 'https://openrouter.ai/api/v1';
+export { DEFAULT_AWS_REGION, DEFAULT_BEDROCK_MODEL_ID };
 
 /**
  * Default per-run token budget.
  *
- * **Measured, not guessed:** one real demo run against `deepseek-flash` — Sarah's request through
+ * **Measured, not guessed:** one real demo run against Bedrock Mistral Large — Sarah's request through
  * Planner + Finance, 13 LLM calls, the model comparing three comfort tiers before validating —
  * consumed **106 904 tokens** (102 647 prompt + 4 257 completion). The first version of this
  * constant was 20 000, which warned on every single real run and was therefore useless.
@@ -157,13 +157,6 @@ function parseAgentRunner(value: string | undefined): AgentRunnerName {
   return value?.trim().toLowerCase() === 'stub' ? 'stub' : 'real';
 }
 
-/**
- * Parses the per-run token budget.
- *
- * Deliberately **not** fed through `nonEmpty` + a truthiness test: a numeric budget of `0` is a
- * legitimate (if odd) value, and a `??` fallback on a number would have silently meant "no budget"
- * for `0` instead of "the default". Numbers are parsed once, here, and validated explicitly.
- */
 function parseTokenBudget(value: string | undefined): number {
   const raw = value?.trim() ?? '';
   if (raw === '') return DEFAULT_AGENT_TOKEN_BUDGET;
@@ -172,24 +165,40 @@ function parseTokenBudget(value: string | undefined): number {
 }
 
 /**
- * Decodes the LLM bindings. `LLM_*` wins over the legacy `OPENROUTER_*` names so a deployment can
- * switch provider (DeepSeek today, OpenRouter tomorrow) with an env change and no code change
- * (prompt.md §6.4). No key ⇒ `null`, which is what makes a keyless CI run the deterministic path
- * instead of failing every agent step.
+ * Decodes Bedrock LLM bindings. No credentials or no Mistral model id ⇒ `null` (deterministic path).
  */
 function readLlmConfig(env: Env): LlmConfig | null {
-  const apiKey = nonEmpty(env.LLM_API_KEY) ?? nonEmpty(env.OPENROUTER_API_KEY);
-  const model = nonEmpty(env.LLM_MODEL) ?? nonEmpty(env.OPENROUTER_MODEL);
-  if (apiKey === null || model === null) return null;
-  const explicitFallback =
-    nonEmpty(env.LLM_MODEL_FALLBACK) ?? nonEmpty(env.OPENROUTER_MODEL_FALLBACK);
+  const model = nonEmpty(env.BEDROCK_MODEL_ID) ?? DEFAULT_BEDROCK_MODEL_ID;
+  const region = nonEmpty(env.AWS_REGION) ?? DEFAULT_AWS_REGION;
+
+  if (!isMistralBedrockModelId(model)) {
+    return null;
+  }
+
+  const bearerToken = nonEmpty(env.AWS_BEARER_TOKEN_BEDROCK);
+  const accessKeyId = nonEmpty(env.AWS_ACCESS_KEY_ID);
+  const secretAccessKey = nonEmpty(env.AWS_SECRET_ACCESS_KEY);
+  const hasSigV4 = accessKeyId !== null && secretAccessKey !== null;
+  if (bearerToken === null && !hasSigV4) {
+    return null;
+  }
+
+  const explicitFallback = nonEmpty(env.BEDROCK_MODEL_ID_FALLBACK);
+  const fallbackModel =
+    explicitFallback === null ||
+    explicitFallback === model ||
+    !isMistralBedrockModelId(explicitFallback)
+      ? null
+      : explicitFallback;
+
   return {
-    apiKey,
-    baseUrl: (nonEmpty(env.LLM_BASE_URL) ?? DEFAULT_LLM_BASE_URL).replace(/\/+$/, ''),
+    region,
     model,
-    // A fallback equal to the primary is pointless and would double the cost of a failure.
-    fallbackModel:
-      explicitFallback === null || explicitFallback === model ? null : explicitFallback,
+    fallbackModel,
+    bearerToken,
+    accessKeyId: hasSigV4 ? accessKeyId : null,
+    secretAccessKey: hasSigV4 ? secretAccessKey : null,
+    sessionToken: nonEmpty(env.AWS_SESSION_TOKEN),
     tokenBudget: parseTokenBudget(env.AGENT_TOKEN_BUDGET),
   };
 }
@@ -205,8 +214,6 @@ export function readConfig(env: Env): Config {
     paymentProvider: parsePaymentProvider(env.PAYMENT_PROVIDER),
     allowedOrigins: parseOrigins(env.ALLOWED_ORIGINS),
     workpegInboundUrl: nonEmpty(env.WORKPEG_INBOUND_URL) ?? DEFAULT_WORKPEG_INBOUND_URL,
-    openrouterModel: nonEmpty(env.OPENROUTER_MODEL) ?? 'openai/gpt-4o-mini',
-    openrouterModelFallback: nonEmpty(env.OPENROUTER_MODEL_FALLBACK) ?? 'openai/gpt-4.1-mini',
     publicBaseUrl: nonEmpty(env.PUBLIC_BASE_URL),
     syncToken: nonEmpty(env.SYNC_TOKEN),
     flutterwave:

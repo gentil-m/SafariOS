@@ -1,0 +1,580 @@
+/**
+ * Amazon Bedrock Converse API client with a tool-calling loop (Mistral models only).
+ *
+ * Plain `fetch` + optional `aws4fetch` for SigV4 — no AWS SDK, so this runs inside workerd.
+ * Endpoint: `POST https://bedrock-runtime.{region}.amazonaws.com/model/{modelId}/converse`
+ *
+ * Auth (either one):
+ *  - Bedrock API key: `Authorization: Bearer` (`AWS_BEARER_TOKEN_BEDROCK`);
+ *  - IAM keys: SigV4 via `aws4fetch` (`AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY`).
+ *
+ * The tool loop and resilience ladder match `OpenRouterClient` so every agent inherits the same
+ * behaviour without code changes in the harness.
+ */
+import { AwsClient } from 'aws4fetch';
+import type { BedrockConfig } from '../config';
+import type { LlmFailureReason } from '../errors';
+import {
+  type AgentTool,
+  executeToolCall,
+  type FetchLike,
+  type LlmToolCall,
+  type LlmTurn,
+  type LlmTurnFailure,
+  parseJson,
+  parseRetryAfter,
+  type ToolCallRecord,
+  type ToolLoopOutcome,
+  type ToolLoopRequest,
+  type WireMessage,
+  wireTools,
+} from './openrouter';
+
+type ConverseContentBlock =
+  | { readonly text: string }
+  | {
+      readonly toolUse: {
+        readonly toolUseId: string;
+        readonly name: string;
+        readonly input: Record<string, unknown>;
+      };
+    }
+  | {
+      readonly toolResult: {
+        readonly toolUseId: string;
+        readonly content: readonly { readonly json: unknown }[];
+      };
+    };
+
+interface ConverseMessage {
+  readonly role: 'user' | 'assistant';
+  readonly content: ConverseContentBlock[];
+}
+
+interface ConverseRequestBody {
+  readonly messages: ConverseMessage[];
+  readonly system?: readonly { readonly text: string }[];
+  readonly inferenceConfig?: {
+    readonly maxTokens?: number;
+    readonly temperature?: number;
+    readonly topP?: number;
+  };
+  readonly toolConfig?: {
+    readonly tools: readonly {
+      readonly toolSpec: {
+        readonly name: string;
+        readonly description: string;
+        readonly inputSchema: { readonly json: Readonly<Record<string, unknown>> };
+      };
+    }[];
+    readonly toolChoice?: { readonly auto: Record<string, never> };
+  };
+}
+
+interface ConverseResponseBody {
+  readonly output?: {
+    readonly message?: {
+      readonly role?: string;
+      readonly content?: ConverseContentBlock[];
+    };
+  };
+  readonly stopReason?: string;
+  readonly usage?: {
+    readonly inputTokens?: number;
+    readonly outputTokens?: number;
+    readonly totalTokens?: number;
+  };
+  readonly message?: string;
+  readonly __type?: string;
+}
+
+export interface BedrockClientOptions {
+  readonly config: BedrockConfig;
+  readonly fetchImpl?: FetchLike;
+  readonly sleep?: (ms: number) => Promise<void>;
+}
+
+const defaultSleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+type Attempt =
+  | { readonly kind: 'turn'; readonly turn: LlmTurn }
+  | {
+      readonly kind: 'retryable';
+      readonly reason: LlmFailureReason;
+      readonly message: string;
+      readonly status: number | null;
+      readonly retryAfterMs: number;
+    }
+  | {
+      readonly kind: 'fatal';
+      readonly reason: LlmFailureReason;
+      readonly message: string;
+      readonly status: number | null;
+    };
+
+export function converseEndpoint(region: string, modelId: string): string {
+  const encoded = encodeURIComponent(modelId);
+  return `https://bedrock-runtime.${region}.amazonaws.com/model/${encoded}/converse`;
+}
+
+export function wireToConverse(transcript: readonly WireMessage[]): {
+  readonly system: readonly { readonly text: string }[];
+  readonly messages: ConverseMessage[];
+} {
+  const system: { readonly text: string }[] = [];
+  const messages: ConverseMessage[] = [];
+
+  for (const message of transcript) {
+    if (message.role === 'system') {
+      if (message.content !== null && message.content.trim() !== '') {
+        system.push({ text: message.content });
+      }
+      continue;
+    }
+
+    if (message.role === 'user') {
+      if (message.content !== null && message.content.trim() !== '') {
+        messages.push({
+          role: 'user',
+          content: [{ text: message.content }],
+        });
+      }
+      continue;
+    }
+
+    if (message.role === 'assistant') {
+      const blocks: ConverseContentBlock[] = [];
+      if (message.content !== null && message.content.trim() !== '') {
+        blocks.push({ text: message.content });
+      }
+      for (const call of message.tool_calls ?? []) {
+        const parsed = parseJson(call.function.arguments);
+        const input =
+          parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+            ? (parsed as Record<string, unknown>)
+            : {};
+        blocks.push({
+          toolUse: {
+            toolUseId: call.id,
+            name: call.function.name,
+            input,
+          },
+        });
+      }
+      if (blocks.length > 0) {
+        messages.push({ role: 'assistant', content: blocks });
+      }
+      continue;
+    }
+
+    if (message.role === 'tool' && message.tool_call_id !== undefined) {
+      const parsed = message.content === null ? null : parseJson(message.content);
+      const json = parsed ?? message.content ?? null;
+      messages.push({
+        role: 'user',
+        content: [
+          {
+            toolResult: {
+              toolUseId: message.tool_call_id,
+              content: [{ json }],
+            },
+          },
+        ],
+      });
+    }
+  }
+
+  return { system, messages };
+}
+
+export function converseToolConfig(
+  tools: readonly AgentTool[],
+  wrapUp: boolean,
+): ConverseRequestBody['toolConfig'] | undefined {
+  if (wrapUp || tools.length === 0) return undefined;
+  const wired = wireTools(tools.map((tool) => tool.definition));
+  return {
+    tools: wired.map((tool) => ({
+      toolSpec: {
+        name: tool.function.name,
+        description: tool.function.description,
+        inputSchema: { json: tool.function.parameters },
+      },
+    })),
+    toolChoice: { auto: {} },
+  };
+}
+
+export function parseConverseTurn(model: string, body: ConverseResponseBody): LlmTurn | null {
+  const content = body.output?.message?.content ?? [];
+  if (content.length === 0) return null;
+
+  let text = '';
+  const toolCalls: LlmToolCall[] = [];
+  for (const block of content) {
+    if ('text' in block && block.text !== undefined) {
+      text += block.text;
+    }
+    if ('toolUse' in block && block.toolUse !== undefined) {
+      toolCalls.push({
+        id: block.toolUse.toolUseId,
+        type: 'function',
+        function: {
+          name: block.toolUse.name,
+          arguments: JSON.stringify(block.toolUse.input ?? {}),
+        },
+      });
+    }
+  }
+
+  return {
+    ok: true,
+    model,
+    content: text,
+    toolCalls,
+    usage: {
+      promptTokens: body.usage?.inputTokens ?? 0,
+      completionTokens: body.usage?.outputTokens ?? 0,
+    },
+    usedFallbackModel: false,
+  };
+}
+
+export class BedrockClient {
+  private readonly config: BedrockConfig;
+  private readonly fetchImpl: FetchLike;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly sigClient: AwsClient | null;
+
+  constructor(options: BedrockClientOptions) {
+    this.config = options.config;
+    this.fetchImpl = options.fetchImpl ?? (fetch as unknown as FetchLike);
+    this.sleep = options.sleep ?? defaultSleep;
+    this.sigClient =
+      this.config.accessKeyId !== null && this.config.secretAccessKey !== null
+        ? new AwsClient({
+            accessKeyId: this.config.accessKeyId,
+            secretAccessKey: this.config.secretAccessKey,
+            ...(this.config.sessionToken === null
+              ? {}
+              : { sessionToken: this.config.sessionToken }),
+            region: this.config.region,
+            service: 'bedrock',
+          })
+        : null;
+  }
+
+  private models(): string[] {
+    return this.config.fallbackModel === null
+      ? [this.config.model]
+      : [this.config.model, this.config.fallbackModel];
+  }
+
+  async runToolLoop(request: ToolLoopRequest): Promise<ToolLoopOutcome> {
+    const tools = request.tools;
+    const byName = new Map(tools.map((tool) => [tool.definition.name, tool]));
+    const transcript: WireMessage[] = [
+      { role: 'system', content: request.systemPrompt },
+      ...request.messages,
+    ];
+    const records: ToolCallRecord[] = [];
+    let iterations = 0;
+    let llmCalls = 0;
+    let usedFallbackModel = false;
+    let hitIterationCap = false;
+
+    for (;;) {
+      const wantsWrapUp = iterations >= this.config.maxIterations;
+      const turn = await this.complete(transcript, tools, wantsWrapUp, request);
+      llmCalls += turn.llmCalls;
+      if (turn.ok === false) {
+        return {
+          status: 'failed',
+          text: '',
+          messages: transcript,
+          iterations,
+          llmCalls,
+          toolCalls: records,
+          usedFallbackModel: turn.usedFallbackModel,
+          hitIterationCap,
+          failure: turn,
+        };
+      }
+      usedFallbackModel = usedFallbackModel || turn.turn.usedFallbackModel;
+      await request.onLlmTurn?.(turn.turn);
+
+      const assistant = turn.turn;
+      const requested = assistant.toolCalls;
+
+      if (requested.length === 0) {
+        if (assistant.content.trim() === '') {
+          const failure: LlmTurnFailure = {
+            ok: false,
+            reason: 'empty_response',
+            message: 'The model returned neither text nor a tool call.',
+            status: null,
+            usedFallbackModel,
+          };
+          await request.onLlmTurn?.(failure);
+          return {
+            status: 'failed',
+            text: '',
+            messages: transcript,
+            iterations,
+            llmCalls,
+            toolCalls: records,
+            usedFallbackModel,
+            hitIterationCap,
+            failure,
+          };
+        }
+        transcript.push({ role: 'assistant', content: assistant.content });
+        return {
+          status: 'ok',
+          text: assistant.content,
+          messages: transcript,
+          iterations,
+          llmCalls,
+          toolCalls: records,
+          usedFallbackModel,
+          hitIterationCap,
+          failure: null,
+        };
+      }
+
+      if (wantsWrapUp) {
+        hitIterationCap = true;
+        const text = assistant.content.trim();
+        return {
+          status: text === '' ? 'failed' : 'ok',
+          text,
+          messages: transcript,
+          iterations,
+          llmCalls,
+          toolCalls: records,
+          usedFallbackModel,
+          hitIterationCap,
+          failure:
+            text === ''
+              ? {
+                  ok: false,
+                  reason: 'iteration_cap',
+                  message: `The model kept calling tools after ${String(this.config.maxIterations)} iterations.`,
+                  status: null,
+                  usedFallbackModel,
+                }
+              : null,
+        };
+      }
+
+      transcript.push({
+        role: 'assistant',
+        content: assistant.content === '' ? null : assistant.content,
+        tool_calls: requested,
+      });
+
+      for (const call of requested) {
+        const record = await executeToolCall(call, byName, request);
+        records.push(record);
+        await request.onToolCall?.(record);
+        transcript.push({
+          role: 'tool',
+          content: serialiseToolOutput(record),
+          tool_call_id: call.id,
+        });
+      }
+      iterations += 1;
+      if (iterations >= this.config.maxIterations) hitIterationCap = true;
+    }
+  }
+
+  private async complete(
+    transcript: readonly WireMessage[],
+    tools: readonly AgentTool[],
+    wrapUp: boolean,
+    request: ToolLoopRequest,
+  ): Promise<
+    | { readonly ok: true; readonly turn: LlmTurn; readonly llmCalls: number }
+    | (LlmTurnFailure & { readonly llmCalls: number })
+  > {
+    let llmCalls = 0;
+    let lastFailure: LlmTurnFailure = {
+      ok: false,
+      reason: 'no_config',
+      message: 'No model was called.',
+      status: null,
+      usedFallbackModel: false,
+    };
+
+    for (const [index, model] of this.models().entries()) {
+      const usedFallbackModel = index > 0;
+      let fatal = false;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        llmCalls += 1;
+        const result = await this.attempt(transcript, tools, wrapUp, model, request.now);
+        if (result.kind === 'turn') {
+          return {
+            ok: true,
+            llmCalls,
+            turn: { ...result.turn, usedFallbackModel },
+          };
+        }
+        lastFailure = {
+          ok: false,
+          reason: result.reason,
+          message: result.message,
+          status: result.status,
+          usedFallbackModel,
+        };
+        if (result.kind === 'fatal') {
+          fatal = true;
+          break;
+        }
+        if (attempt === 0 && result.retryAfterMs > 0) await this.sleep(result.retryAfterMs);
+      }
+      if (fatal) break;
+    }
+    return { ...lastFailure, llmCalls };
+  }
+
+  private async attempt(
+    transcript: readonly WireMessage[],
+    tools: readonly AgentTool[],
+    wrapUp: boolean,
+    model: string,
+    now: () => number,
+  ): Promise<Attempt> {
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, this.config.timeoutMs);
+
+    const { system, messages } = wireToConverse(transcript);
+    const body: ConverseRequestBody = {
+      messages,
+      ...(system.length > 0 ? { system } : {}),
+      inferenceConfig: {
+        maxTokens: 4_096,
+        temperature: this.config.temperature,
+      },
+      ...(() => {
+        const toolConfig = converseToolConfig(tools, wrapUp);
+        return toolConfig === undefined ? {} : { toolConfig };
+      })(),
+    };
+
+    const url = converseEndpoint(this.config.region, model);
+    let status = 0;
+    let text = '';
+    let retryAfterMs = 0;
+
+    try {
+      const response = await this.postJson(url, JSON.stringify(body), controller.signal);
+      status = response.status;
+      retryAfterMs = parseRetryAfter(
+        response.headers.get('retry-after'),
+        now(),
+        this.config.retryAfterMaxMs,
+      );
+      text = await response.text();
+      if (!response.ok) {
+        const retryable = status === 429 || status === 408 || status >= 500 || status === 424;
+        return {
+          kind: status === 401 || status === 403 ? 'fatal' : retryable ? 'retryable' : 'fatal',
+          reason: 'http_error',
+          message: `Bedrock responded ${String(status)}: ${truncate(text, 300)}`,
+          status,
+          retryAfterMs,
+        };
+      }
+    } catch (error) {
+      if (timedOut) {
+        return {
+          kind: 'retryable',
+          reason: 'timeout',
+          message: `The model did not answer within ${String(this.config.timeoutMs)} ms.`,
+          status: null,
+          retryAfterMs: 0,
+        };
+      }
+      return {
+        kind: 'retryable',
+        reason: 'network_error',
+        message: `Network error calling Bedrock: ${error instanceof Error ? error.message : String(error)}`,
+        status: null,
+        retryAfterMs: 0,
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+
+    const parsedJson = parseJson(text);
+    if (parsedJson === null) {
+      return {
+        kind: 'retryable',
+        reason: 'malformed_response',
+        message: `Bedrock returned a body that is not JSON: ${truncate(text, 200)}`,
+        status,
+        retryAfterMs: 0,
+      };
+    }
+
+    const parsed = parsedJson as ConverseResponseBody;
+    const turn = parseConverseTurn(model, parsed);
+    if (turn === null) {
+      return {
+        kind: 'retryable',
+        reason: 'malformed_response',
+        message: 'The Converse response had no assistant content.',
+        status,
+        retryAfterMs: 0,
+      };
+    }
+
+    return { kind: 'turn', turn };
+  }
+
+  private async postJson(
+    url: string,
+    body: string,
+    signal: AbortSignal,
+  ): Promise<{
+    readonly ok: boolean;
+    readonly status: number;
+    readonly headers: { get(name: string): string | null };
+    text(): Promise<string>;
+  }> {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (this.config.bearerToken !== null) {
+      headers['Authorization'] = `Bearer ${this.config.bearerToken}`;
+      return this.fetchImpl(url, { method: 'POST', headers, body, signal });
+    }
+
+    if (this.sigClient === null) {
+      throw new Error('BedrockClient has no bearer token and no IAM credentials.');
+    }
+
+    const request = new Request(url, { method: 'POST', headers, body });
+    const signed = await this.sigClient.sign(request);
+    const hdrs: Record<string, string> = {};
+    signed.headers.forEach((value, key) => {
+      hdrs[key] = value;
+    });
+    return this.fetchImpl(signed.url, { method: signed.method, headers: hdrs, body, signal });
+  }
+}
+
+function serialiseToolOutput(record: ToolCallRecord): string {
+  const json = JSON.stringify(record.output) ?? 'null';
+  const max = 12_000;
+  return json.length > max ? `${json.slice(0, max)}…` : json;
+}
+
+function truncate(value: string, max: number): string {
+  return value.length <= max ? value : `${value.slice(0, max)}…`;
+}

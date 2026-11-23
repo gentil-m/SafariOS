@@ -23,13 +23,14 @@ Mesuré le 17 novembre à 15 h 45 :
 - `pnpm test` : **733 tests verts** (mesuré le 23 nov.), 43 fichiers backend (shared 201, seed-data
   93, agents 173, tourist-web 67, backend 199).
 - `pnpm lint` (biome) : **0 erreur**, 40 avertissements, tous `noExcessiveCognitiveComplexity`.
-- **Le parcours complet a été exécuté avec le modèle DeepSeek réel** (clé valide,
-  `keyConfigured:true`), quatre runs d'affilée : demande → devis v1 **5 278,73 $** (12 étapes,
-  6 jours, `fallback=false`) → acceptation → facture **1 583,62 $** → paiement → **9 réservations** →
-  vol retardé → incident **`resolved`** nommant Alice Mukamana. Coût réel **0,1078 $**,
-  372 737 jetons, ~4 min. Le même parcours a aussi été joué sans clé (5 889,38 $, 13 étapes).
+- **Le parcours complet a été exécuté avec un LLM réel** (17 nov., DeepSeek — retiré le 23 nov.) :
+  clé valide, `keyConfigured:true`, quatre runs d'affilée : demande → devis v1 **5 278,73 $** (12
+  étapes, 6 jours, `fallback=false`) → acceptation → facture **1 583,62 $** → paiement → **9
+  réservations** → vol retardé → incident **`resolved`** nommant Alice Mukamana. Coût DeepSeek
+  **0,1078 $**, 372 737 jetons, ~4 min. **Production : Amazon Bedrock (Mistral uniquement).** Le même
+  parcours a aussi été joué sans clé (5 889,38 $, 13 étapes).
 - **Défaut A1 (révision)** : corrigé le 23 nov. dans `0aadc02` + tests (`agents/test/revision.test.ts`,
-  `backend/test/demo-e2e.test.ts`). À re-vérifier avec DeepSeek réel quand le solde est rechargé.
+  `backend/test/demo-e2e.test.ts`). À re-vérifier avec Bedrock Mistral quand AWS est configuré.
 - `scripts/demo-reset.ts` remet le réplica à l'état du seed (22 tables, 239 lignes), de façon
   idempotente et vérifiée.
 - `docs/demo-runbook.md` existe : prérequis, ordre de démarrage, script des 5 minutes, tests
@@ -95,9 +96,20 @@ Ces items ne dépendent d'aucun code, et deux ont une date dure.
 - [ ] Créer les **deux entreprises Workpeg** (développement + production). Ne jamais développer
       contre les lignes de production.
 - [ ] **Générer `WORKPEG_PK`**, dans le shell uniquement, jamais dans un fichier du dépôt.
-- [ ] **Recharger le solde DeepSeek.** ~0,89 $ aujourd'hui, soit **~8 répétitions à 0,10 $** (mesuré :
-      un parcours complet = 4 runs, 372 737 jetons, 0,1078 $ — plus cher que les 0,07 $ du brief).
-      En dessous de 0,30 $, la répétition générale ne peut plus être faite.
+- [ ] **Configurer Amazon Bedrock (Mistral) pour Gentil** — le fournisseur LLM n'est plus DeepSeek :
+      1. Compte AWS (ou compte existant) avec facturation active.
+      2. Dans la console AWS → Bedrock → **Model access** : activer l'accès au modèle Mistral choisi
+         dans la région cible (**`eu-west-3` Paris** par défaut ; voir `AWS_REGION` dans
+         `wrangler.jsonc`).
+      3. Créer **une** des options d'auth (jamais dans le dépôt) :
+         - **Clé API Bedrock** (recommandé) → `AWS_BEARER_TOKEN_BEDROCK` ; ou
+         - **Utilisateur IAM** avec `bedrock:InvokeModel` (et Converse si la politique le sépare) →
+           `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` (+ `AWS_SESSION_TOKEN` si temporaire).
+      4. Copier `backend/.dev.vars.example` vers `backend/.dev.vars`, remplir les secrets, et en prod
+         `wrangler secret put AWS_BEARER_TOKEN_BEDROCK` (ou les clés IAM).
+      5. Vérifier avec `pnpm --filter @safarios/scripts demo:smoke -- --full` (coût réel Bedrock —
+         budget de l'ordre de **1–3 $** par smoke, plus pour un parcours complet ; voir
+         `docs/adr/007-integration.md`).
 - [ ] Créer le **compte Cloudflare** et lancer `wrangler login`, **si** la démo doit tourner sur un
       Worker déployé plutôt qu'en local. Décision non prise (voir §5).
 - [ ] Récupérer les **clés sandbox Flutterwave** (`FLW_PUBLIC_KEY`, `FLW_SECRET_KEY`,
@@ -178,7 +190,7 @@ Le module de synchronisation existe **côté backend** et est testé (`backend/t
 
 - [x] **A1 — Révision « cheaper hotel in Rubavu »** — **corrigé le 23 nov.** (commit `0aadc02` + ce
       PR). Tests : `agents/test/revision.test.ts`, `backend/test/demo-e2e.test.ts` (6 jours, 2 pax).
-      *Non rejoué avec DeepSeek réel depuis le correctif — solde Gentil.*
+      *Non rejoué avec Bedrock réel depuis le correctif — compte AWS Gentil.*
 - [ ] **A2 — `TripService.appendRow` n'écrit jamais vers Workpeg.** Son commentaire affirme le
       contraire (`backend/src/services/trips/service.ts:505-516`). Conséquence : en `workpeg`, les
       lignes du parcours touriste (client, trajet, message, facture, paiement) restent dans le
@@ -205,10 +217,11 @@ Le module de synchronisation existe **côté backend** et est testé (`backend/t
 - [ ] **`README.md`** : 24 lignes, renvoie à `PLAN.md`. Il devrait au minimum dire comment lancer les
       trois processus — c'est aujourd'hui dans `docs/demo-runbook.md`.
 - [x] **`.github/workflows/ci.yml`** — fait le 23 nov. (voir tableau d'état).
-- [ ] **`backend/.dev.vars.example`** : n'existe pas. Le runbook (§2.1) documente les 6 secrets et
-      **le piège** : `wrangler dev` n'expose que les noms déclarés dans `wrangler.jsonc`, donc
-      `LLM_API_KEY`, `ORDER_APPLIER`, `AGENT_RUNNER`, `LLM_MODEL` et `LLM_BASE_URL` doivent passer
-      en `--var` (vérifié : dans `.dev.vars` ils restent `null`).
+- [x] **`backend/.dev.vars.example`** — existe (Bedrock : `AWS_BEARER_TOKEN_BEDROCK` ou clés IAM,
+      `AWS_REGION`, `BEDROCK_MODEL_ID`, etc.). **Piège toujours valable** : `wrangler dev` ne lie que
+      ce qui est déclaré dans `wrangler.jsonc` ; les secrets Bedrock et `AGENT_RUNNER` /
+      `ORDER_APPLIER` passent souvent en `--var` (comme `scripts/demo-smoke.ts`) si le Worker les
+      voit à `null`.
 - [ ] **`tourist-web/.env.local`** : absent du dépôt (normal, ignoré par git) mais **personne ne le
       crée** : sans lui l'app appelle sa propre origine et échoue. Documenté dans le runbook §2.2.
 - [ ] **Rate limiting sur l'API touriste publique** (§11 l'exige). Aucun limiteur n'existe.
@@ -227,12 +240,12 @@ Le module de synchronisation existe **côté backend** et est testé (`backend/t
 | `tourist-web/` | ✅ **67** tests : composants, client API, formatage, pages. |
 | `backend/` | ✅ **199** tests, dont `demo-e2e.test.ts`, `peg-sync-contract.test.ts`. |
 | Peg | ❌ impossible à tester sans approbation. `workpeg ui build` passe. |
-| Smoke LLM réel | ✅ existe (`demo:smoke`), **non exécuté dans cet audit faute de solde**. Dernière exécution connue : 17 nov., succès, ~240 000 jetons, ~0,07 $. |
+| Smoke LLM réel | ✅ existe (`demo:smoke`, Bedrock Mistral), **non exécuté dans cet audit faute de creds AWS**. Dernière exécution connue : 17 nov. (DeepSeek, retiré), ~240 000 jetons. |
 
 - [x] **Parcours live rejoué le 17 nov. à 15 h 50** : 4 runs, `SMOKE`-équivalent fait à la main,
       succès sur demande/acceptation/paiement/incident, échec sur la révision (A1). Coût 0,1078 $.
-- [ ] **Rejouer `demo:smoke -- --full`** proprement (le script officiel, pas des `curl`) dès que le
-      solde est rechargé : il vérifie en plus que le devis vient bien d'un `compute_quote`.
+- [ ] **Rejouer `demo:smoke -- --full`** proprement (le script officiel, pas des `curl`) dès que
+      Bedrock est configuré : il vérifie en plus que le devis vient bien d'un `compute_quote`.
 - [x] Test A1 révision (durée + pax conservés) — `agents/test/revision.test.ts`, `demo-e2e` étape 2.
 - [ ] Les 3 imprévus en automatisé : vol retardé ✅ (mesuré, résolu), panne ✅ (mesurée, 2 runs),
       parc fermé ⏳, refus Kigali → Goma ⏳ (couvert dans `shared/pricing.test.ts`, pas de bout en bout).
@@ -300,7 +313,7 @@ l'interface opérateur correspondante n'est pas prioritaire.
 
 1. **Cette semaine (avant le 21 nov.)**
    - **Gentil** : déposer la candidature, enregistrer le Peg (**1er déc. au plus tard**), demander
-     l'octroi du scope `inbound`, recharger le solde DeepSeek (~8 répétitions restantes).
+     l'octroi du scope `inbound`, configurer Amazon Bedrock (Mistral, §1).
    - **Cursor** : corriger **A1** (la révision). C'est le seul défaut qui casse visiblement un geste
      du script, et il est reproductible avec le modèle réel. Réécrire la révision pour passer
      l'historique (`mergeRequests`) **et** ajouter le test qui manque : un `trip.message` doit

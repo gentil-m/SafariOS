@@ -13,12 +13,11 @@
     "PAYMENT_PROVIDER": "simulator",
     "ALLOWED_ORIGINS": "http://localhost:5173,http://localhost:8788",
     "WORKPEG_INBOUND_URL": "https://api.workpeg.com/v1/inbound/rows/",
-    "OPENROUTER_MODEL": "openai/gpt-4o-mini",
-    "OPENROUTER_MODEL_FALLBACK": "openai/gpt-4.1-mini"
+    "AWS_REGION": "eu-west-3",
+    "BEDROCK_MODEL_ID": "mistral.mistral-large-2407-v1:0"
   },
   "secrets": {
     "required": [
-      "OPENROUTER_API_KEY",
       "WORKPEG_INBOUND_KEYS",
       "SYNC_TOKEN",
       "FLW_PUBLIC_KEY",

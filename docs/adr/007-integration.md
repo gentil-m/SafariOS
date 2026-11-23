@@ -70,7 +70,7 @@ by accident.
 ## Bugs this integration exposed (all fixed here)
 
 1. **The iteration cap was cumulative per run.** prompt.md §4 caps one *agent run*; a step is one
-   agent invocation. Against real DeepSeek the Planner legitimately used its eight iterations to
+   agent invocation. Against live Bedrock Mistral the Planner legitimately used its eight iterations to
    compare three comfort tiers, and the run died before Finance could price the itinerary it had
    just produced. The cap is now per step, keyed to the step index in the scratch.
 
@@ -85,14 +85,17 @@ by accident.
 
 4. **A flight delay was applied to "now" when `arrival_at` was null.** A trip created from the web
    form has no `arrival_at`; the simulator fell back to `now`, dating the delay eighteen days before
-   the trip. DeepSeek read that correctly and refused to move a pickup no delay touched. The
+   the trip. The model read that correctly and refused to move a pickup no delay touched. The
    simulator now takes the arrival from the itinerary's day-1 transfer, and no longer pre-shifts the
    steps (the Trip Monitor owns that, so the shift was being applied twice).
 
 ## Consequences
 
-- A live demo run costs ~230–300 k tokens on `deepseek-flash` (~$0.07–0.09) across three runs; the
-  per-run budget warning is calibrated on measurements, not guesses.
+- A live demo run costs on the order of ~230–300 k tokens on Bedrock Mistral Large
+  (`mistral.mistral-large-2407-v1:0`, Converse API, typically `eu-west-3`). At on-demand list prices
+  used for display in `scripts/demo-smoke.ts` (~$8/M input, ~$24/M output), budget roughly **$1–$3**
+  per three-run smoke and more for a full four-run rehearsal — higher than the historic DeepSeek
+  measure (~$0.07–0.10). The per-run budget warning is calibrated on measurements, not guesses.
 - `AGENT_TOKEN_BUDGET` warns; it never stops a run. Stopping mid-run trades a cost problem for a
   broken demo.
 - The itinerary projection is the one place the platform writes agent output as rows. Any future

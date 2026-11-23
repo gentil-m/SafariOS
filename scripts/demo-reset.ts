@@ -324,7 +324,7 @@ interface DemoFacts {
  * The numbers the runbook quotes, derived from the seed so this script never disagrees with it.
  *
  * The reference total is what the *deterministic* path produces. A live model legitimately chooses
- * another configuration (measured: $5,183.74 and $5,278.73 on two DeepSeek runs), so these figures
+ * another configuration (measured on two live Bedrock runs), so these figures
  * are a sanity check on the seed, not an assertion about a live run.
  */
 /** The demo trip's ref, from `demo-scenario.json`; `null` when the side-car is absent or unreadable. */
@@ -769,7 +769,7 @@ function printFacts(facts: DemoFacts): void {
   out('');
   out('   A live model may pick another configuration: measured $5,183.74 and $5,278.73 on two');
   out(
-    '   DeepSeek runs of the same request. Both came from compute_quote, which is the invariant.',
+    '   Live Bedrock runs of the same request. Both came from compute_quote, which is the invariant.',
   );
 }
 

@@ -1,7 +1,8 @@
 /**
  * The scripted model used by `demo-e2e.test.ts` (brief §D: "the LLM stubbed at the fetch boundary").
  *
- * It speaks the **OpenAI-compatible chat-completions contract** — the same bytes DeepSeek returns —
+ * It speaks the **Amazon Bedrock Converse** contract — the same bytes the Worker sends to
+ * `bedrock-runtime` — so everything above it is real: the agents' client, the retry ladder, the
  * so everything above it is real: the agents' client, the retry ladder, the tool-call loop, zod
  * validation of every argument, the tool handlers, the orchestrator, both Durable Objects. No
  * network call is made and no key is used.
@@ -16,7 +17,6 @@
  * out of a tool executed in code (the brief's cardinal rule).
  */
 import type { FetchLike } from '@safarios/agents';
-import type { WireMessageLike } from './script-types';
 
 /* ------------------------------------------------------------------------- */
 /* Transcript and reply shapes                                               */
@@ -178,16 +178,18 @@ export function budgetCentsFromText(text: string): number | null {
 /* The fake fetch                                                            */
 /* ------------------------------------------------------------------------- */
 
-interface WireToolCallReply {
-  readonly id: string;
-  readonly type: 'function';
-  readonly function: { readonly name: string; readonly arguments: string };
-}
-
-interface WireRequest {
-  readonly model: string;
-  readonly messages: readonly (WireMessageLike & { readonly tool_calls?: readonly unknown[] })[];
-  readonly tools?: readonly { readonly function: { readonly name: string } }[];
+interface ConverseRequestBody {
+  readonly messages: readonly {
+    readonly role: string;
+    readonly content: readonly {
+      readonly text?: string;
+      readonly toolUse?: { readonly name: string };
+      readonly toolResult?: { readonly content?: readonly { readonly json?: unknown }[] };
+    }[];
+  }[];
+  readonly toolConfig?: {
+    readonly tools?: readonly { readonly toolSpec?: { readonly name: string } }[];
+  };
 }
 
 export interface ScriptedModel extends FetchLike {
@@ -216,14 +218,17 @@ export function createScriptedModel(options: ScriptedModelOptions): ScriptedMode
   const calls: ScriptedModel['calls'][number][] = [];
 
   const fetchImpl = (async (url: string, init: { readonly body: string }) => {
-    void url;
-    const body = JSON.parse(init.body) as WireRequest;
+    const body = JSON.parse(init.body) as ConverseRequestBody;
+    const modelMatch = /\/model\/([^/]+)\/converse/.exec(url);
+    const model = modelMatch === null ? 'unknown' : decodeURIComponent(modelMatch[1] ?? 'unknown');
     const context = contextOf(body);
     calls.push({
       agent: context.agent,
-      model: body.model,
+      model,
       rounds: context.rounds,
-      toolNames: (body.tools ?? []).map((tool) => tool.function.name),
+      toolNames: (body.toolConfig?.tools ?? [])
+        .map((tool) => tool.toolSpec?.name)
+        .filter((name): name is string => name !== undefined),
     });
 
     const script = options.scriptFor(context);
@@ -242,31 +247,31 @@ export function createScriptedModel(options: ScriptedModelOptions): ScriptedMode
 
     if ('text' in turn) {
       return jsonResponse(200, {
-        id: `chatcmpl-scripted-${String(calls.length)}`,
-        model: body.model,
-        choices: [
-          { index: 0, message: { role: 'assistant', content: turn.text }, finish_reason: 'stop' },
-        ],
-        usage,
+        output: { message: { role: 'assistant', content: [{ text: turn.text }] } },
+        stopReason: 'end_turn',
+        usage: {
+          inputTokens: usage.prompt_tokens,
+          outputTokens: usage.completion_tokens,
+          totalTokens: usage.total_tokens,
+        },
       });
     }
 
-    const toolCalls: WireToolCallReply[] = turn.toolCalls.map((call, index) => ({
-      id: `call_${String(calls.length)}_${String(index)}`,
-      type: 'function',
-      function: { name: call.name, arguments: JSON.stringify(call.arguments) },
+    const content = turn.toolCalls.map((call, index) => ({
+      toolUse: {
+        toolUseId: `call_${String(calls.length)}_${String(index)}`,
+        name: call.name,
+        input: call.arguments,
+      },
     }));
     return jsonResponse(200, {
-      id: `chatcmpl-scripted-${String(calls.length)}`,
-      model: body.model,
-      choices: [
-        {
-          index: 0,
-          message: { role: 'assistant', content: null, tool_calls: toolCalls },
-          finish_reason: 'tool_calls',
-        },
-      ],
-      usage,
+      output: { message: { role: 'assistant', content } },
+      stopReason: 'tool_use',
+      usage: {
+        inputTokens: usage.prompt_tokens,
+        outputTokens: usage.completion_tokens,
+        totalTokens: usage.total_tokens,
+      },
     });
   }) as unknown as ScriptedModel;
 
@@ -274,18 +279,20 @@ export function createScriptedModel(options: ScriptedModelOptions): ScriptedMode
 }
 
 /** The transcript, as a script sees it. */
-function contextOf(body: WireRequest): ScriptContext {
+function contextOf(body: ConverseRequestBody): ScriptContext {
   const results: unknown[] = [];
   let rounds = 0;
   let userText = '';
   for (const message of body.messages) {
-    if (message.role === 'user' && message.content !== null) userText = message.content;
-    if (message.role === 'assistant' && (message.tool_calls?.length ?? 0) > 0) rounds += 1;
-    if (message.role === 'tool' && message.content !== null) {
-      try {
-        results.push(JSON.parse(message.content) as unknown);
-      } catch {
-        results.push(null);
+    if (message.role === 'assistant') {
+      const usedTool = message.content.some((block) => block.toolUse !== undefined);
+      if (usedTool) rounds += 1;
+    }
+    for (const block of message.content) {
+      if (block.text !== undefined && message.role === 'user') userText = block.text;
+      if (block.toolResult !== undefined) {
+        const json = block.toolResult.content?.[0]?.json;
+        if (json !== undefined) results.push(json);
       }
     }
   }
@@ -318,10 +325,22 @@ const TOOL_AGENTS: Readonly<Record<string, string>> = {
   get_tourist_notes: 'travel_assistant',
 };
 
-function agentOf(body: WireRequest): string {
-  for (const tool of body.tools ?? []) {
-    const agent = TOOL_AGENTS[tool.function.name];
+function agentOf(body: ConverseRequestBody): string {
+  for (const tool of body.toolConfig?.tools ?? []) {
+    const name = tool.toolSpec?.name;
+    if (name === undefined) continue;
+    const agent = TOOL_AGENTS[name];
     if (agent !== undefined) return agent;
+  }
+  // Wrap-up turns omit toolConfig; infer the agent from tools already used in the transcript.
+  for (const message of body.messages) {
+    if (message.role !== 'assistant') continue;
+    for (const block of message.content) {
+      const name = block.toolUse?.name;
+      if (name === undefined) continue;
+      const agent = TOOL_AGENTS[name];
+      if (agent !== undefined) return agent;
+    }
   }
   return 'unknown';
 }

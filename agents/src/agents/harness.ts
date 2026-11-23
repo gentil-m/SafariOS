@@ -3,7 +3,7 @@
  *
  * An agent is `{ name, prompt, tools, fallback }` plus a `run` that:
  *  1. builds the tool set bound to the run's `AgentContext`;
- *  2. calls the OpenRouter tool loop (max 8 iterations, 45 s + 1 retry + fallback model);
+ *  2. calls the Bedrock Converse tool loop (max 8 iterations, 45 s + 1 retry + fallback model);
  *  3. if the LLM failed, runs the agent's **deterministic fallback** so the demo never blocks;
  *  4. returns one typed result either way, with the tool-call log the orchestrator persists.
  *
@@ -113,7 +113,7 @@ export interface AgentDefinition<TOutput> {
   readonly acceptText?: (text: string) => boolean;
 }
 
-/** The LLM client port an agent needs (satisfied by `OpenRouterClient`). */
+/** The LLM client port an agent needs (satisfied by `BedrockClient`). */
 export interface LlmRunner {
   runToolLoop(request: {
     readonly agent: string;

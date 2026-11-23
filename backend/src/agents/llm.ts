@@ -4,9 +4,9 @@
  *
  * Three jobs, all of them at the one seam the agents already expose (`LlmRunner`):
  *
- *  1. **build the client from configuration** — base URL, key and model ids come from bindings, so
- *     switching provider (DeepSeek today, OpenRouter later) is an env change (§6.4);
- *  2. **no key ⇒ the deterministic path, cleanly** — `failingLlmRunner()` reports
+ *  1. **build the client from configuration** — region, model id and credentials come from bindings,
+ *     so switching a Mistral model or AWS region is an env change (§6.4);
+ *  2. **no credentials ⇒ the deterministic path, cleanly** — `failingLlmRunner()` reports
  *     `reason: 'no_config'` and every agent falls back to its deterministic code, which is how a
  *     keyless CI run and a broken-key demo both still finish a trip. Which path was taken is logged
  *     once per run, loudly;
@@ -21,16 +21,15 @@
 
 import type { Logger } from '@safarios/agents';
 import {
+  BedrockClient,
+  type BedrockConfig,
   type FetchLike,
   LLM_TIMEOUT_MS,
   type LlmRunner,
   type LlmTurn,
   type LlmTurnFailure,
   MAX_TOOL_ITERATIONS,
-  OpenRouterClient,
-  type OpenRouterConfig,
   RETRY_AFTER_MAX_MS,
-  type WireMessage,
 } from '@safarios/agents';
 import type { LlmConfig } from '../env';
 
@@ -59,13 +58,12 @@ export interface TokenPrices {
 }
 
 /**
- * Published DeepSeek prices for `deepseek-flash` at the time of writing. Used **only** to print an
- * estimate in the smoke script and the budget warning; nothing in the product depends on it, and a
- * wrong price changes a log line, never a quote.
+ * On-demand Bedrock prices for `mistral.mistral-large-2407-v1:0` (USD per 1M tokens).
+ * Display only — see https://aws.amazon.com/bedrock/pricing/
  */
-export const DEEPSEEK_FLASH_PRICES: TokenPrices = {
-  inputPerMillion: 0.28,
-  outputPerMillion: 0.42,
+export const MISTRAL_LARGE_2407_PRICES: TokenPrices = {
+  inputPerMillion: 8.0,
+  outputPerMillion: 24.0,
 };
 
 export interface BudgetedLlm {
@@ -78,7 +76,7 @@ export interface BudgetedLlm {
 }
 
 /**
- * Builds the runner. `config === null` means "no key": the deterministic path is used, and the
+ * Builds the runner. `config === null` means "no Bedrock auth": the deterministic path is used, and the
  * reason is logged at `warn` so an operator running the demo can see it immediately.
  */
 export function createBudgetedLlm(input: {
@@ -93,7 +91,7 @@ export function createBudgetedLlm(input: {
   readonly fetchImpl?: FetchLike | undefined;
 }): BudgetedLlm {
   const usages = new Map<string, RunUsage>();
-  const prices = input.prices ?? DEEPSEEK_FLASH_PRICES;
+  const prices = input.prices ?? MISTRAL_LARGE_2407_PRICES;
 
   const record = (runId: string, turn: LlmTurn | LlmTurnFailure): void => {
     const usage = usages.get(runId) ?? {
@@ -129,9 +127,13 @@ export function createBudgetedLlm(input: {
   };
 
   if (input.config === null) {
-    input.logger.log('warn', 'no LLM key configured: agents use their deterministic path', {
-      consequence: 'every agent step runs its code-built fallback; no network call is made',
-    });
+    input.logger.log(
+      'warn',
+      'no Bedrock credentials configured: agents use their deterministic path',
+      {
+        consequence: 'every agent step runs its code-built fallback; no network call is made',
+      },
+    );
     return {
       llm: deterministicOnlyRunner(input.logger),
       usageOf: (runId) => usages.get(runId) ?? null,
@@ -140,11 +142,8 @@ export function createBudgetedLlm(input: {
     };
   }
 
-  const client = new OpenRouterClient({
-    config: openRouterConfigOf(input.config),
-    // `agents/src/llm/openrouter.ts` defaults to the bare `fetch` reference, which workerd refuses
-    // to call detached from its global ("Illegal invocation"). Injecting a bound arrow is the fix
-    // and it costs nothing: it is also the seam the e2e test uses to script the model.
+  const client = new BedrockClient({
+    config: bedrockConfigOf(input.config),
     fetchImpl: input.fetchImpl ?? ((url, init) => fetch(url, init)),
   });
   const llm: LlmRunner = {
@@ -175,7 +174,7 @@ export function deterministicOnlyRunner(logger?: Logger): LlmRunner {
     runToolLoop: async (request: {
       readonly agent: string;
       readonly runId: string;
-      readonly messages: readonly WireMessage[];
+      readonly messages: readonly import('@safarios/agents').WireMessage[];
     }) => {
       logger?.log('info', 'agent step took the deterministic path', {
         agent: request.agent,
@@ -203,21 +202,21 @@ export function deterministicOnlyRunner(logger?: Logger): LlmRunner {
   };
 }
 
-/** Maps the decoded bindings onto the agents' client configuration. One mapping, no drift. */
-export function openRouterConfigOf(config: LlmConfig): OpenRouterConfig {
+/** Maps the decoded bindings onto the agents' Bedrock client configuration. */
+export function bedrockConfigOf(config: LlmConfig): BedrockConfig {
   return {
-    apiKey: config.apiKey,
-    baseUrl: config.baseUrl,
+    region: config.region,
     model: config.model,
     fallbackModel: config.fallbackModel,
+    bearerToken: config.bearerToken,
+    accessKeyId: config.accessKeyId,
+    secretAccessKey: config.secretAccessKey,
+    sessionToken: config.sessionToken,
     timeoutMs: LLM_TIMEOUT_MS,
     maxIterations: MAX_TOOL_ITERATIONS,
-    // One wrap-up call after the iteration cap, plus the retry ladder's own calls.
     maxLlmCallsPerRun: MAX_TOOL_ITERATIONS + 4,
     retryAfterMaxMs: RETRY_AFTER_MAX_MS,
     temperature: 0.2,
-    referer: null,
-    appTitle: 'Safari OS',
   };
 }
 
@@ -225,7 +224,7 @@ export function openRouterConfigOf(config: LlmConfig): OpenRouterConfig {
 export function estimateCostUsd(
   promptTokens: number,
   completionTokens: number,
-  prices: TokenPrices = DEEPSEEK_FLASH_PRICES,
+  prices: TokenPrices = MISTRAL_LARGE_2407_PRICES,
 ): number {
   return (
     (promptTokens / 1_000_000) * prices.inputPerMillion +
