@@ -1,6 +1,7 @@
 # RESTE À FAIRE — Safari OS (Workpeg Kigali Tourism Hackathon 2026)
 
-> **Audit du 17 novembre 2026, 15 h 45** (heure locale). Sources : `prompt.md` (spécification),
+> **Audit du 17 novembre 2026, 15 h 45** (heure locale), **complété le 23 nov. 2026** (CI, sync Peg,
+> confirmation A1). Sources : `prompt.md` (spécification),
 > `PLAN.md`, `tasks.md`, les ADR `docs/adr/001` à `007`, `backend/VERIFY.md`, `peg/safarios/VERIFY.md`,
 > `shared/VERIFY.md`, et **exécution réelle** de ce qui est décrit ci-dessous (backend lancé, agents
 > exécutés, incidents joués, `scripts/demo-reset.ts` exécuté).
@@ -19,16 +20,16 @@
 Mesuré le 17 novembre à 15 h 45 :
 
 - `pnpm -r typecheck` : propre sur 6 paquets.
-- `pnpm test` : **709 tests verts**, 42 fichiers (shared 201, seed-data 93, agents 162, tourist-web
-  67, backend 186).
+- `pnpm test` : **733 tests verts** (mesuré le 23 nov.), 43 fichiers backend (shared 201, seed-data
+  93, agents 173, tourist-web 67, backend 199).
 - `pnpm lint` (biome) : **0 erreur**, 40 avertissements, tous `noExcessiveCognitiveComplexity`.
 - **Le parcours complet a été exécuté avec le modèle DeepSeek réel** (clé valide,
   `keyConfigured:true`), quatre runs d'affilée : demande → devis v1 **5 278,73 $** (12 étapes,
   6 jours, `fallback=false`) → acceptation → facture **1 583,62 $** → paiement → **9 réservations** →
   vol retardé → incident **`resolved`** nommant Alice Mukamana. Coût réel **0,1078 $**,
   372 737 jetons, ~4 min. Le même parcours a aussi été joué sans clé (5 889,38 $, 13 étapes).
-- **Un défaut grave a été trouvé par ce run** : la révision (« cheaper hotel in Rubavu ») bascule en
-  repli déterministe et transforme le trajet en 3 jours « Akagera Safari » à 1 289 $. Voir A1.
+- **Défaut A1 (révision)** : corrigé le 23 nov. dans `0aadc02` + tests (`agents/test/revision.test.ts`,
+  `backend/test/demo-e2e.test.ts`). À re-vérifier avec DeepSeek réel quand le solde est rechargé.
 - `scripts/demo-reset.ts` remet le réplica à l'état du seed (22 tables, 239 lignes), de façon
   idempotente et vérifiée.
 - `docs/demo-runbook.md` existe : prérequis, ordre de démarrage, script des 5 minutes, tests
@@ -61,17 +62,17 @@ Rien de ce qui reste à coder ne remplace ces deux dates.
 |---|---|---|
 | `shared/` — le contrat | ✅ **fait** | 16 fichiers source, 9 de test, **201 tests**. 22 tables (schéma zod strict + colonnes + générateurs de `ref`), pricing (`computeQuote`, `route_not_offered`), validation d'itinéraire, `events.ts`, `orders.ts` (+ `classifyRisk`), `money.ts`, `settings.ts`, schémas API de tous les endpoints. `shared/VERIFY.md` garde 5 items ouverts : V5, V7, V8, V9, V10. |
 | `seed-data/` — données de démo | ✅ **fait** | 25 fichiers JSON : 22 tables (**239 lignes**), `templates.json` (4 modèles), `demo-scenario.json` (3 imprévus + route Goma), `_sources.json` (**107 entrées à vérifier**). Validateur : `239 rows, 0 warning`. 5 fichiers de test, **93 tests**. Générateur Peg : `pnpm gen --check` → à jour. |
-| `backend/` — Hono + DO | ✅ **fait** | 49 fichiers source, 10 fichiers de test, **186 tests**. 3 Durable Objects réels (`ReplicaDO` SQLite, `RealtimeHub` hibernation, `OrchestratorDO` alarmes). 22 routes. Runner réel branché (`RealAgentRunner`), runner stub conservé. Prix calculés par `compute_quote` uniquement. `backend/VERIFY.md` : ce qui est prouvé, et ce qui est supposé. |
-| `agents/` — les 6 agents | ✅ **fait** | 30 fichiers source, 9 de test, **162 tests**. Planner, Booker, Finance, Trip Monitor, Operator Assistant, Travel Assistant. Prompts anglais, outils typés, repli déterministe par agent, budget de jetons, `mergeRequests` (voir défaut §A). Client compatible OpenAI (DeepSeek, OpenRouter). |
+| `backend/` — Hono + DO | ✅ **fait** | 49 fichiers source, 13 fichiers de test, **199 tests** (+ contrat sync Peg, reset orchestrateur). 3 Durable Objects réels. |
+| `agents/` — les 6 agents | ✅ **fait** | 30 fichiers source, 10 fichiers de test, **173 tests**. A1 corrigé : `mergeRequests` consommé par le planificateur (`revision.test.ts`). |
 | `tourist-web/` — React | ✅ **fait** | 40 fichiers source, 9 de test, **67 tests**. Home, Chat, Quote, Pay, My Trip, panneau d'activité des agents, client WS avec repli sondage, `ErrorBoundary`. |
-| `peg/` — Peg opérateur | ✅ **fait, jamais exécuté** | 19 fichiers Python (6 675 lignes de pages), 14 pages, 22 actions, 4 skills, `workpeg.json` avec `"scopes": ["inbound"]`. `peg/safarios/VERIFY.md` liste 10 hypothèses de plateforme non vérifiables localement (V1–V10) et 1 écart de contrat réglé côté backend. |
+| `peg/` — Peg opérateur | ✅ **fait, jamais exécuté** | 19 fichiers Python, 14 pages. **23 nov.** : Admin « Push to backend », Agent orders pousse `/sync/delta` après apply. Toujours jamais ouvert en session Workpeg réelle. |
 | `scripts/` — outillage | ✅ **fait** | `demo-smoke.ts` (run live réel, ~0,07 $, hors CI) et `demo-reset.ts` (nouveau : 22 tables, 239 lignes, idempotent, `--check`, sortie non nulle si le backend est injoignable). |
 | `docs/` | ✅ **fait** | `01`–`04`, 6 ADR, `seed-data-sources.md`, `backend/VERIFY.md`, `peg/safarios/VERIFY.md`, **`demo-runbook.md`** (nouveau). `README.md` reste court et renvoie à `PLAN.md`. |
 | Déploiement | ❌ **absent** | Aucun `wrangler deploy` n'a eu lieu, aucun compte Cloudflare configuré, aucun secret posé en production. La démo tourne en local. |
-| CI | ❌ **absent** | Aucun `.github/`. Les contrôles (`typecheck`, `test`, `gen --check`) existent mais personne ne les exécute automatiquement. |
+| CI | ✅ **fait** (23 nov.) | `.github/workflows/ci.yml` : Node 24, `pnpm install`, typecheck, test, lint, `pnpm gen -- --check`, `python -m compileall peg/`. |
 | Tags | ❌ **absent** | 9 commits, **aucun tag**. §21 demande `demo-v1`. |
 
-**Outillage local vérifié** : Node `v24.14.0` (⚠️ `.nvmrc` dit `22`), pnpm `12.8.1`, Python `3.14.4`,
+**Outillage local vérifié** : Node `v24.14.0`, `.nvmrc` → **24** (23 nov.), pnpm `12.8.1`, Python `3.14.4`,
 `workpeg 0.167.0`, `wrangler 4.163.0`. `mkcert` non installé, port 443 non débloqué.
 
 **Git** : `main` à `121aba0`, **aucun remote**. Les trois livrables de cet audit sont non commités
@@ -119,21 +120,25 @@ Ces items ne dépendent d'aucun code, et deux ont une date dure.
 
 ### 2.1 Le trou de la synchronisation Peg ↔ backend — **le plus grave**
 
-Le module de synchronisation existe **côté backend** (`/sync/snapshot`, `/sync/delta`,
-`/sync/orders`, `claim`, `order-result`, `/sync/status`) et il est testé. **Aucune page du Peg ne
-l'appelle.** Vérifié : les seuls appels sortants du Peg sont `claim`, `order-result`,
-`/sync/status`, `/api/agent-logs` et `/api/sim/*` (`rg 'http\.(get|post)' peg/safarios/ui`).
+Le module de synchronisation existe **côté backend** et est testé (`backend/test/replica.test.ts`,
+`backend/test/peg-sync-contract.test.ts` — contrat ajouté le 23 nov.).
 
-Conséquence mesurée : le Peg lit **ses** tables Workpeg, le backend écrit dans **son** réplica, et
-les deux ne convergent jamais. Un trajet créé par l'app touriste n'apparaît pas dans le Peg.
+**Code Peg (23 nov.)** :
+- [x] Bouton **« Push to backend »** sur Admin → Sync : envoie un `POST /sync/snapshot` par table
+      (22 alias), auth Bearer `settings.sync_token`.
+- [x] Page **Agent orders** : après application, `POST /sync/delta` pousse la ligne cible (et
+      l'ordre) vers le réplica, en plus de `claim` + `order-result` (déjà présents).
 
-- [ ] **Prototype aller-retour option B** (§13 Phase 1, jamais réalisé) : le backend ajoute une ligne
-      `agent_orders` → la page Peg ouverte l'applique → le changement revient au réplica → l'événement
-      s'affiche. Critère : **< 10 s**. Bloqué par l'approbation du Peg ; dégradable en `ui serve` +
-      clé collée à la main, mais **le risque reste ouvert**.
-- [ ] Décider si l'on pousse par snapshot au montage d'une page, ou par `on_table_change` → delta.
-      La première version peut être un bouton « Push to backend » sur la page Admin : visible,
-      répétable, honnête.
+**Toujours à prouver en session Workpeg réelle** (Gentil) :
+
+- [ ] **Prototype aller-retour option B de bout en bout** : backend ajoute une ligne `agent_orders`
+      (inbound) → page Peg ouverte l'applique → delta + order-result → le réplica et l'écran
+      événement convergent en **< 10 s**. Le code est là ; il n'a jamais tourné contre
+      `api.workpeg.com` + Worker local.
+- [ ] **Premier push snapshot** après « Load demo data » pour que les agents voient les 239 lignes
+      du Peg.
+- [ ] Delta automatique `on_table_change` (amélioration future ; le bouton snapshot reste la voie
+      honnête pour la démo).
 - [ ] Tant que ce n'est pas fait : **ne pas montrer les deux écrans comme une seule base.** Le
       runbook (§6.2) explique quoi dire.
 
@@ -171,22 +176,9 @@ les deux ne convergent jamais. Un trajet créé par l'app touriste n'apparaît p
 
 ### 3.1 Défauts trouvés pendant cet audit (à corriger, avec l'emplacement exact)
 
-- [ ] **A1 — La révision casse le trajet, et ce n'est pas qu'un problème de repli.** **Mesuré deux
-      fois, dont une avec le modèle réel.**
-      *Sans clé* : « cheaper hotel in Rubavu » → 3 jours, **1 289,15 $** (au lieu de 6 jours et
-      5 889,38 $).
-      *Avec DeepSeek* : demande initiale `fallback=false` à 5 278,73 $ / 12 étapes, puis révision
-      `fallback=true`, devis v2 **1 289,15 $**, itinéraire **3 jours**, et le planificateur choisit un
-      **autre modèle** (« Akagera Safari » au lieu de « Gorillas + Lake Kivu »). Le run a consommé
-      20 appels d'outils et 12 tours de modèle sans converger ; le harness a écrit
-      `deterministic_fallback` (`agents/src/agents/planner/index.ts:537-561`).
-      Deux causes : (a) `mergeRequests` (`agents/src/domain/request.ts:305`) est exporté mais
-      **jamais appelé**, donc le planificateur déterministe ne voit pas la durée ni le pax de la
-      demande initiale ; (b) le planificateur LLM ne converge pas sur une révision dans son budget.
-      **C'est le défaut n° 1 pour la démo.**
-      *Contournement immédiat, dans le runbook (§6.4) : ne pas jouer l'étape de révision.*
-      *Correctif : passer `mergeRequests` dans les faits du run et le consommer côté planificateur,
-      avec un test qui échoue sur la durée perdue.*
+- [x] **A1 — Révision « cheaper hotel in Rubavu »** — **corrigé le 23 nov.** (commit `0aadc02` + ce
+      PR). Tests : `agents/test/revision.test.ts`, `backend/test/demo-e2e.test.ts` (6 jours, 2 pax).
+      *Non rejoué avec DeepSeek réel depuis le correctif — solde Gentil.*
 - [ ] **A2 — `TripService.appendRow` n'écrit jamais vers Workpeg.** Son commentaire affirme le
       contraire (`backend/src/services/trips/service.ts:505-516`). Conséquence : en `workpeg`, les
       lignes du parcours touriste (client, trajet, message, facture, paiement) restent dans le
@@ -206,14 +198,13 @@ les deux ne convergent jamais. Un trajet créé par l'app touriste n'apparaît p
 ### 3.2 Travail explicitement prévu, non fait
 
 - [ ] **`scripts/demo-reset.ts`** — ✅ **fait** dans cet audit. (Le brief le listait comme restant.)
-- [ ] **Prototype aller-retour option B** — cf. §2.1. Le seul chantier de code qui reste **avant** la
-      démo, et il est bloqué par l'approbation.
+- [ ] **Prototype aller-retour option B en live** — cf. §2.1. **Code minimal livré le 23 nov.** ;
+      validation sur Peg approuvé reste à Gentil.
 - [ ] **Polissage d'intégration.** Ce que le runbook a révélé et qui mérite un correctif : A1 en
       priorité, puis A2, A3, A4.
 - [ ] **`README.md`** : 24 lignes, renvoie à `PLAN.md`. Il devrait au minimum dire comment lancer les
       trois processus — c'est aujourd'hui dans `docs/demo-runbook.md`.
-- [ ] **`.github/workflows`** : exécuter `gen --check`, `typecheck`, `test`, `biome check`. Les
-      garde-fous existent, personne ne les déclenche.
+- [x] **`.github/workflows/ci.yml`** — fait le 23 nov. (voir tableau d'état).
 - [ ] **`backend/.dev.vars.example`** : n'existe pas. Le runbook (§2.1) documente les 6 secrets et
       **le piège** : `wrangler dev` n'expose que les noms déclarés dans `wrangler.jsonc`, donc
       `LLM_API_KEY`, `ORDER_APPLIER`, `AGENT_RUNNER`, `LLM_MODEL` et `LLM_BASE_URL` doivent passer
@@ -232,9 +223,9 @@ les deux ne convergent jamais. Un trajet créé par l'app touriste n'apparaît p
 |---|---|
 | `shared/` | ✅ **201** tests : pricing (chaque type de ligne, arrondis marge/TVA/acompte, `route_not_offered`, dépassement de budget), validation d'itinéraire, IDs, schémas. |
 | `seed-data/` | ✅ **93** tests : contrat, intégrité, itinéraires, scénario de démo, fautes du validateur, générateur. |
-| `agents/` | ✅ **162** tests : un test par handler, boucles d'agents, transitions de l'orchestrateur, repli sur timeout et sur JSON invalide, pureté, prompts. |
+| `agents/` | ✅ **173** tests : + `revision.test.ts` (A1). |
 | `tourist-web/` | ✅ **67** tests : composants, client API, formatage, pages. |
-| `backend/` | ✅ **186** tests, dont `test/demo-e2e.test.ts` : le parcours complet en workerd, vrais DO, vrais agents, vrais outils, seul le modèle est remplacé au niveau `fetch`. |
+| `backend/` | ✅ **199** tests, dont `demo-e2e.test.ts`, `peg-sync-contract.test.ts`. |
 | Peg | ❌ impossible à tester sans approbation. `workpeg ui build` passe. |
 | Smoke LLM réel | ✅ existe (`demo:smoke`), **non exécuté dans cet audit faute de solde**. Dernière exécution connue : 17 nov., succès, ~240 000 jetons, ~0,07 $. |
 
@@ -242,8 +233,7 @@ les deux ne convergent jamais. Un trajet créé par l'app touriste n'apparaît p
       succès sur demande/acceptation/paiement/incident, échec sur la révision (A1). Coût 0,1078 $.
 - [ ] **Rejouer `demo:smoke -- --full`** proprement (le script officiel, pas des `curl`) dès que le
       solde est rechargé : il vérifie en plus que le devis vient bien d'un `compute_quote`.
-- [ ] Ajouter un test de repli sur `trip.message` qui **échouerait** sur A1 (durée conservée après
-      une révision déterministe). Le trou actuel : aucun test ne couvre la révision en mode déterministe.
+- [x] Test A1 révision (durée + pax conservés) — `agents/test/revision.test.ts`, `demo-e2e` étape 2.
 - [ ] Les 3 imprévus en automatisé : vol retardé ✅ (mesuré, résolu), panne ✅ (mesurée, 2 runs),
       parc fermé ⏳, refus Kigali → Goma ⏳ (couvert dans `shared/pricing.test.ts`, pas de bout en bout).
 - [ ] Double réservation refusée : **aucun test** de concurrence sur les ressources.

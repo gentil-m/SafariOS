@@ -136,6 +136,24 @@ class AgentOrdersPage(App):
                     "nothing was changed — check that the backend is running.")
         return message
 
+    async def push_delta(self, alias, row_data):
+        """Tell the replica about one row the Peg just wrote (POST /sync/delta)."""
+        if not self.backend_ready():
+            return
+        try:
+            await http.post(
+                self.backend() + "/sync/delta",
+                {"table": alias, "op": "upsert", "row": row_data},
+                auth=self.token(),
+            )
+        except Exception as e:
+            extra = " The replica was not updated: " + e.message
+            if self.note == "":
+                self.note = extra.strip()
+            else:
+                self.note = self.note + extra
+            toast("Replica was not updated", kind="warning")
+
     # --- the order list ----------------------------------------------------
 
     def pending(self):
@@ -270,7 +288,9 @@ class AgentOrdersPage(App):
             self.busy = False
             await self.refresh()
             return
-        await self.mark(order, "rejected", "Rejected by the operator")
+        order_data = await self.mark(order, "rejected", "Rejected by the operator")
+        if order_data is not None:
+            await self.push_delta("agent_orders", order_data)
         await self.report(order, "rejected", "")
         self.note = "Order rejected: nothing was changed."
         toast(self.note, kind="info")
@@ -321,7 +341,10 @@ class AgentOrdersPage(App):
             for key in patch:
                 data[key] = patch[key]
             await workpeg.update_row(uuid, target["id"], {"data": data})
-            await self.mark(order, "applied", "")
+            await self.push_delta(alias, data)
+            order_data = await self.mark(order, "applied", "")
+            if order_data is not None:
+                await self.push_delta("agent_orders", order_data)
             await self.report(order, "applied", "")
             if automatic:
                 self.auto_done = self.auto_done + [ref]
@@ -338,7 +361,9 @@ class AgentOrdersPage(App):
         await self.refresh()
 
     async def fail(self, order, detail):
-        await self.mark(order, "failed", detail)
+        order_data = await self.mark(order, "failed", detail)
+        if order_data is not None:
+            await self.push_delta("agent_orders", order_data)
         await self.report(order, "failed", detail)
         self.note = "Order " + order["data"].get("ref", "") + " failed: " + detail
         toast(self.note, kind="danger")
@@ -390,7 +415,7 @@ class AgentOrdersPage(App):
         """Write the order's own status back into the table, read-modify-write."""
         uuid = self.table_uuid("agent_orders")
         if uuid == "":
-            return
+            return None
         data = {}
         for key in order["data"]:
             data[key] = order["data"][key]
@@ -400,9 +425,11 @@ class AgentOrdersPage(App):
             data["applied_at"] = self.now_iso()
         try:
             await workpeg.update_row(uuid, order["id"], {"data": data})
+            return data
         except Exception as e:
             toast("The order's own status could not be saved: " + e.message,
                   kind="danger")
+            return None
 
     # --- render ------------------------------------------------------------
 
