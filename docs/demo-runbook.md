@@ -130,7 +130,7 @@ AWS_BEARER_TOKEN_BEDROCK=<clé API Bedrock>
 # ou : AWS_ACCESS_KEY_ID=…  AWS_SECRET_ACCESS_KEY=…  [AWS_SESSION_TOKEN=…]
 
 AWS_REGION=eu-west-3
-BEDROCK_MODEL_ID=mistral.mistral-large-2407-v1:0
+BEDROCK_MODEL_ID=mistral.mistral-large-2402-v1:0
 AGENT_RUNNER=real
 ORDER_APPLIER=local
 
@@ -166,7 +166,7 @@ pnpm exec wrangler dev \
   --var AGENT_RUNNER:real \
   --var ORDER_APPLIER:local \
   --var AWS_REGION:eu-west-3 \
-  --var BEDROCK_MODEL_ID:mistral.mistral-large-2407-v1:0 \
+  --var BEDROCK_MODEL_ID:mistral.mistral-large-2402-v1:0 \
   --var AWS_BEARER_TOKEN_BEDROCK:"$AWS_BEARER_TOKEN_BEDROCK"
 ```
 
@@ -197,7 +197,7 @@ mêmes ordres).
 cd /home/gentil-lenoir/WEB/SafariOS/backend
 pnpm exec wrangler dev --port 8787 --local --ip 127.0.0.1 --persist-to .wrangler/demo \
   --var DATA_MODE:workpeg --var AGENT_RUNNER:real \
-  --var AWS_REGION:eu-west-3 --var BEDROCK_MODEL_ID:mistral.mistral-large-2407-v1:0 \
+  --var AWS_REGION:eu-west-3 --var BEDROCK_MODEL_ID:mistral.mistral-large-2402-v1:0 \
   --var AWS_BEARER_TOKEN_BEDROCK:"$AWS_BEARER_TOKEN_BEDROCK"
 ```
 

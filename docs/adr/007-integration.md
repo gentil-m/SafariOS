@@ -92,7 +92,7 @@ by accident.
 ## Consequences
 
 - A live demo run costs on the order of ~230–300 k tokens on Bedrock Mistral Large
-  (`mistral.mistral-large-2407-v1:0`, Converse API, typically `eu-west-3`). At on-demand list prices
+  (`mistral.mistral-large-2402-v1:0`, Converse API, typically `eu-west-3`). At on-demand list prices
   used for display in `scripts/demo-smoke.ts` (~$8/M input, ~$24/M output), budget roughly **$1–$3**
   per three-run smoke and more for a full four-run rehearsal — higher than the historic DeepSeek
   measure (~$0.07–0.10). The per-run budget warning is calibrated on measurements, not guesses.

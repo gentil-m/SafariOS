@@ -98,9 +98,9 @@ Ces items ne dépendent d'aucun code, et deux ont une date dure.
 - [ ] **Générer `WORKPEG_PK`**, dans le shell uniquement, jamais dans un fichier du dépôt.
 - [ ] **Configurer Amazon Bedrock (Mistral) pour Gentil** — le fournisseur LLM n'est plus DeepSeek :
       1. Compte AWS (ou compte existant) avec facturation active.
-      2. Dans la console AWS → Bedrock → **Model access** : activer l'accès au modèle Mistral choisi
-         dans la région cible (**`eu-west-3` Paris** par défaut ; voir `AWS_REGION` dans
-         `wrangler.jsonc`).
+      2. Dans la console AWS → Bedrock → **Model access** : activer **`mistral.mistral-large-2402-v1:0`**
+         (on-demand, défaut du dépôt) dans la région cible (**`eu-west-3` Paris** par défaut ; voir
+         `AWS_REGION` dans `wrangler.jsonc`).
       3. Créer **une** des options d'auth (jamais dans le dépôt) :
          - **Clé API Bedrock** (recommandé) → `AWS_BEARER_TOKEN_BEDROCK` ; ou
          - **Utilisateur IAM** avec `bedrock:InvokeModel` (et Converse si la politique le sépare) →

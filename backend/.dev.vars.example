@@ -18,7 +18,7 @@ AWS_BEARER_TOKEN_BEDROCK=<clé API Bedrock>
 
 # Vars LLM (non secrets — peuvent aussi aller dans wrangler.jsonc ou --var)
 AWS_REGION=eu-west-3
-BEDROCK_MODEL_ID=mistral.mistral-large-2407-v1:0
+BEDROCK_MODEL_ID=mistral.mistral-large-2402-v1:0
 # BEDROCK_MODEL_ID_FALLBACK=mistral.mistral-small-2402-v1:0
 
 AGENT_RUNNER=real

@@ -41,7 +41,7 @@ const ARGS = new Set(process.argv.slice(2));
 const FULL = ARGS.has('--full');
 const KEEP = ARGS.has('--keep');
 
-/** On-demand Bedrock prices for `mistral.mistral-large-2407-v1:0`, USD per million tokens. Display only. */
+/** On-demand Bedrock prices for `mistral.mistral-large-2402-v1:0`, USD per million tokens. Display only. */
 const PRICE_INPUT_PER_MILLION = 8.0;
 const PRICE_OUTPUT_PER_MILLION = 24.0;
 
@@ -116,7 +116,7 @@ const secretAccessKey =
 const model =
   process.env['BEDROCK_MODEL_ID'] ??
   dotEnv['BEDROCK_MODEL_ID'] ??
-  'mistral.mistral-large-2407-v1:0';
+  'mistral.mistral-large-2402-v1:0';
 const region = process.env['AWS_REGION'] ?? dotEnv['AWS_REGION'] ?? 'eu-west-3';
 /**
  * The per-run token budget the Worker was told to use.
@@ -139,7 +139,7 @@ if (!hasAuth) {
 if (model.trim() === '') {
   fail(
     'no BEDROCK_MODEL_ID.',
-    'Set BEDROCK_MODEL_ID in .env (default: mistral.mistral-large-2407-v1:0).',
+    'Set BEDROCK_MODEL_ID in .env (default: mistral.mistral-large-2402-v1:0).',
   );
 }
 

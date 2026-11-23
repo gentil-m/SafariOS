@@ -24,10 +24,12 @@ export const DEFAULT_OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1';
 export const DEFAULT_AWS_REGION = 'eu-west-3';
 
 /**
- * Default primary model: Mistral Large 2 (24.07), Converse + tool use on `bedrock-runtime`.
- * @see https://docs.aws.amazon.com/code-library/latest/ug/bedrock-runtime_example_bedrock-runtime_Converse_Mistral_section.html
+ * Default primary model: Mistral Large (`mistral.mistral-large-2402-v1:0`), Converse + client-side
+ * tool use on `bedrock-runtime` (32K context, 4K max output — see model card).
+ * @see https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-mistral-ai-mistral-large.html
+ * @see https://docs.aws.amazon.com/bedrock/latest/userguide/tool-use.html
  */
-export const DEFAULT_BEDROCK_MODEL_ID = 'mistral.mistral-large-2407-v1:0';
+export const DEFAULT_BEDROCK_MODEL_ID = 'mistral.mistral-large-2402-v1:0';
 
 export interface BedrockConfig {
   readonly region: string;

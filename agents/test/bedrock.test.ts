@@ -35,7 +35,7 @@ function config(overrides: Record<string, string> = {}): ReturnType<typeof readB
 
 describe('isMistralBedrockModelId', () => {
   it('accepts on-demand ids', () => {
-    expect(isMistralBedrockModelId('mistral.mistral-large-2407-v1:0')).toBe(true);
+    expect(isMistralBedrockModelId('mistral.mistral-large-2402-v1:0')).toBe(true);
   });
   it('accepts regional inference profiles that include mistral', () => {
     expect(isMistralBedrockModelId('eu.mistral-large-2407-v1:0')).toBe(true);
@@ -230,7 +230,7 @@ describe('BedrockClient — requests', () => {
 
 describe('parseConverseTurn', () => {
   it('reads text and toolUse blocks', () => {
-    const turn = parseConverseTurn('mistral.mistral-large-2407-v1:0', {
+    const turn = parseConverseTurn('mistral.mistral-large-2402-v1:0', {
       output: {
         message: {
           content: [
@@ -264,6 +264,6 @@ describe('converseToolConfig', () => {
     };
     const cfg = converseToolConfig([tool], false);
     expect(cfg?.tools[0]?.toolSpec.name).toBe('add');
-    expect(cfg?.toolChoice).toEqual({ auto: {} });
+    expect(cfg && 'toolChoice' in cfg).toBe(false);
   });
 });
