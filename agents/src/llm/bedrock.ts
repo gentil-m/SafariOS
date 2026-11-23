@@ -67,7 +67,6 @@ interface ConverseRequestBody {
         readonly inputSchema: { readonly json: Readonly<Record<string, unknown>> };
       };
     }[];
-    readonly toolChoice?: { readonly auto: Record<string, never> };
   };
 }
 
@@ -196,6 +195,8 @@ export function converseToolConfig(
 ): ConverseRequestBody['toolConfig'] | undefined {
   if (wrapUp || tools.length === 0) return undefined;
   const wired = wireTools(tools.map((tool) => tool.definition));
+  // Mistral Large supports client-side tool use via Converse, but `toolChoice` (any/tool) is optional
+  // and model-specific; we send only `tools` and let the model decide (same as tool_choice: auto).
   return {
     tools: wired.map((tool) => ({
       toolSpec: {
@@ -204,7 +205,6 @@ export function converseToolConfig(
         inputSchema: { json: tool.function.parameters },
       },
     })),
-    toolChoice: { auto: {} },
   };
 }
 
@@ -459,6 +459,7 @@ export class BedrockClient {
       messages,
       ...(system.length > 0 ? { system } : {}),
       inferenceConfig: {
+        // Mistral Large max output is 4K tokens (model card).
         maxTokens: 4_096,
         temperature: this.config.temperature,
       },

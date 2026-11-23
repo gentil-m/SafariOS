@@ -262,7 +262,7 @@ Verify Cloudflare specifics (config keys, limits) at https://developers.cloudfla
 | Tool | Use | Setup |
 |---|---|---|
 | LLM provider | **Amazon Bedrock Converse** with `toolConfig` (Mistral only) | Production client in `agents/src/llm/bedrock.ts` — plain `fetch` to `bedrock-runtime` (no heavy SDK in Workers). **Decision 23 Nov 2026:** Mistral models only (`BEDROCK_MODEL_ID`, validated by `isMistralBedrockModelId`). Default region `AWS_REGION=eu-west-3` (Paris). Auth: Bedrock API key bearer (`AWS_BEARER_TOKEN_BEDROCK`) **or** IAM access keys with `bedrock:InvokeModel` / Converse. Same tool loop and retry ladder as the legacy OpenRouter client. DeepSeek and OpenRouter are **not** used in production; `agents/src/llm/openrouter.ts` remains for legacy tests only. |
-| Model choice | Configurable | No model id hard-coded in agent logic. Default: `BEDROCK_MODEL_ID=mistral.mistral-large-2407-v1:0` in `wrangler.jsonc`; optional `BEDROCK_MODEL_ID_FALLBACK` (another Mistral id). Enable model access in the AWS console for the chosen region before deploy. |
+| Model choice | Configurable | No model id hard-coded in agent logic. Default: `BEDROCK_MODEL_ID=mistral.mistral-large-2402-v1:0` in `wrangler.jsonc`; optional `BEDROCK_MODEL_ID_FALLBACK` (another Mistral id). Enable model access in the AWS console for the chosen region before deploy. |
 | zod-to-json-schema | Tool parameter schemas from zod | `pnpm --filter @safarios/agents add zod-to-json-schema` |
 
 ### 6.5 Tourist web

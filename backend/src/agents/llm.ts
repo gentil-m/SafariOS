@@ -58,10 +58,10 @@ export interface TokenPrices {
 }
 
 /**
- * On-demand Bedrock prices for `mistral.mistral-large-2407-v1:0` (USD per 1M tokens).
+ * On-demand Bedrock prices for `mistral.mistral-large-2402-v1:0` (USD per 1M tokens).
  * Display only — see https://aws.amazon.com/bedrock/pricing/
  */
-export const MISTRAL_LARGE_2407_PRICES: TokenPrices = {
+export const MISTRAL_LARGE_2402_PRICES: TokenPrices = {
   inputPerMillion: 8.0,
   outputPerMillion: 24.0,
 };
@@ -91,7 +91,7 @@ export function createBudgetedLlm(input: {
   readonly fetchImpl?: FetchLike | undefined;
 }): BudgetedLlm {
   const usages = new Map<string, RunUsage>();
-  const prices = input.prices ?? MISTRAL_LARGE_2407_PRICES;
+  const prices = input.prices ?? MISTRAL_LARGE_2402_PRICES;
 
   const record = (runId: string, turn: LlmTurn | LlmTurnFailure): void => {
     const usage = usages.get(runId) ?? {
@@ -224,7 +224,7 @@ export function bedrockConfigOf(config: LlmConfig): BedrockConfig {
 export function estimateCostUsd(
   promptTokens: number,
   completionTokens: number,
-  prices: TokenPrices = MISTRAL_LARGE_2407_PRICES,
+  prices: TokenPrices = MISTRAL_LARGE_2402_PRICES,
 ): number {
   return (
     (promptTokens / 1_000_000) * prices.inputPerMillion +

@@ -34,7 +34,7 @@ const TEST_SECRETS = {
 const TEST_VARS = {
   AGENT_RUNNER: 'stub',
   AWS_REGION: 'eu-west-3',
-  BEDROCK_MODEL_ID: 'mistral.mistral-large-2407-v1:0',
+  BEDROCK_MODEL_ID: 'mistral.mistral-large-2402-v1:0',
 } as const;
 
 export default defineConfig({
