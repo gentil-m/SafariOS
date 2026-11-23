@@ -261,8 +261,8 @@ Verify Cloudflare specifics (config keys, limits) at https://developers.cloudfla
 ### 6.4 AI agents
 | Tool | Use | Setup |
 |---|---|---|
-| LLM provider | OpenAI-compatible Chat Completions with `tools` | **Currently DeepSeek** (`LLM_BASE_URL=https://api.deepseek.com`, `LLM_MODEL=deepseek-flash`), used because only DeepSeek credits are available while OpenRouter credits are pending. The client takes the base URL, key and model as configuration, so switching to OpenRouter (`https://openrouter.ai/api/v1`, `Authorization: Bearer $OPENROUTER_API_KEY`) is an env change only, no code change. Plain `fetch` client in `agents/src/llm/` (no heavy SDK needed in Workers). **Verified on 17 Nov 2026:** DeepSeek serves exactly two models (`deepseek-flash`, `deepseek-v4-pro`) — there is no `deepseek-chat` on this endpoint — and `deepseek-flash` supports tool calling. Two provider facts that break naive clients: (a) the model emits **several `tool_calls` in one response** (six at once in a test), and every one must be answered with a `role:"tool"` message or the next call is rejected with 400; (b) it bills **reasoning tokens** as completion tokens. |
-| Model choice | Configurable | No model name in code. Today: `LLM_MODEL=deepseek-flash` + `LLM_MODEL_FALLBACK=deepseek-flash` (DeepSeek serves no cheaper model; the two available are `deepseek-flash` and `deepseek-v4-pro`). If we move to OpenRouter, use `OPENROUTER_MODEL` + `OPENROUTER_MODEL_FALLBACK` and pick models that support tool calling there (filter "tools" on https://openrouter.ai/models). |
+| LLM provider | **Amazon Bedrock Converse** with `toolConfig` (Mistral only) | Production client in `agents/src/llm/bedrock.ts` — plain `fetch` to `bedrock-runtime` (no heavy SDK in Workers). **Decision 23 Nov 2026:** Mistral models only (`BEDROCK_MODEL_ID`, validated by `isMistralBedrockModelId`). Default region `AWS_REGION=eu-west-3` (Paris). Auth: Bedrock API key bearer (`AWS_BEARER_TOKEN_BEDROCK`) **or** IAM access keys with `bedrock:InvokeModel` / Converse. Same tool loop and retry ladder as the legacy OpenRouter client. DeepSeek and OpenRouter are **not** used in production; `agents/src/llm/openrouter.ts` remains for legacy tests only. |
+| Model choice | Configurable | No model id hard-coded in agent logic. Default: `BEDROCK_MODEL_ID=mistral.mistral-large-2407-v1:0` in `wrangler.jsonc`; optional `BEDROCK_MODEL_ID_FALLBACK` (another Mistral id). Enable model access in the AWS console for the chosen region before deploy. |
 | zod-to-json-schema | Tool parameter schemas from zod | `pnpm --filter @safarios/agents add zod-to-json-schema` |
 
 ### 6.5 Tourist web
@@ -451,11 +451,12 @@ Never commit secrets. Commit only `*.example` files. `.gitignore` must include: 
 
 | Variable | Where | Notes |
 |---|---|---|
-| `LLM_BASE_URL` | vars | OpenAI-compatible base URL. Today `https://api.deepseek.com`; `https://openrouter.ai/api/v1` to switch back. |
-| `LLM_API_KEY` | Worker secret (`wrangler secret put`), `.env` locally | Provider credential. Never committed, never logged. |
-| `LLM_MODEL`, `LLM_MODEL_FALLBACK` | vars | Today `deepseek-flash` (cheapest available with tool calling). |
-| `OPENROUTER_API_KEY` | Worker secret, `.env` locally | Only needed when `LLM_BASE_URL` points at OpenRouter. |
-| `OPENROUTER_MODEL`, `OPENROUTER_MODEL_FALLBACK` | `wrangler.jsonc` vars | Only needed when `LLM_BASE_URL` points at OpenRouter. |
+| `AWS_REGION` | vars | Bedrock runtime region. Default `eu-west-3` (Paris). |
+| `BEDROCK_MODEL_ID`, `BEDROCK_MODEL_ID_FALLBACK` | vars | Mistral model ids on Bedrock (Converse). Fallback optional. |
+| `AWS_BEARER_TOKEN_BEDROCK` | Worker secret (`wrangler secret put`), `backend/.dev.vars` locally | Bedrock API key (recommended). Never committed, never logged. |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | secrets / `.dev.vars` | Alternative to bearer: IAM user/role with `bedrock:InvokeModel`. |
+| `AGENT_RUNNER` | vars | `real` (Bedrock agents) or `stub` (deterministic; default in tests). |
+| `AGENT_TOKEN_BUDGET`, `AGENT_LOG_LEVEL`, `ORDER_APPLIER` | vars | See `backend/.dev.vars.example`. |
 | `WORKPEG_INBOUND_URL` | vars | `https://api.workpeg.com/v1/inbound/rows/` |
 | `WORKPEG_INBOUND_KEYS` | secret | JSON map `{ "<table alias>": "<inbound key>" }`, created in the Peg Admin page |
 | `SYNC_TOKEN` | secret + Peg `settings` table | long random string, rotate if leaked |
@@ -477,7 +478,7 @@ If you ever see a secret in a diff, stop and tell Gentil.
 
 **Phase 0 — Preparation (before the event, Gentil-led)**
 - **Hard external milestone: hackathon application deadline 4 Dec 2026 23:59 CAT.** Since Peg approval takes **up to 3 working days**, registration must happen within ~4 days of now to stay safe.
-- Gentil (owner actions): apply to the hackathon himself (deadline 4 Dec 2026 23:59 CAT), create the **dev + prod Workpeg businesses**, **register the Peg** early (approval ≤ 3 business days), generate `WORKPEG_PK`, **get the `inbound` scope granted to the business** (declaring `"scopes": ["inbound"]` in `workpeg.json` is only half — see R3), get Flutterwave sandbox keys, an **OpenRouter** key, a **Cloudflare** account.
+- Gentil (owner actions): apply to the hackathon himself (deadline 4 Dec 2026 23:59 CAT), create the **dev + prod Workpeg businesses**, **register the Peg** early (approval ≤ 3 business days), generate `WORKPEG_PK`, **get the `inbound` scope granted to the business** (declaring `"scopes": ["inbound"]` in `workpeg.json` is only half — see R3), get Flutterwave sandbox keys, **Amazon Bedrock** access (Mistral model + API key or IAM), a **Cloudflare** account.
 - Cursor: repo skeleton, `.gitignore`, workspace, `shared/` contracts, seed data, **`workpeg project create safarios`**, a "hello world" table + one action + one skill validated by `workpeg ui build`.
 - ✅ Accept: `pnpm typecheck && pnpm test` green on empty skeleton; `workpeg ui build peg/safarios/ui/` succeeds; seed validates; option-B prototype plan written.
 
@@ -516,7 +517,7 @@ Optional if time remains (in this order): level-3 "on quote" routes (operator se
 | `backend/` | Vitest + `@cloudflare/vitest-pool-workers` | routes + zod validation, auth (`X-Sync-Token`, `tripToken`), ReplicaDO snapshot/delta, RealtimeHub broadcast, WorkpegWriter rate limiting (fake inbound endpoint), Flutterwave webhook signature + verification (mocked), simulator endpoints |
 | Peg | `workpeg ui build` after every change; `workpeg function test` (payload/agent/action/post_save envelopes); manual checklist on the dev install | tables created idempotently, seed load idempotent, order application (approve/reject/auto-apply), sync status |
 | `tourist-web/` | Vitest + Testing Library (components), Playwright (demo path, optional) | chat → quote → accept → pay → My Trip |
-| Live LLM smoke | `pnpm --filter @safarios/agents smoke` (real OpenRouter, run manually, not in CI) | demo request end to end |
+| Live LLM smoke | `pnpm --filter @safarios/agents smoke` (real Bedrock Mistral, run manually, not in CI); full demo: `pnpm --filter @safarios/scripts demo:smoke -- --full` | demo request end to end |
 
 **Demo incident tests (from `tasks.md`) — each must be an automated scenario test (local-seed mode, mocked LLM) AND pass live:**
 1. **Flight delayed 4 hours:** `POST /api/sim/flight-delay { tripRef, hours: 4 }` → Trip Monitor shifts the airport transfer, finds the originally assigned driver busy at the new time, reassigns the one free driver, notifies the hotel of late arrival (simulated message), notifies the tourist; incident `resolved` with a summary; all visible live in the Peg and in My Trip.
