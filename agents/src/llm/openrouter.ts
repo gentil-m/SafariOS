@@ -631,7 +631,7 @@ export class OpenRouterClient {
  * becomes a `role: "tool"` message the model can read — unknown tool, non-JSON arguments,
  * schema mismatch, handler exception.
  */
-async function executeToolCall(
+export async function executeToolCall(
   call: LlmToolCall,
   byName: ReadonlyMap<string, AgentTool>,
   request: ToolLoopRequest,

@@ -3,13 +3,13 @@
  * Live smoke script — prompt.md §14 "Live LLM smoke". **Not part of CI** (no workflow references it,
  * and `pnpm test` does not run it).
  *
- * Runs the demo request against the **real** OpenRouter model, with the real
+ * Runs the demo request against the **real** Amazon Bedrock Mistral model, with the real
  * `seed-data/data/*.json` in an in-memory replica, and prints the itinerary, the quote total and the
  * tool-call log.
  *
  *   pnpm --filter @safarios/agents smoke
  *
- * Requires `OPENROUTER_API_KEY` and `OPENROUTER_MODEL` in the environment (see `.env.example`).
+ * Requires Bedrock credentials in the environment (see `backend/.dev.vars.example`).
  * Without them it exits 1 immediately with a clear message; it never hangs, and it has no side
  * effect beyond reading the seed.
  */
@@ -19,9 +19,9 @@ import { fileURLToPath } from 'node:url';
 import { formatUsd, type TableAlias } from '@safarios/shared';
 import type { FinanceOutput } from '../src/agents/finance';
 import type { PlannerOutput } from '../src/agents/planner';
-import { readOpenRouterConfig } from '../src/config';
+import { readBedrockConfig } from '../src/config';
 import { parseTemplates } from '../src/domain/templates';
-import { OpenRouterClient } from '../src/llm/openrouter';
+import { BedrockClient } from '../src/llm/bedrock';
 import { createAgents } from '../src/orchestrator/runner';
 import type { AgentContext } from '../src/ports';
 import {
@@ -66,19 +66,19 @@ function readSeed(name: string): unknown {
 async function main(): Promise<number> {
   // 1. Configuration first: without a key there is nothing to smoke-test, and waiting for an HTTP
   //    timeout to discover that would be a bad way to fail.
-  const config = readOpenRouterConfig(process.env);
+  const config = readBedrockConfig(process.env);
   if (config.ok === false) {
     console.error(`smoke: ${config.message}`);
     console.error(
-      'smoke: export OPENROUTER_API_KEY and OPENROUTER_MODEL (see agents/.env.example).',
+      'smoke: set AWS_BEARER_TOKEN_BEDROCK (or AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY), BEDROCK_MODEL_ID, AWS_REGION — see backend/.dev.vars.example.',
     );
     return 1;
   }
   console.log(
-    `smoke: model=${config.config.model} fallback=${config.config.fallbackModel ?? 'none'}`,
+    `smoke: region=${config.config.region} model=${config.config.model} fallback=${config.config.fallbackModel ?? 'none'}`,
   );
 
-  // 2. The real seed, in memory: no Worker, no network beyond OpenRouter.
+  // 2. The real seed, in memory: no Worker, no network beyond Bedrock.
   const seed: Partial<Record<TableAlias, unknown>> = {};
   for (const table of TABLES) seed[table] = readSeed(table);
   const replica = createMemReplica(seed);
@@ -96,7 +96,7 @@ async function main(): Promise<number> {
     templates,
   };
 
-  const llm = new OpenRouterClient({ config: config.config });
+  const llm = new BedrockClient({ config: config.config });
   const agents = createAgents(llm);
 
   // 3. Planner.

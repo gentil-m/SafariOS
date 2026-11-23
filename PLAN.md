@@ -1,7 +1,7 @@
 # PLAN.md : plan vivant de Safari OS
 
 > Document unique de référence. Il change au fil des décisions de Gentil.
-> Dernière mise à jour : 17 nov. 2026, 10 h 50.
+> Dernière mise à jour : 23 nov. 2026.
 
 ## Journal des décisions
 | Date | Décision | Statut |
@@ -35,7 +35,7 @@
 | 17 nov. 2026 | **Scope `inbound`** : `workpeg.json` déclare `"scopes": ["inbound"]` **et** Workpeg doit l'accorder à l'entreprise ; sinon `create_inbound_key` renvoie 403 et tout le chemin d'écriture des agents est mort. Action propriétaire avant l'événement | Validé |
 | 17 nov. 2026 | **Paiement Flutterwave sandbox** (Mobile Money + carte) derrière une interface de fournisseur, avec **simulateur** par défaut et repli. Les clés sandbox sont une tâche de Gentil | Validé (ratifié) |
 | 17 nov. 2026 | **Revue du 17 nov.** : 5 blocages trouvés et corrigés dans `prompt.md` (§3 R3/R4/R5, §7, §10.3, §11, §13, §17) et `tasks.md` restructuré en double case automatisé/direct | Validé |
-| 17 nov. 2026 | **Fournisseur LLM : DeepSeek** pour l'instant (seuls des crédits DeepSeek sont disponibles ; les crédits OpenRouter ne le sont pas). Modèle `deepseek-flash`, le moins cher qui supporte le tool calling. L'URL de base, la clé et le modèle sont de la configuration : repasser à OpenRouter est un changement d'environnement, pas de code. Vérifié : `deepseek-chat` n'existe pas sur cette API ; le modèle émet plusieurs `tool_calls` par réponse (il faut répondre à tous, sinon 400) et facture les tokens de raisonnement | Validé |
+| 23 nov. 2026 | **LLM : AWS Bedrock**, modèles **Mistral uniquement**, DeepSeek retiré. Client Converse dans `agents/src/llm/bedrock.ts` ; région par défaut `eu-west-3` (Paris). Auth : clé API Bedrock (`AWS_BEARER_TOKEN_BEDROCK`) ou clés IAM (`bedrock:InvokeModel`). Secrets dans `backend/.dev.vars` / `wrangler secret put`, jamais dans le dépôt. Voir `backend/.dev.vars.example` | Validé |
 | 17 nov. 2026 | Backend vert : 177 tests passent dans le runtime Workers. Bugs corrigés au passage : le seed ne chargeait rien, `ensureSeed` effaçait toutes les tables à chaque lecture, le rechargement du seed supprimait les écritures des agents, et le webhook Flutterwave vérifiait sa signature avec le mauvais fournisseur | Validé |
 
 ## Principe de construction : toutes les fonctionnalités, chacune en version MVP

@@ -15,7 +15,8 @@
 
 ## 0. La vérité en une page (à lire avant tout le reste)
 
-Ce qui marche, réellement (mesuré le 17 novembre à 15 h 50, avec la clé DeepSeek réelle) :
+Ce qui marche, réellement (mesuré le 17 novembre à 15 h 50, avec un LLM réel — DeepSeek, retiré le
+23 nov. au profit d'**Amazon Bedrock / Mistral**) :
 
 - Le backend tourne (Cloudflare Worker + 3 Durable Objects), les six agents tournent, les prix sont
   calculés par le code. Un parcours complet — demande → devis v1 → acceptation → facture → paiement →
@@ -67,7 +68,7 @@ clés. Chaque ligne indique **qui** et **quoi taper**.
 | P3 | Enregistrer le Peg `safarios` (« New peg ») depuis l'entreprise de **développement** | **Gentil** | console Workpeg → New peg | ☐ **à faire — date dure : 1 déc.** (approbation ≤ 3 jours ouvrés) |
 | P4 | Faire **octroyer le scope `inbound`** à l'entreprise (le déclarer dans `workpeg.json` ne suffit pas) | **Gentil** | demande à Workpeg | ☐ à faire — sans ça, toute écriture entrante renvoie 403 « lacks the inbound scope » |
 | P5 | Générer `WORKPEG_PK` | **Gentil** | developers.workpeg.com → Peg → API & SDK | ☐ à faire — **jamais dans un fichier du dépôt** ; `export WORKPEG_PK=…` dans le shell |
-| P6 | Clé LLM (DeepSeek aujourd'hui) avec du solde | **Gentil** | https://platform.deepseek.com/ | ✅ existe — **solde ~0,89 $, soit ~8 répétitions à 0,10 $** (mesuré) ; à recharger avant le 11 déc. |
+| P6 | **Amazon Bedrock** (Mistral uniquement) : compte AWS, accès modèle dans la région, credentials | **Gentil** | console AWS → Bedrock → Model access ; région **`eu-west-3` (Paris)** par défaut | ☐ à faire — voir `backend/.dev.vars.example` ; jamais de secrets dans le dépôt |
 | P7 | Compte Cloudflare + `wrangler login` | **Gentil** puis agent | `pnpm --filter @safarios/backend exec wrangler login` | ☐ à faire si le backend doit être **déployé** ; inutile en `wrangler dev` |
 
 ### 1.2 Nécessaires pour le mode « tables Workpeg » (celui du §16)
@@ -117,25 +118,37 @@ Les origines `localhost:*`, `127.0.0.1:*` et `*.workpeg.com` sont autorisées d'
 **Avant de lancer**, créer `backend/.dev.vars` (fichier ignoré par git). C'est le seul endroit où
 `wrangler dev` lit les secrets. Contenu :
 
+Modèle complet : copier `backend/.dev.vars.example` vers `backend/.dev.vars` (ignoré par git) et
+remplir les valeurs. Extraits essentiels :
+
 ```bash
-# backend/.dev.vars  — NE JAMAIS COMMITTER
+# backend/.dev.vars  — NE JAMAIS COMMITTER (voir backend/.dev.vars.example)
 SYNC_TOKEN=<une chaîne aléatoire longue, la même que celle saisie dans le Peg>
-# Clé du modèle. Sans elle, les agents prennent le chemin déterministe (voir §5, mode dégradé).
-LLM_API_KEY=<la clé DeepSeek>
-LLM_MODEL=deepseek-flash
-LLM_BASE_URL=https://api.deepseek.com
-# Optionnel, seulement pour le mode « tables Workpeg » :
+
+# Amazon Bedrock (Mistral uniquement) — une des deux options :
+AWS_BEARER_TOKEN_BEDROCK=<clé API Bedrock>
+# ou : AWS_ACCESS_KEY_ID=…  AWS_SECRET_ACCESS_KEY=…  [AWS_SESSION_TOKEN=…]
+
+AWS_REGION=eu-west-3
+BEDROCK_MODEL_ID=mistral.mistral-large-2407-v1:0
+AGENT_RUNNER=real
+ORDER_APPLIER=local
+
+# Optionnel, mode « tables Workpeg » :
 # WORKPEG_INBOUND_KEYS={"trips":"wpin_…","quotes":"wpin_…"}
 ```
 
-Pour générer un jeton : `openssl rand -hex 32`.
+En production : `wrangler secret put AWS_BEARER_TOKEN_BEDROCK` (ou les clés IAM), jamais dans git.
+
+Pour générer un jeton sync : `openssl rand -hex 32`.
 
 **Mesuré, et c'est un piège** : `wrangler dev` n'expose **que** les noms déclarés dans
-`wrangler.jsonc` (`vars` et `secrets.required`). `SYNC_TOKEN` et `WORKPEG_INBOUND_KEYS` y sont
-déclarés, donc `backend/.dev.vars` les fournit. Mais `LLM_API_KEY`, `LLM_MODEL`, `LLM_BASE_URL`,
-`LLM_MODEL_FALLBACK`, `AGENT_RUNNER`, `ORDER_APPLIER` et `AGENT_LOG_LEVEL` **n'y sont pas déclarés** :
-les mettre dans `.dev.vars` ne fait **rien** (vérifié : la variable reste `null` dans le Worker).
-Il faut les passer en `--var`. C'est exactement ce que fait `scripts/demo-smoke.ts`.
+`wrangler.jsonc`. `SYNC_TOKEN` et `WORKPEG_INBOUND_KEYS` y sont déclarés → `.dev.vars` suffit.
+`AWS_REGION` et `BEDROCK_MODEL_ID` sont dans `vars` → valeurs par défaut OK. En revanche
+`AWS_BEARER_TOKEN_BEDROCK` (secret), `AGENT_RUNNER`, `ORDER_APPLIER` et `AGENT_LOG_LEVEL` ne le sont
+pas toujours : si le Worker les voit à `null`, passer en `--var` (comme `scripts/demo-smoke.ts`).
+L'API utilisée est **Bedrock Runtime Converse** (`POST …/model/{id}/converse` dans la région choisie,
+souvent **Paris `eu-west-3`**).
 
 Deux façons de démarrer, selon le mode :
 
@@ -145,18 +158,20 @@ pas approuvé.
 
 ```bash
 cd /home/gentil-lenoir/WEB/SafariOS/backend
-# Deux temps, volontairement : `LLM_API_KEY=x cmd "$LLM_API_KEY"` passerait la valeur *ancienne*
-# (vide) — l'affectation de préfixe ne s'applique pas aux expansions de la même commande.
-export LLM_API_KEY="$(grep '^LLM_API_KEY=' ../.env | cut -d= -f2-)"
+# Lire la clé depuis backend/.dev.vars ou la racine .env (jamais commiter).
+export AWS_BEARER_TOKEN_BEDROCK="$(grep '^AWS_BEARER_TOKEN_BEDROCK=' .dev.vars 2>/dev/null | cut -d= -f2-)"
 pnpm exec wrangler dev \
   --port 8787 --local --ip 127.0.0.1 \
   --persist-to .wrangler/demo \
   --var AGENT_RUNNER:real \
   --var ORDER_APPLIER:local \
-  --var LLM_MODEL:deepseek-flash \
-  --var LLM_BASE_URL:https://api.deepseek.com \
-  --var LLM_API_KEY:"$LLM_API_KEY"
+  --var AWS_REGION:eu-west-3 \
+  --var BEDROCK_MODEL_ID:mistral.mistral-large-2407-v1:0 \
+  --var AWS_BEARER_TOKEN_BEDROCK:"$AWS_BEARER_TOKEN_BEDROCK"
 ```
+
+(Avec des clés IAM à la place du bearer, passer `AWS_ACCESS_KEY_ID` et `AWS_SECRET_ACCESS_KEY` en
+`--var` comme le fait `scripts/demo-smoke.ts`.)
 
 **Contrôle immédiat** que le modèle est bien branché (à faire, sinon on répète le chemin
 déterministe en croyant tester le modèle) : dans le log, chercher
@@ -182,8 +197,8 @@ mêmes ordres).
 cd /home/gentil-lenoir/WEB/SafariOS/backend
 pnpm exec wrangler dev --port 8787 --local --ip 127.0.0.1 --persist-to .wrangler/demo \
   --var DATA_MODE:workpeg --var AGENT_RUNNER:real \
-  --var LLM_MODEL:deepseek-flash --var LLM_BASE_URL:https://api.deepseek.com \
-  --var LLM_API_KEY:"$LLM_API_KEY"
+  --var AWS_REGION:eu-west-3 --var BEDROCK_MODEL_ID:mistral.mistral-large-2407-v1:0 \
+  --var AWS_BEARER_TOKEN_BEDROCK:"$AWS_BEARER_TOKEN_BEDROCK"
 ```
 
 **Contrôle, dans tous les cas** (attendre que le log affiche `Ready on`) :
@@ -488,7 +503,7 @@ dans le brief.
   **5 889,38 $**, 13 étapes, 6 jours ;
 - révision « cheaper hotel in Rubavu » → devis v2 **1 289,15 $**, itinéraire **3 jours**.
 
-*Avec le modèle DeepSeek réel* (clé valide, `keyConfigured:true`, solde suffisant) :
+*Avec le modèle réel* (Bedrock Mistral, credentials valides, `keyConfigured:true`) :
 
 - demande initiale → devis v1 **5 278,73 $**, 12 étapes, 6 jours, **`fallback=false`** (le modèle a
   réellement planifié) ;
@@ -589,14 +604,14 @@ approbation Workpeg. **À faire :** rien sur scène — passer en `local-seed` e
 
 À faire dans l'ordre. Cocher. Ne pas sauter la 3.
 
-- [ ] **1. Réseau.** `curl -s -o /dev/null -w '%{http_code}\n' https://api.deepseek.com` → attendu
-      `200`, `401`, `404` ou `405` (n'importe quoi sauf une erreur DNS/timeout). Puis un vrai test de
-      modèle :
-      `curl -s https://api.deepseek.com/v1/models -H "Authorization: Bearer $LLM_API_KEY" | head -c 80`
-      → si `401`, la clé est morte ; si `402`, le solde est vide.
-- [ ] **2. Solde du modèle.** ~0,89 $ = **~8 répétitions à 0,10 $** (mesuré, plus cher que les
-      0,07 $ du brief : 4 runs, pas 3). En dessous de 0,30 $, recharger
-      **maintenant**, pas après la répétition.
+- [ ] **1. Bedrock (Paris).** Console AWS : accès au modèle Mistral activé dans **`eu-west-3`**.
+      Credentials présents dans `backend/.dev.vars` (`AWS_BEARER_TOKEN_BEDROCK` ou clés IAM). Pas de
+      test `curl` manuel vers DeepSeek — la preuve passe par le smoke (étape 3) et le log
+      `"keyConfigured":true`.
+- [ ] **2. Budget AWS.** Bedrock Mistral Large coûte nettement plus que l'ancien DeepSeek (ordre de
+      grandeur **1–3 $** par smoke `demo:smoke`, plus pour un parcours complet — voir
+      `scripts/demo-smoke.ts` et `docs/adr/007-integration.md`). Vérifier les alertes de facturation
+      AWS avant les répétitions.
 - [ ] **3. Un run complet à blanc.** C'est la seule étape qui prouve quelque chose.
       `pnpm --filter @safarios/scripts demo:smoke -- --full` → doit finir sur `SMOKE OK` (~3 min,
       ~0,07 $ — le smoke ne fait que 3 runs, contre 4 pour un parcours joué à la main). Si ça échoue ici, ça échouera sur scène.
@@ -624,7 +639,7 @@ dégradé assumé (§8.2) et prévenir le jury que la démo montre le chemin dé
 ### 8.1 Chiffres de référence
 
 > Les deux premières lignes viennent de runs réellement exécutés le 17 novembre à 15 h 50, avec la
-> clé DeepSeek réelle (`keyConfigured:true`), sur un backend `local-seed` neuf.
+> LLM réel (`keyConfigured:true`), sur un backend `local-seed` neuf (mesure du 17 nov., DeepSeek).
 
 | Grand | Valeur | D'où ça vient |
 |---|---|---|
@@ -634,18 +649,19 @@ dégradé assumé (§8.2) et prévenir le jury que la démo montre le chemin dé
 | Acompte | **30 %** → 1 766,81 $ sur 5 889,38 $, 1 583,62 $ sur 5 278,73 $ | `settings.deposit_pct = "30"` ; `round(total × 30 %)` |
 | Étapes du trajet de Sarah (seed) | **13** | `trip_steps` du seed ; un trajet **créé** en a 12 ou 13 selon le modèle choisi par le planificateur |
 | Durée du seed | 6 jours (5→10 décembre) | `trips` du seed |
-| Coût d'un parcours complet (4 runs) | **0,1078 $**, 372 737 jetons, 42 appels | mesuré sur ce run (plus cher que les 0,07 $ du brief : 4 runs au lieu de 3) |
-| Coût d'une répétition | **~0,10 $** ⇒ **~8 répétitions** sur 0,89 $ | à retenir pour le budget, pas 0,07 $ |
+| Coût d'un parcours complet (4 runs) | **0,1078 $** (DeepSeek, 17 nov.) ; Bedrock : ordre **2–4 $** | mesure historique ; recalibrer après premier smoke Bedrock |
+| Coût d'une répétition | **~0,10 $** (DeepSeek) ; Bedrock smoke **~1–3 $** | budget AWS, pas solde DeepSeek |
 | Budget par run | 150 000 jetons (avertissement, jamais bloquant) | `backend/src/env.ts:125` ; **aucun run de ce test ne l'a dépassé** |
 | Latence d'une planification | **60-75 s** | mesuré : le premier devis a pris ~66 s, la révision ~76 s |
 | Durée d'un parcours complet | **~4 min** | mesuré (66 + 76 + 70 + 78 s) |
 | Tables / lignes | 22 tables, **239 lignes** | `demo-reset` |
 | Tests | **709** verts (shared 201, seed-data 93, agents 162, tourist-web 67, backend 186) | `pnpm test`, 17 nov. |
-| Solde modèle restant | ~0,89 $ → **~8 répétitions** à 0,10 $ | recalculé sur la mesure ci-dessus |
+| Budget modèle | Compte AWS / Bedrock | plus de solde DeepSeek |
 
 ### 8.1b Ce qu'un parcours **live** complet a prouvé et cassé (17 nov., 15 h 50)
 
-Exécuté avec la clé DeepSeek réelle, sur un backend `local-seed` neuf, quatre runs d'affilée.
+Exécuté avec la clé DeepSeek réelle (fournisseur retiré le 23 nov.), sur un backend `local-seed` neuf,
+quatre runs d'affilée.
 
 **Prouvé :**
 

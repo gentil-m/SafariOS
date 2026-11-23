@@ -8,7 +8,7 @@
  * Layers, from the bottom up:
  *  - `config`   the injected configuration (model ids, timeout, iteration cap) — never `process.env`;
  *  - `ports`    the interfaces the backend implements (reads, writes, events, clock, payments, logs);
- *  - `llm`      the OpenRouter client and its tool-calling loop;
+ *  - `llm`      the Bedrock Converse client (Mistral) and its tool-calling loop;
  *  - `domain`   deterministic rules: request parsing, templates, itinerary building, pricing, availability;
  *  - `agents`   the six agents (prompt + tools + entry point + deterministic fallback);
  *  - `orchestrator` the event → agent routing table and the resumable state machine.
@@ -93,13 +93,20 @@ export { tripMonitorTools } from './agents/trip-monitor/tools';
 /* Configuration ---------------------------------------------------------- */
 export {
   type AgentRuntimeConfig,
+  type BedrockConfig,
+  type BedrockConfigReadResult,
   type ConfigReadResult,
+  DEFAULT_AWS_REGION,
+  DEFAULT_BEDROCK_MODEL_ID,
   DEFAULT_OPENROUTER_BASE_URL,
+  isMistralBedrockModelId,
   LLM_TIMEOUT_MS,
   LLM_TIMEOUT_RETRIES,
   MAX_TOOL_ITERATIONS,
   type OpenRouterConfig,
   RETRY_AFTER_MAX_MS,
+  type ReadBedrockOptions,
+  readBedrockConfig,
   readOpenRouterConfig,
 } from './config';
 /**
@@ -197,6 +204,14 @@ export {
   type ToolSuccess,
 } from './errors';
 /* LLM -------------------------------------------------------------------- */
+export {
+  BedrockClient,
+  type BedrockClientOptions,
+  converseEndpoint,
+  converseToolConfig,
+  parseConverseTurn,
+  wireToConverse,
+} from './llm/bedrock';
 export {
   type AgentTool,
   type FetchLike,

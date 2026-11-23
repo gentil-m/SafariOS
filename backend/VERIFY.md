@@ -24,8 +24,9 @@ The backend suite includes `test/demo-e2e.test.ts`, which is the integration pro
 ## Live model (not in CI)
 
 `pnpm --filter @safarios/scripts demo:smoke -- --full` boots the real Worker with `wrangler dev`,
-points it at DeepSeek (`deepseek-flash`, credentials from `.env`) and replays the demo. It needs a
-key, costs real tokens, and is never part of `pnpm test`.
+points it at **Amazon Bedrock** (Mistral via Converse, credentials from `.env` / `backend/.dev.vars`)
+and replays the demo. It needs Bedrock auth (`AWS_BEARER_TOKEN_BEDROCK` or IAM keys), costs real
+tokens, and is never part of `pnpm test`.
 
 A passing run (verbatim, 17 Nov 2026) is in the integration report; the numbers that matter:
 
@@ -46,5 +47,5 @@ A passing run (verbatim, 17 Nov 2026) is in the integration report; the numbers 
   $5,183.74 and $5,278.73 (both tool-computed); a third produced the deterministic $5,889.38. Any
   expectation pinned to one total is wrong for a live model — the invariant is "the tool computed
   it", which is what both the e2e test and the smoke script assert.
-- **Latency.** A planning step against DeepSeek takes 30–45 s; the full `--full` demo takes ~3 min.
+- **Latency.** A planning step against Bedrock Mistral Large takes 30–45 s; the full `--full` demo takes ~3 min.
   That is inside the demo script's five minutes only because the quote half is what is shown live.

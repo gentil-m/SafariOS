@@ -14,7 +14,7 @@ const TEST_SECRETS = {
     trips: 'wpin_test_trips_key',
     channel_messages: 'wpin_test_channel_messages_key',
   }),
-  OPENROUTER_API_KEY: 'test-openrouter-key',
+  AWS_BEARER_TOKEN_BEDROCK: 'test-bedrock-bearer-token',
   FLW_PUBLIC_KEY: 'FLWPUBK_TEST-000000000000000000000000000000000000-X',
   FLW_SECRET_KEY: 'FLWSECK_TEST-000000000000000000000000000000000000-X',
   FLW_WEBHOOK_HASH: 'test-flutterwave-webhook-hash',
@@ -33,6 +33,8 @@ const TEST_SECRETS = {
  */
 const TEST_VARS = {
   AGENT_RUNNER: 'stub',
+  AWS_REGION: 'eu-west-3',
+  BEDROCK_MODEL_ID: 'mistral.mistral-large-2407-v1:0',
 } as const;
 
 export default defineConfig({

@@ -1,0 +1,32 @@
+# backend/.dev.vars  — NE JAMAIS COMMITTER (copier vers .dev.vars)
+#
+# Secrets lus par `wrangler dev` localement. En prod : `wrangler secret put <NOM>`.
+
+# Durable Objects / démo
+SYNC_TOKEN=<jeton long aléatoire>
+WORKPEG_INBOUND_KEYS={"agent_orders":"wpin_...","agent_logs":"wpin_...","trips":"wpin_...","channel_messages":"wpin_..."}
+
+# Amazon Bedrock (Mistral uniquement) — une des deux options d'auth :
+
+# Option A (recommandée) : clé API Bedrock (Bearer)
+AWS_BEARER_TOKEN_BEDROCK=<clé API Bedrock>
+
+# Option B : utilisateur IAM avec bedrock:InvokeModel / Converse
+# AWS_ACCESS_KEY_ID=AKIA...
+# AWS_SECRET_ACCESS_KEY=...
+# AWS_SESSION_TOKEN=   # optionnel
+
+# Vars LLM (non secrets — peuvent aussi aller dans wrangler.jsonc ou --var)
+AWS_REGION=eu-west-3
+BEDROCK_MODEL_ID=mistral.mistral-large-2407-v1:0
+# BEDROCK_MODEL_ID_FALLBACK=mistral.mistral-small-2402-v1:0
+
+AGENT_RUNNER=real
+ORDER_APPLIER=local
+AGENT_LOG_LEVEL=info
+AGENT_TOKEN_BUDGET=150000
+
+# Flutterwave (sandbox)
+FLW_PUBLIC_KEY=
+FLW_SECRET_KEY=
+FLW_WEBHOOK_HASH=

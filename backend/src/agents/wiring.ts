@@ -160,7 +160,7 @@ export function buildAgentGraph(options: BuildGraphOptions): AgentGraph {
 
   logger.log('info', 'orchestrator runs the real agent runner', {
     model: options.config.llm?.model ?? null,
-    baseUrl: options.config.llm?.baseUrl ?? null,
+    region: options.config.llm?.region ?? null,
     // Never the key: only whether one exists, which is what an operator needs to know.
     keyConfigured: options.config.llm !== null,
     tokenBudget: options.config.llm?.tokenBudget ?? null,

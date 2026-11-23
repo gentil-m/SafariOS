@@ -3,7 +3,7 @@
  * The live-LLM demo smoke run (brief §E) — **not part of CI**.
  *
  * It boots the real Worker with `wrangler dev`, points it at the model configured in `.env`
- * (DeepSeek today) and replays the five-minute demo against the real agent pipeline: planner,
+ * (Amazon Bedrock / Mistral) and replays the five-minute demo against the real agent pipeline: planner,
  * finance, booker, trip monitor, every tool, every deterministic fallback. Nothing is mocked.
  *
  * Usage:
@@ -12,7 +12,7 @@
  *   pnpm --filter @safarios/scripts demo:smoke -- --keep    # leave `wrangler dev` running
  *
  * It fails loudly, with a non-zero exit code and a plain-English message, when:
- *  - `LLM_API_KEY` / `LLM_MODEL` are missing (no silent deterministic run masquerading as a pass);
+ *  - Bedrock credentials / `BEDROCK_MODEL_ID` are missing (no silent deterministic run masquerading as a pass);
  *  - the provider answers 402/401 (balance exhausted or key rejected) — the demo cannot be
  *    validated against a model that is not there;
  *  - a run ends `failed` without a fallback, or the quote does not match the reference total;
@@ -41,11 +41,9 @@ const ARGS = new Set(process.argv.slice(2));
 const FULL = ARGS.has('--full');
 const KEEP = ARGS.has('--keep');
 
-/** Published `deepseek-flash` prices, USD per million tokens. Display only. */
-const PRICE_INPUT_PER_MILLION = 0.28;
-const PRICE_OUTPUT_PER_MILLION = 0.42;
-/** The demo's prepaid balance at the time of writing, in USD (the brief's figure). */
-const BALANCE_USD = 0.89;
+/** On-demand Bedrock prices for `mistral.mistral-large-2407-v1:0`, USD per million tokens. Display only. */
+const PRICE_INPUT_PER_MILLION = 8.0;
+const PRICE_OUTPUT_PER_MILLION = 24.0;
 
 interface UsageReport {
   readonly totals: {
@@ -110,9 +108,16 @@ function fail(message: string, hint?: string): never {
   process.exit(1);
 }
 
-const apiKey = process.env['LLM_API_KEY'] ?? dotEnv['LLM_API_KEY'] ?? '';
-const model = process.env['LLM_MODEL'] ?? dotEnv['LLM_MODEL'] ?? '';
-const baseUrl = process.env['LLM_BASE_URL'] ?? dotEnv['LLM_BASE_URL'] ?? 'https://api.deepseek.com';
+const bearerToken =
+  process.env['AWS_BEARER_TOKEN_BEDROCK'] ?? dotEnv['AWS_BEARER_TOKEN_BEDROCK'] ?? '';
+const accessKeyId = process.env['AWS_ACCESS_KEY_ID'] ?? dotEnv['AWS_ACCESS_KEY_ID'] ?? '';
+const secretAccessKey =
+  process.env['AWS_SECRET_ACCESS_KEY'] ?? dotEnv['AWS_SECRET_ACCESS_KEY'] ?? '';
+const model =
+  process.env['BEDROCK_MODEL_ID'] ??
+  dotEnv['BEDROCK_MODEL_ID'] ??
+  'mistral.mistral-large-2407-v1:0';
+const region = process.env['AWS_REGION'] ?? dotEnv['AWS_REGION'] ?? 'eu-west-3';
 /**
  * The per-run token budget the Worker was told to use.
  *
@@ -123,14 +128,19 @@ const baseUrl = process.env['LLM_BASE_URL'] ?? dotEnv['LLM_BASE_URL'] ?? 'https:
  */
 const budget = Number(process.env['AGENT_TOKEN_BUDGET'] ?? '150000');
 
-if (apiKey.trim() === '') {
+const hasAuth =
+  bearerToken.trim() !== '' || (accessKeyId.trim() !== '' && secretAccessKey.trim() !== '');
+if (!hasAuth) {
   fail(
-    'no LLM_API_KEY.',
-    'Set it in .env (or the environment). A keyless run would silently take the deterministic path and prove nothing about the model.',
+    'no Bedrock credentials.',
+    'Set AWS_BEARER_TOKEN_BEDROCK in .env (or AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY). A keyless run would silently take the deterministic path and prove nothing about the model.',
   );
 }
 if (model.trim() === '') {
-  fail('no LLM_MODEL.', 'Set LLM_MODEL in .env (the demo uses `deepseek-flash`).');
+  fail(
+    'no BEDROCK_MODEL_ID.',
+    'Set BEDROCK_MODEL_ID in .env (default: mistral.mistral-large-2407-v1:0).',
+  );
 }
 
 /* ------------------------------------------------------------------------- */
@@ -172,11 +182,17 @@ async function boot(): Promise<void> {
       '--var',
       `ORDER_APPLIER:local`,
       '--var',
-      `LLM_MODEL:${model}`,
+      `AWS_REGION:${region}`,
       '--var',
-      `LLM_BASE_URL:${baseUrl}`,
-      '--var',
-      `LLM_API_KEY:${apiKey}`,
+      `BEDROCK_MODEL_ID:${model}`,
+      ...(bearerToken.trim() !== ''
+        ? (['--var', `AWS_BEARER_TOKEN_BEDROCK:${bearerToken}`] as const)
+        : [
+            '--var',
+            `AWS_ACCESS_KEY_ID:${accessKeyId}`,
+            '--var',
+            `AWS_SECRET_ACCESS_KEY:${secretAccessKey}`,
+          ]),
       '--var',
       'AGENT_LOG_LEVEL:warn',
     ],
@@ -196,7 +212,7 @@ async function boot(): Promise<void> {
     for (const line of text.split('\n')) {
       if (line.includes('Ready on')) log('worker ready');
       // A provider error is the one thing worth surfacing immediately, redacted of any key.
-      if (/deepseek|401|402|403|insufficient/i.test(line) && line.includes('ERROR')) {
+      if (/bedrock|throttl|401|402|403|AccessDenied/i.test(line) && line.includes('ERROR')) {
         process.stderr.write(`[worker] ${line.replace(/sk-[A-Za-z0-9]+/g, 'sk-***')}\n`);
       }
     }
@@ -268,7 +284,7 @@ async function api<T>(
   if (response.status === 401 || response.status === 402 || response.status === 403) {
     fail(
       `the model provider refused the request (HTTP ${String(response.status)}).`,
-      `Check the DeepSeek balance and the key in .env. The demo cannot be validated without the model. Response: ${text.slice(0, 300)}`,
+      `Check the AWS Bedrock key/IAM permissions and model access in ${region}. The demo cannot be validated without the model. Response: ${text.slice(0, 300)}`,
     );
   }
   return { status: response.status, body: body as T };
@@ -471,7 +487,7 @@ async function quoteStep(): Promise<{
    * not against a constant.
    *
    * The seed's *reference* total ($5,889.38) is what the deterministic path produces (mid tier,
-   * 4x4). A real model may legitimately choose a different configuration — DeepSeek picks the
+   * 4x4). A real model may legitimately choose a different configuration — Bedrock may pick a
    * budget tier and a minibus here to get closer to the tourist's stated $4,000 — so a mismatch is
    * reported as information, not as a failure. Reporting it is the point: it tells the reader
    * exactly how the model departed from the deterministic plan.
@@ -483,7 +499,7 @@ async function quoteStep(): Promise<{
         toolTotals.map((cents) => usd(cents)).join(', ') || 'none'
       }).`,
       'A price reached the quote without a tool computing it. That is the one thing this demo must never do — investigate before anything else. ' +
-        'If the runs above say "deterministic fallback", the model was unavailable and the deterministic path priced this trip: that proves the fallback works, not that the model does. Check LLM_API_KEY and the provider balance.',
+        'If the runs above say "deterministic fallback", the model was unavailable and the deterministic path priced this trip: that proves the fallback works, not that the model does. Check AWS_BEARER_TOKEN_BEDROCK (or IAM keys) and Bedrock model access.',
     );
   }
   log(
@@ -699,12 +715,7 @@ async function usageStep(tripRef: string): Promise<void> {
     `\n  TOTAL: prompt ${String(totals.promptTokens)} + completion ${String(totals.completionTokens)}` +
       ` = ${String(totals.totalTokens)} tokens over ${String(totals.llmCalls)} call(s)\n`,
   );
-  process.stdout.write(`  estimated cost: $${cost.toFixed(4)}\n`);
-  process.stdout.write(
-    `  runs of this demo: ~$${cost.toFixed(4)} ⇒ about ${String(
-      Math.max(1, Math.floor(BALANCE_USD / Math.max(cost, 0.0001))),
-    )} more demo(s) on a $${BALANCE_USD.toFixed(2)} balance\n`,
-  );
+  process.stdout.write(`  estimated cost: $${cost.toFixed(4)} (Bedrock on-demand, display only)\n`);
 
   /*
    * The budget is **per run**, so the check is per run. Comparing the demo's total to the per-run
