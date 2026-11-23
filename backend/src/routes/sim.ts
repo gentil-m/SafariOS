@@ -27,6 +27,15 @@ import { validationHook } from './validation';
 
 export const simulatorRoutes = new Hono<AppEnv>();
 
+/**
+ * Ceiling on the orchestrator instances one reset opens.
+ *
+ * The orchestrator is keyed per trip (`idFromName(tripRef)`), so "reset everything" means one
+ * Durable Object call per trip: the seed's eight are the real case, and the cap keeps a corrupt
+ * replica from turning one reset request into hundreds of remote calls.
+ */
+const MAX_RESET_INSTANCES = 200;
+
 simulatorRoutes.use('*', async (c, next) => {
   const { config } = c.var.services;
   requireSimulatorAccess(c.req.raw, { syncToken: config.syncToken, demoMode: config.demoMode });
@@ -177,6 +186,58 @@ logRoutes.get('/orchestrator-runs', async (c) => {
   });
   const tripRef = c.req.query('tripRef') ?? null;
   return c.json({ runs: await services.orchestrator.listRuns(tripRef) });
+});
+
+/**
+ * `POST /api/orchestrator-reset` — drops every orchestrator run, so a demo reset leaves nothing
+ * `running` behind.
+ *
+ * Why this route has to exist: the orchestrator keeps its runs in its **own** Durable Object
+ * storage, one instance per trip, and `scripts/demo-reset.ts` reseeds the replica from outside the
+ * Worker. Without this call a run left mid-flight by a previous demo kept its alarm, fired after
+ * the reset, and finished against a trip the reset had already replaced (the A3 defect).
+ *
+ * It resets every instance the replica can name — each `trips` row of the current state, each
+ * trip any run was recorded against, and the `operator` instance — then reports how many runs are
+ * still `running` (zero, or the caller has a bug). Body: `{ tripRefs?: string[] }`, to also cover
+ * trips the caller knows about but the replica no longer holds.
+ */
+logRoutes.post('/orchestrator-reset', async (c) => {
+  const services = c.var.services;
+  requireSimulatorAccess(c.req.raw, {
+    syncToken: services.config.syncToken,
+    demoMode: services.config.demoMode,
+  });
+  const body = (await c.req.json().catch(() => ({}))) as { tripRefs?: unknown };
+  const extra = Array.isArray(body.tripRefs)
+    ? body.tripRefs.filter((entry): entry is string => typeof entry === 'string')
+    : [];
+
+  const [trips, runTrips] = await Promise.all([
+    services.replica.rows('trips'),
+    services.replica.rows('trip_steps'),
+  ]);
+  const tripRefs = new Set<string>(extra);
+  for (const row of [...trips, ...runTrips]) {
+    if (typeof row['ref'] === 'string' && row['ref'].startsWith('trp_')) tripRefs.add(row['ref']);
+    if (typeof row['trip_ref'] === 'string') tripRefs.add(row['trip_ref']);
+  }
+
+  // A single demo's fleet is bounded by the seed (8 trips): cap the fan-out so a pathological
+  // state cannot make one request open hundreds of Durable Object stubs.
+  const instances = [...new Set(tripRefs)].slice(0, MAX_RESET_INSTANCES);
+  const totals = { instances: 0, runs: 0, running: 0 };
+  for (const tripRef of [null, ...instances]) {
+    totals.instances += 1;
+    await services.orchestrator.resetInstance(tripRef);
+  }
+  for (const tripRef of [null, ...instances]) {
+    for (const run of await services.orchestrator.listRuns(tripRef)) {
+      totals.runs += 1;
+      if (run.status === 'running' || run.status === 'waiting') totals.running += 1;
+    }
+  }
+  return c.json(totals);
 });
 
 export const healthRoutes = new Hono<AppEnv>();

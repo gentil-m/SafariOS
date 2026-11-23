@@ -23,7 +23,7 @@ import { env, runDurableObjectAlarm } from 'cloudflare:test';
 import { formatUsd } from '@safarios/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { setScriptedLlm } from '../src/agents/test-seams';
-import { apiJson, orchestratorStub, replicaRows, resetReplica } from './helpers';
+import { apiJson, orchestratorStub, replicaRows, resetReplica, syncHeaders } from './helpers';
 import { demoScriptFor } from './support/demo-scripts';
 import { createScriptedModel } from './support/scripted-model';
 
@@ -215,7 +215,7 @@ describe('the demo, end to end, with the model scripted at the fetch boundary', 
 
   /* 2. The adjustment ----------------------------------------------------- */
 
-  it('2. a revision produces quote v2 and supersedes v1', async () => {
+  it('2. a revision keeps the trip, prices it lower, and supersedes v1', async () => {
     const response = await apiJson<{ runId: string }>(`/api/trips/${tripRef}/messages`, {
       method: 'POST',
       headers: { 'x-trip-token': tripToken },
@@ -227,19 +227,40 @@ describe('the demo, end to end, with the model scripted at the fetch boundary', 
     expect(run.status).toBe('succeeded');
 
     const view = await apiJson<{
-      quote: { quoteRef: string; version: number; status: string; totalCents: number } | null;
+      quote: {
+        quoteRef: string;
+        version: number;
+        status: string;
+        totalCents: number;
+        depositCents: number;
+      } | null;
       status: string;
+      pax: number;
+      itinerary: { days: unknown[]; pax: number } | null;
+      steps: { day: number; kind: string }[];
     }>(`/api/trips/${tripRef}`, { headers: { 'x-trip-token': tripToken } });
 
     expect(view.body.quote?.version).toBe(2);
     expect(view.body.quote?.status).toBe('sent');
     expect(view.body.quote?.quoteRef).not.toBe(quoteRef);
 
+    /*
+     * **The defect this test now pins (A1).** The revision message says nothing about the party,
+     * the length or the places; before the fix the Planner re-extracted from that message alone and
+     * came back with a 3-day safari for an unspecified party. The trip must survive the revision:
+     * same pax, same six days, same itinerary shape.
+     */
+    expect(view.body.pax).toBe(2);
+    expect(view.body.itinerary?.pax).toBe(2);
+    expect(view.body.itinerary?.days).toHaveLength(6);
+    const daysWithSteps = [...new Set(view.body.steps.map((step) => step.day))].sort(
+      (a, b) => a - b,
+    );
+    expect(daysWithSteps).toEqual([1, 2, 3, 4, 5, 6]);
+
     // The supersede rule is an order, and on a `quotes` row the contract classifies **every** order
-    // as high risk (`classifyRisk`: any order on quotes/invoices/payments is high). So it is recorded
-    // and deliberately **not** applied without a human — the demo shows the operator approving it.
-    // That is the honest state, and asserting `superseded` here would be asserting a rule the
-    // product does not have.
+    // as high risk (`classifyRisk`: any order on quotes/invoices/payments is high). So it is
+    // recorded and deliberately **not** applied without a human.
     const orders = await replicaRows('agent_orders');
     const supersedeOrders = orders.filter((order) => {
       const patch = String(order['patch_json'] ?? '');
@@ -254,25 +275,69 @@ describe('the demo, end to end, with the model scripted at the fetch boundary', 
     expect(supersedeOrders[0]?.['status']).toBe('pending');
 
     /*
-     * The honest consequence, and the reason this assertion is not "exactly one `sent` quote":
-     * because the supersede order is high risk it waits for a human, so **both** versions are still
-     * `sent` until the operator approves. What keeps the tourist right is the pointer: the Finance
-     * agent filed an order moving `trips.current_quote_ref` to v2 (low risk, auto-applied here), and
-     * the projection follows that pointer before falling back to the highest version. A deployment
-     * with the Peg open shows one approval and then one live version.
+     * Now the operator does her job, exactly as the Peg does it in the documented loop (R4):
+     *  - she **claims** the order (`POST /sync/orders/:ref/claim`) — the first claim wins and a
+     *    second tab would get 409;
+     *  - her page applies the patch in the Workpeg Tables and pushes the changed row back
+     *    (`POST /sync/delta`), which is how the replica learns that v1 is now superseded.
+     *
+     * The test performs those two calls because a `local-seed` deployment has no open Peg; doing it
+     * this way asserts the *product's* rule (a human approves a quote change) instead of relaxing
+     * `classifyRisk` to make a supersede happen by itself.
+     */
+    const orderRef = String(supersedeOrders[0]?.['ref'] ?? '');
+    expect(orderRef).not.toBe('');
+    const claimed = await apiJson<{ ok: boolean }>(`/sync/orders/${orderRef}/claim`, {
+      method: 'POST',
+      headers: syncHeaders(),
+    });
+    expect(claimed.status).toBe(200);
+    const v1Row = (await replicaRows('quotes')).find((row) => row['ref'] === quoteRef);
+    expect(v1Row).toBeDefined();
+    const pushedBack = await apiJson<{ ok: boolean }>('/sync/delta', {
+      method: 'POST',
+      headers: syncHeaders(),
+      json: {
+        table: 'quotes',
+        op: 'upsert',
+        row: {
+          ...v1Row,
+          status: 'superseded',
+          updated_at: '2026-11-17T09:05:00.000Z',
+        },
+      },
+    });
+    expect(pushedBack.status).toBe(200);
+
+    // v1 is superseded and v2 is the one live version the tourist sees.
+    const quotes = await replicaRows('quotes');
+    expect(quotes.find((row) => row['ref'] === quoteRef)?.['status']).toBe('superseded');
+    expect(quotes.find((row) => row['ref'] === view.body.quote?.quoteRef)?.['status']).toBe('sent');
+    expect(
+      quotes.filter((row) => row['trip_ref'] === tripRef && row['status'] === 'sent'),
+    ).toHaveLength(1);
+
+    /*
+     * What keeps the tourist right is the pointer: the Finance agent filed an order moving
+     * `trips.current_quote_ref` to v2 (low risk, auto-applied here), and the projection follows
+     * that pointer before falling back to the highest version.
      */
     const tripRow = (await replicaRows('trips')).find((row) => row['ref'] === tripRef);
     expect(tripRow?.['current_quote_ref']).toBe(view.body.quote?.quoteRef);
+
     // The revision is a real re-plan at a cheaper tier: the *tool* reports a lower total than v1,
     // and Finance prices that itinerary (never the model's words).
     const revisionLogs = await actionLog(response.body.runId);
     const validated = revisionLogs.find((entry) => entry.tool === 'validate_itinerary');
     const validatedTotal = (
-      validated?.output as { output?: { totalCents?: number | null } } | undefined
+      validated?.output as
+        | { output?: { totalCents?: number | null; itinerary?: { days?: unknown[] } } }
+        | undefined
     )?.output?.totalCents;
     expect(validatedTotal).not.toBeNull();
     expect(validatedTotal).toBeLessThan(REFERENCE_TOTAL_CENTS);
     expect(view.body.quote?.totalCents).toBe(validatedTotal);
+    expect(view.body.quote?.depositCents).toBeLessThan(REFERENCE_DEPOSIT_CENTS);
   });
 
   /* 3. Acceptance --------------------------------------------------------- */

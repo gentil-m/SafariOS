@@ -61,13 +61,16 @@ export {
 export { commandOf, operatorAssistantTools } from './agents/operator-assistant/tools';
 export {
   classifyViolations,
+  comfortScopeOf,
   createPlanner,
   describePlan,
+  itineraryMatchesRequest,
   nextMonthStart,
   type PlannerOutput,
   planDeterministically,
   plannerOutputFromToolCalls,
   plannerRefusalFromToolCalls,
+  planningRequest,
 } from './agents/planner';
 export { plannerTools, type ValidateItineraryOutput } from './agents/planner/tools';
 export {
@@ -131,6 +134,15 @@ export {
   type TripBundle,
 } from './domain/catalogue';
 export {
+  type ComfortLocation,
+  type ComfortPlan,
+  comfortPlan,
+  comfortTiers,
+  tierByLocationOf,
+  tierForPreference,
+  tierRank,
+} from './domain/comfort';
+export {
   type BuildContext,
   type BuildOptions,
   type BuildResult,
@@ -150,12 +162,21 @@ export {
 } from './domain/quote';
 export {
   type ExtractedRequest,
+  extractedRequestFromFacts,
   extractRequest,
+  type FoldedConversation,
+  foldConversation,
+  hasConversationRequest,
   mergeRequests,
   parseBudgetCents,
   parseDays,
+  parseExtractedRequest,
   parsePax,
   parseStartDate,
+  type Revision,
+  requestOfRun,
+  requestScopeOf,
+  revisionOf,
 } from './domain/request';
 export {
   type AgentTemplate,

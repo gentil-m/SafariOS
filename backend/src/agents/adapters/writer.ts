@@ -27,12 +27,23 @@ import {
   TABLES,
   type TableAlias,
 } from '@safarios/shared';
+import type { Config, Env } from '../../env';
+import { readInboundKeys } from '../../env';
 import { nowIso } from '../../lib/time';
 import type { ReplicaClient } from '../../services/replica-client';
 import { WorkpegWriter as InboundWriter, type WritePriority } from '../../workpeg/writer';
 
 /** Tables whose write must never be delayed behind anything else. */
 const HIGH_PRIORITY_TABLES: ReadonlySet<string> = new Set(['agent_orders', 'invoices', 'payments']);
+
+/** What pushing one already-stored row to Workpeg ended up doing. */
+export interface PushResult {
+  /** `sent` = Workpeg accepted the row; `local` = no Peg in this mode; `failed` = logged, not thrown. */
+  readonly status: 'sent' | 'local' | 'failed';
+  readonly ref: string;
+  /** Why it failed, when it did (`no_key`, `rate_limited`, `rejected`…). */
+  readonly reason: string | null;
+}
 
 export interface AgentWriterOptions {
   readonly replica: ReplicaClient;
@@ -101,6 +112,43 @@ export class WorkpegWriterAdapter implements WorkpegWriter {
     await this.appendRecord('agent_orders', row as unknown as Record<string, unknown>);
     return { ref, deduplicated: false };
   }
+
+  /**
+   * Sends a row this backend has **already** stored in the replica on to Workpeg.
+   *
+   * The tourist API owns its writes (`TripService.appendRow` puts the trip, the quote, the invoice
+   * and the payment in the replica `pending`), and until this method existed nothing pushed them:
+   * in `DATA_MODE=workpeg` the operator never saw a tourist's trip in the Peg. The replica stays
+   * the lead (a tourist request must not fail because a remote write is slow or rejected); this is
+   * the one-way sync path, and it is deliberately idempotent on the row `ref` — the inbound
+   * `Idempotency-Key` makes a retry a no-op rather than a second row.
+   *
+   * `local` in `local-seed` mode by construction (`mirrorToWorkpeg === false`): there is no Peg, and
+   * the replica is the store of record.
+   */
+  async pushRow(table: TableAlias, row: Readonly<Record<string, unknown>>): Promise<PushResult> {
+    const ref = String(row['ref'] ?? '');
+    if (ref === '') throw new TypeError(`pushRow(${table}): the row has no ref.`);
+    if (!this.mirrorToWorkpeg) return { status: 'local', ref, reason: null };
+
+    const result = await this.inbound.write({
+      table,
+      columns: { ...row },
+      idempotencyKey: ref,
+      priority: priorityOf(table),
+    });
+    if (!result.ok) {
+      this.logger?.log('warn', 'workpeg inbound write failed', {
+        table,
+        ref,
+        reason: result.reason,
+        status: result.status,
+        attempts: result.attempts,
+      });
+      return { status: 'failed', ref, reason: result.reason };
+    }
+    return { status: 'sent', ref, reason: null };
+  }
 }
 
 /** §7 priority: `agent_logs` mirrors last, orders and money first, everything else normal. */
@@ -129,4 +177,37 @@ export function createLocalWriter(options: {
 /** The row schema of a table, so a caller can validate before writing (used by the smoke script). */
 export function rowSchemaOf(table: TableAlias) {
   return TABLES[table].rowSchema;
+}
+
+/**
+ * The writer of an outbound path, wired from the bindings — the **one** place that decides whether
+ * this deployment talks to Workpeg.
+ *
+ * Two callers need it and they must never disagree: the agents' write tools (via
+ * `buildAgentGraph`) and the tourist API's own rows (`TripService`: a trip, a quote, an invoice, a
+ * payment). In `local-seed` mode both get a replica-only writer, so nothing is attempted and the
+ * replica is authoritative; in `workpeg` mode both get the inbound writer, so a tourist's trip
+ * lands in the Peg instead of dying in the replica.
+ */
+export function createOutboundWriter(options: {
+  env: Env;
+  config: Config;
+  replica: ReplicaClient;
+  logger?: Logger;
+  /** Injected for tests: the inbound client's transport, so no test needs the network. */
+  fetchImpl?: typeof fetch;
+}): WorkpegWriterAdapter {
+  const inbound = new InboundWriter({
+    ...(options.config.workpegInboundUrl === ''
+      ? {}
+      : { inboundUrl: options.config.workpegInboundUrl }),
+    keys: readInboundKeys(options.env),
+    ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
+  });
+  return new WorkpegWriterAdapter({
+    replica: options.replica,
+    inbound,
+    ...(options.logger === undefined ? {} : { logger: options.logger }),
+    mirrorToWorkpeg: options.config.dataMode === 'workpeg',
+  });
 }

@@ -5,12 +5,17 @@
  * (plus its customer, its web `channel_messages` row and its trip token), appending a tourist
  * message, accepting a quote (which issues the deposit invoice) and building the day programme.
  *
- * Every table row this service creates is written twice, deliberately:
- *  1. optimistically into the replica with `sync_state = "pending"`, so the agents read their own
- *     writes immediately (prompt.md §4);
- *  2. through `WorkpegWriter` in `workpeg` mode, so the Peg's Tables stay the source of truth.
- * In `local-seed` mode step 2 is skipped (there is no Peg yet) and the replica is authoritative.
+ * Every table row this service **originates** is written twice, deliberately:
+ *  1. first into the replica with `sync_state = "pending"`, so the agents read their own writes
+ *     immediately (prompt.md §4) and a tourist request never fails on a remote hiccup;
+ *  2. then, in `workpeg` mode only, through the `WorkpegWriter` adapter, so the Peg's Tables stay
+ *     the source of truth and the operator actually sees the trip.
+ * In `local-seed` mode step 2 does not happen (there is no Peg) and the replica is authoritative.
+ * A row the Peg already holds is never re-pushed: an inbound write may only ADD, so rewriting one
+ * would duplicate it — those (`syncState: 'synced'`) stay replica-only by design.
  */
+
+import type { Logger } from '@safarios/agents';
 import {
   addDays as addDaysShared,
   type Cents,
@@ -31,6 +36,8 @@ import {
   type TripRow,
   type TripStepRow,
 } from '@safarios/shared';
+import { logLevelFromEnv, StructuredLogger } from '../../agents/adapters/logger';
+import { createOutboundWriter, type WorkpegWriterAdapter } from '../../agents/adapters/writer';
 import { OrchestratorClient } from '../../do/orchestrator';
 import type { Config, Env } from '../../env';
 import { randomToken } from '../../lib/crypto';
@@ -66,17 +73,40 @@ export class TripService {
   private readonly events: EventPublisher;
   private readonly config: Config;
   private readonly env: Env;
+  /**
+   * The outbound writer (`WorkpegWriter` adapter), or `null` when this deployment has no Peg at
+   * all — i.e. in `local-seed` mode. `null` is the honest "there is nowhere to push to", which is
+   * why a row write is complete there with the replica alone.
+   */
+  private readonly replicaWriter: WorkpegWriterAdapter | null;
+  private readonly logger: Logger;
 
   constructor(deps: {
     replica: ReplicaClient;
     events: EventPublisher;
     config: Config;
     env: Env;
+    /** Injected by the tests and by `buildServices`; built from the bindings when absent. */
+    writer?: WorkpegWriterAdapter | null;
+    logger?: Logger;
   }) {
     this.replica = deps.replica;
     this.events = deps.events;
     this.config = deps.config;
     this.env = deps.env;
+    this.logger =
+      deps.logger ?? new StructuredLogger({ level: logLevelFromEnv(deps.env.AGENT_LOG_LEVEL) });
+    this.replicaWriter =
+      deps.writer === undefined
+        ? deps.config.dataMode === 'workpeg'
+          ? createOutboundWriter({
+              env: deps.env,
+              config: deps.config,
+              replica: deps.replica,
+              logger: this.logger,
+            })
+          : null
+        : deps.writer;
   }
 
   /* ----------------------------------------------------------------------- */
@@ -502,9 +532,27 @@ export class TripService {
   /* ----------------------------------------------------------------------- */
 
   /**
-   * Writes a row optimistically into the replica. In `workpeg` mode the same row is also sent
-   * through the inbound key; a failure there is logged but never loses the local write, because
-   * the Peg sync will bring the truth back.
+   * Writes a row into the replica, then — in `workpeg` mode — pushes it to Workpeg through the
+   * existing `WorkpegWriter` adapter (inbound key, `Idempotency-Key` = the row `ref`).
+   *
+   * The replica **leads**: a tourist request must not fail because a remote write is slow, rate
+   * limited or rejected, and the agents must be able to read their own write immediately. So the
+   * order is replica first, Peg second, and a Peg failure is logged and left `pending` for the sync
+   * path to retry — never silently dropped and never thrown into the tourist's face.
+   *
+   * In `local-seed` mode there is no Peg and the replica *is* the store of record; the writer's
+   * `pushRow` reports `local` and does nothing, which is why this path is correct in both modes.
+   *
+   * The push goes through `pushRow` rather than the adapter's `appendRecord` **on purpose**:
+   * `appendRecord` checks the replica for the row `ref` first and returns `deduplicated: true` for
+   * a row that is already there — which this one always is, because the replica write just
+   * happened. It would therefore send nothing at all. `pushRow` is the same inbound write with the
+   * same stable `Idempotency-Key`, minus the "do I already have it locally" question, which the
+   * caller has already answered.
+   *
+   * The honest limit: a deployment in `workpeg` mode must still load the demo tables, mint one
+   * inbound key per table and grant the `inbound` scope, exactly as `docs/demo-runbook.md` lists —
+   * without them every push reports `no_key` in the log and the Peg shows nothing.
    */
   async appendRow<T>(
     table: Parameters<ReplicaClient['append']>[0],
@@ -512,7 +560,45 @@ export class TripService {
     options: { syncState?: 'pending' | 'synced' } = {},
   ): Promise<T> {
     const stored = await this.replica.append(table, row, options);
+    // Only rows this backend **originated** are pushed. A `synced` write is the replica confirming
+    // a row the Peg already holds (see `acceptQuote`, which rewrites quote versions the Peg sent
+    // us); the inbound path may only ADD rows, so pushing one would create a duplicate in the Peg.
+    // Changing an existing Peg row is an `agent_orders` update, not an inbound write (R4).
+    if ((options.syncState ?? 'pending') === 'pending') {
+      await this.pushToWorkpeg(table, stored);
+    }
     return stored as T;
+  }
+
+  /**
+   * Pushes one already-stored row to Workpeg, if this deployment has a Peg.
+   *
+   * A failure is logged with its reason (`no_key`, `rate_limited`, `rejected`…) and the row stays
+   * `pending` in the replica: that is the state the Peg's next snapshot/delta confirms, so nothing
+   * is lost and no tourist request fails on a remote hiccup.
+   */
+  private async pushToWorkpeg(
+    table: Parameters<ReplicaClient['append']>[0],
+    row: Record<string, unknown>,
+  ): Promise<void> {
+    if (this.replicaWriter === null) return;
+    try {
+      const result = await this.replicaWriter.pushRow(table, row);
+      if (result.status === 'failed') {
+        this.logger.log('warn', 'a row was stored locally but not pushed to Workpeg', {
+          table,
+          ref: result.ref,
+          reason: result.reason,
+        });
+      }
+    } catch (error) {
+      // The writer never throws on a business outcome; a throw here is a bug in the adapter and
+      // must still not fail the request that already has its row.
+      this.logger.log('error', 'pushing a row to Workpeg threw', {
+        table,
+        message: error instanceof Error ? error.message : 'unknown error',
+      });
+    }
   }
 
   /** Starts the orchestrator run for a trigger; a failure must not fail the tourist request. */

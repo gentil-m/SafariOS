@@ -5,7 +5,7 @@
 version the action log reports:
 
 ```
-<!-- prompt: planner@1 -->
+<!-- prompt: planner@2 -->
 ```
 
 ## Why a generated module

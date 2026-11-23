@@ -9,12 +9,16 @@
  *
  * So this runner is thin on purpose: it keeps the agents' serialisable `RunState` inside the DO's
  * `scratch` column, asks `createStepRunner()` for one step, and translates the result into the
- * `StepOutcome` shape the DO already persists and acts on. It adds exactly two things the agents
+ * `StepOutcome` shape the DO already persists and acts on. It adds exactly three things the agents
  * cannot know:
  *
  *  1. **facts resolution** before the first step (`resolveRunFacts`), so a monitor run knows which
  *     incident it is about and a quote step knows the itinerary the Planner just produced;
- *  2. **conversation history** for a revision, read from the trip's own `channel_messages` rather
+ *  2. **the conversation of the trip** (`request_extraction`, `request_scope_places`): every
+ *     message of the trip folded with the agents' own `mergeRequests`, so a revision
+ *     ("cheaper hotel in Rubavu") is resolved against what was agreed instead of against the last
+ *     message alone — the A1 defect, where a six-day trip became a three-day one;
+ *  3. **conversation history** for a revision, read from the trip's own `channel_messages` rather
  *     than trusting the caller to resend it.
  *
  * Nothing here decides a number, a price or an availability: those come from the tool handlers.
@@ -29,7 +33,9 @@ import {
   type Clock,
   createRunState,
   type EventBus,
+  type ExtractedRequest,
   type effectsOf,
+  foldConversation,
   type Logger,
   type OrchestratorStepRunner,
   parseRunState,
@@ -60,6 +66,34 @@ import type { ReplicaClient } from '../services/replica-client';
 const AGENT_STATE_KEY = 'agent_state';
 /** The key holding the facts resolved for this run, so they survive an alarm boundary. */
 const AGENT_FACTS_KEY = 'agent_facts';
+/**
+ * Fact keys carrying the folded conversation. The extraction is the agents' own
+ * `ExtractedRequest` (plain JSON), persisted in the run's `scratch` like every other fact: it must
+ * survive the eviction between two alarms, and it must be the *conversation*, never the last
+ * message alone.
+ */
+export const REQUEST_FACT_KEY = 'request_extraction';
+export const REQUEST_SCOPE_FACT_KEY = 'request_scope_places';
+/**
+ * The itinerary the trip already has. A revision amends it: rebuilding from the template's defaults
+ * re-decides the comfort tier and the vehicle category the tourist was quoted for, which is how a
+ * "cheaper hotel in Rubavu" revision was measured $597 *more* expensive than the trip it replaced.
+ */
+export const PREVIOUS_ITINERARY_FACT_KEY = 'previous_itinerary';
+
+/**
+ * The triggers whose run plans an itinerary from the tourist's own words (prompt.md §10.1).
+ * Their messages are folded into the `request_extraction` fact; every other trigger (a payment, an
+ * incident, an operator command) has its own input and must not be handed a request.
+ */
+const PLANNING_CONVERSATION_TRIGGERS: ReadonlySet<OrchestratorTrigger> =
+  new Set<OrchestratorTrigger>(['trip.requested', 'trip.message', 'channel.message_received']);
+
+/** The triggers that receive the earlier turns as agent `history` (a revision, a question). */
+const HISTORY_TRIGGERS: ReadonlySet<OrchestratorTrigger> = new Set<OrchestratorTrigger>([
+  'trip.message',
+  'tourist.question',
+]);
 
 export interface RealAgentRunnerDeps {
   readonly agents: AgentSet;
@@ -183,7 +217,11 @@ export class RealAgentRunner implements AgentRunner {
       return {};
     });
 
-    const history = await this.historyFor(state);
+    const messages = await this.conversationFor(state);
+
+    // The earlier turns, for the agents that answer on top of a conversation. The newest message is
+    // the run's own input (it is in `input.text`), so it is not repeated as history.
+    const history = HISTORY_TRIGGERS.has(state.event.trigger) ? messages.slice(0, -1) : [];
 
     return createRunState({
       runId: state.runId,
@@ -195,8 +233,81 @@ export class RealAgentRunner implements AgentRunner {
         },
       },
       now: nowIso(),
-      facts: { ...resolved, ...this.correlationFacts(state), ...state.scratch },
+      facts: {
+        ...resolved,
+        ...this.correlationFacts(state),
+        ...(await this.conversationFacts(state, messages)),
+        ...state.scratch,
+      },
     });
+  }
+
+  /**
+   * The folded request of the whole conversation, as the run's facts (`request_extraction`,
+   * `request_scope_places`), plus the itinerary the trip already has when this run revises it.
+   *
+   * A `trip.message` run states only what the tourist wants to **change**: "cheaper hotel in
+   * Rubavu" carries no pax, no days and no places. Planning from that message alone rebuilt the
+   * trip from scratch and produced a three-day safari for a six-day gorillas-and-Kivu request (the
+   * A1 defect). So the messages of the trip are folded with the agents' own `mergeRequests` before
+   * any step runs, and the Planner, its `extract_request` tool and its deterministic path all read
+   * that one fact.
+   *
+   * **Why the run's facts and not the trip row.** The extraction is derived state, so it is stored
+   * in the run's `scratch` (which survives an alarm and an eviction — that was the requirement) and
+   * **recomputed from `channel_messages` on the first step of every run**. That record is the
+   * durable one: it is the Inbox, it survives a demo reset only as far as the seeded history does,
+   * and `trips` has no column to hold an extraction (the contract in `shared/` is frozen). A reset
+   * that clears the runs therefore loses nothing that matters — the next revision re-folds the
+   * messages and reaches the same answer, deterministically.
+   *
+   * Only the triggers that *plan* receive it: a pricing or monitor step must not start believing the
+   * conversation is its input.
+   */
+  private async conversationFacts(
+    state: RunState,
+    messages: readonly { readonly role: 'user' | 'assistant'; readonly content: string }[],
+  ): Promise<Record<string, unknown>> {
+    if (!PLANNING_CONVERSATION_TRIGGERS.has(state.event.trigger)) return {};
+    if (messages.length === 0) return {};
+    const folded = foldConversation(
+      messages.filter((message) => message.role === 'user').map((message) => message.content),
+      { referenceYear: Number(this.deps.context.clock.todayKigali().slice(0, 4)) },
+    );
+    if (folded.request === null) return {};
+    return {
+      [REQUEST_FACT_KEY]: folded.request satisfies ExtractedRequest,
+      [REQUEST_SCOPE_FACT_KEY]: [...folded.scopePlaces],
+      ...(await this.previousItineraryFact(state)),
+    };
+  }
+
+  /**
+   * The trip's current itinerary, for a revision to amend (`previous_itinerary`).
+   *
+   * `trip.message` is the only trigger that revises: every other planning trigger either starts a
+   * trip (`trip.requested`) or opens a new one from a channel message. A trip with no itinerary yet
+   * contributes nothing, which is the honest answer — there is nothing to carry. A read failure is
+   * logged and treated the same way: the planner then plans from the request alone, which is the old
+   * behaviour rather than a crash.
+   */
+  private async previousItineraryFact(state: RunState): Promise<Record<string, unknown>> {
+    if (state.event.trigger !== 'trip.message') return {};
+    const tripRef = state.tripRef;
+    if (tripRef === null) return {};
+    try {
+      const row = await this.deps.replica.getRow('trips', tripRef);
+      const raw = row === null ? null : (parseRow('trips', row)?.itinerary_json ?? null);
+      if (raw === null) return {};
+      return { [PREVIOUS_ITINERARY_FACT_KEY]: JSON.parse(raw) as unknown };
+    } catch (error) {
+      this.deps.logger.log('warn', 'the previous itinerary could not be read for a revision', {
+        runId: state.runId,
+        tripRef,
+        message: error instanceof Error ? error.message : 'unknown error',
+      });
+      return {};
+    }
   }
 
   /**
@@ -234,18 +345,19 @@ export class RealAgentRunner implements AgentRunner {
   }
 
   /**
-   * The tourist's earlier messages on this trip, oldest first, as the agent conversation.
+   * Every tourist message on this trip, oldest first, as the agent conversation.
    *
    * Read from `channel_messages` (the Inbox is the record of every channel) rather than from the
    * event: a webhook retry would carry a different payload, and a revision must still resolve
-   * against what was actually agreed.
+   * against what was actually agreed. `trip.requested` reads it too, so the very first message of
+   * the trip is folded the same way a revision is.
    */
-  private async historyFor(
+  private async conversationFor(
     state: RunState,
   ): Promise<{ role: 'user' | 'assistant'; content: string }[]> {
     if (state.tripRef === null) return [];
-    if (state.event.trigger !== 'trip.message' && state.event.trigger !== 'tourist.question') {
-      return [];
+    if (!PLANNING_CONVERSATION_TRIGGERS.has(state.event.trigger)) {
+      if (!HISTORY_TRIGGERS.has(state.event.trigger)) return [];
     }
     try {
       const rows = await this.deps.replica.rows('channel_messages', {

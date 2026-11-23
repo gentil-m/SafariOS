@@ -24,7 +24,7 @@ function toTemplateLiteral(source: string): string {
   return source.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${');
 }
 
-/** Prompt version declared in the header comment, e.g. `planner@1`. */
+/** Prompt version declared in the header comment, e.g. `planner@2`. */
 function promptVersion(source: string): string {
   const match = /<!--\s*prompt:\s*([a-z0-9_-]+)@([0-9]+)\s*-->/.exec(source);
   if (match === null) throw new Error('prompt.md is missing its <!-- prompt: name@N --> header');

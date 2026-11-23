@@ -23,12 +23,21 @@ import { z } from 'zod';
 import { resolveLocation } from '../../data/rows';
 import { permitAvailability, roomsAvailability } from '../../domain/availability';
 import { type Catalogue, itineraryContext, loadCatalogue } from '../../domain/catalogue';
+import { comfortPlan, tierByLocationOf } from '../../domain/comfort';
 import {
   activityLocationRef,
   buildItinerary,
   pickAccommodation,
 } from '../../domain/itinerary-builder';
-import { type ExtractedRequest, extractRequest } from '../../domain/request';
+import {
+  type ExtractedRequest,
+  extractedRequestFromFacts,
+  extractRequest,
+  parseItineraryValue,
+  previousItineraryFromFacts,
+  requestScopeOf,
+} from '../../domain/request';
+import { carriedItinerary } from '../../domain/revision';
 import { type AgentTemplate, rankTemplates, scoreTemplate } from '../../domain/templates';
 import { fail, succeed } from '../../errors';
 import type { AgentContext } from '../../ports';
@@ -166,6 +175,13 @@ export interface ExtractedRequestOutput extends ExtractedRequest {
   readonly resolvedPlaces: readonly { readonly ref: string; readonly name: string }[];
   /** Same budget in dollars, for display only — the agents never compute with it. */
   readonly budgetUsd: number | null;
+  /**
+   * `true` when the values come from the **conversation** rather than from the message alone
+   * (`trip.message`: the orchestrator folded every message of the trip). A revision says
+   * "cheaper hotel in Rubavu" and states no pax, no days and no places; answering that with the
+   * message alone is how a six-day trip became a three-day one.
+   */
+  readonly fromConversation: boolean;
 }
 
 export interface ItineraryTemplateSummary {
@@ -228,7 +244,10 @@ async function extractRequestHandler(
   input: { text: string },
   context: AgentContext,
 ): Promise<{ ok: true; output: ExtractedRequestOutput }> {
-  const extracted = extractRequest(input.text);
+  // The conversation of the trip, when the orchestrator resolved one: a revision states only what
+  // it changes, and the pax/days/places the tourist already agreed to live in the earlier messages.
+  const conversation = extractedRequestFromFacts(context.facts);
+  const extracted = conversation ?? extractRequest(input.text);
   const catalogue = await loadCatalogue(context);
   const resolved = extracted.placeMentions
     .map((mention) => resolveLocation(catalogue.locations, mention))
@@ -239,6 +258,7 @@ async function extractRequestHandler(
     ...extracted,
     resolvedPlaces: resolved,
     budgetUsd: extracted.budgetCents === null ? null : extracted.budgetCents / 100,
+    fromConversation: conversation !== null,
   });
 }
 
@@ -252,21 +272,25 @@ async function listTemplatesHandler(
 ): Promise<{ ok: true; output: ItineraryTemplateSummary[] }> {
   const templates = templatesOf(context);
   const catalogue = await loadCatalogue(context);
+  // The conversation of the trip wins over the message: a revision ("cheaper hotel in Rubavu")
+  // names no days and no places, so ranking the templates against it alone would offer a short
+  // safari for a six-day gorillas request (the A1 defect).
+  const conversation = extractedRequestFromFacts(context.facts);
   const resolvedRefs = (input.location_refs ?? []).map(
     (entry) => resolveLocation(catalogue.locations, entry)?.ref ?? entry,
   );
 
+  const text = conversation?.text ?? input.text;
+  const days = conversation?.days ?? input.days ?? null;
   const request = {
-    days: input.days ?? null,
-    pax: 2,
-    text: input.text ?? '',
+    days,
+    pax: conversation?.pax ?? 2,
+    text: text ?? '',
     locationRefs: resolvedRefs,
   };
   // Ranking needs a request; without one the file order is the honest answer.
   const ranked =
-    input.text === undefined && input.days === undefined
-      ? templates
-      : rankTemplates(templates, request);
+    text === undefined && input.days === undefined ? templates : rankTemplates(templates, request);
 
   return succeed(
     ranked.map((template) => ({
@@ -497,6 +521,12 @@ async function checkPermitHandler(
  * When `itinerary` is supplied it is validated as-is (the model may have adapted one), otherwise
  * the deterministic builder produces it — which is also the fallback path, so both go through the
  * exact same validation.
+ *
+ * **A comfort preference the tourist stated is not the model's to drop.** "Cheaper hotel in
+ * Rubavu" is in the request (`wantsCheaper` + the place), so the tier it asks for is applied to the
+ * nights it names whatever `tier` argument the model passes — a revision that comes back at the
+ * same price is not the revision the tourist asked for (the A1 defect). The model may still ask for
+ * an *upgrade* tier and gets it; it cannot quietly plan a cheaper trip as a luxury one.
  */
 async function validateItineraryHandler(
   input: {
@@ -522,6 +552,27 @@ async function validateItineraryHandler(
     });
   }
 
+  // The tourist's own comfort preference: the folded conversation when the orchestrator resolved
+  // one, otherwise there is none to enforce and the `tier` argument stands alone.
+  const comfort = comfortForTemplate(context, catalogue.locations, template.nights);
+  // A revision amends the trip the tourist already has: its comfort tiers and its vehicle category
+  // are carried over, so "cheaper hotel in Rubavu" cannot come back $597 more expensive because the
+  // rest of the plan was silently rebuilt from the template's defaults.
+  const carried = carriedItinerary(
+    parseItineraryValue(previousItineraryFromFacts(context.facts)),
+    catalogue.accommodations,
+  );
+  const carriedTiers: Record<string, AccommodationTier> =
+    carried.tierByLocation === null ? {} : { ...carried.tierByLocation };
+  // The model's `tier` decides the nights the tourist did not speak about — and it decides **none**
+  // of them when the tourist did speak: "cheaper hotel in Rubavu" is a scope, so a blanket
+  // `tier: budget` from the model must not quietly lower Musanze as well.
+  if (input.tier !== undefined && comfort.tierByLocation === null) {
+    for (const night of template.nights) carriedTiers[night.location_ref] = input.tier;
+  }
+  const tierByLocation = { ...carriedTiers, ...(comfort.tierByLocation ?? {}) };
+  const appliedTiers = Object.keys(tierByLocation).length === 0 ? null : tierByLocation;
+
   const built = buildItinerary(
     {
       locations: catalogue.locations,
@@ -545,8 +596,12 @@ async function validateItineraryHandler(
       startDate: input.start_date,
       pax: input.pax,
       budgetCents: input.budget_cents === undefined ? undefined : asCents(input.budget_cents),
-      tier: input.tier ?? null,
-      vehicleType: input.vehicle_type ?? null,
+      // A stated cheaper/upgrade preference decides the tier of the nights it names; the model's
+      // `tier` decides the others (it is otherwise just a way to fit a budget); and the carried
+      // itinerary decides every night the revision did not touch.
+      tier: appliedTiers === null ? (input.tier ?? null) : null,
+      ...(appliedTiers === null ? {} : { tierByLocation: appliedTiers }),
+      vehicleType: carried.vehicleType ?? input.vehicle_type ?? null,
       dropActivityRefs: input.drop_activity_refs ?? [],
       ...(input.rooms === undefined ? {} : { rooms: input.rooms }),
       arrivalAt: input.arrival_at ?? null,
@@ -557,14 +612,9 @@ async function validateItineraryHandler(
   if (input.itinerary === undefined) {
     itinerary = built.itinerary;
   } else {
-    try {
-      itinerary = parseItinerary(input.itinerary);
-    } catch (error) {
-      return fail(
-        'invalid_arguments',
-        `The itinerary you supplied is not a valid Itinerary object: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
+    const supplied = parseSuppliedItinerary(input.itinerary);
+    if (!supplied.ok) return fail('invalid_arguments', supplied.message);
+    itinerary = supplied.itinerary;
   }
 
   const validation = validateWithContext(itinerary, catalogue, templates);
@@ -587,8 +637,52 @@ async function validateItineraryHandler(
   return succeed(output);
 }
 
-/** Runs `validateItinerary` with the context assembled from a catalogue. */
-export function validateWithContext(
+/**
+ * The comfort the planner should apply for one template: whether the tourist stated a preference,
+ * and the tier of each night that answers it.
+ *
+ * `stated: false` means the run has no folded conversation (a single-message run, the smoke script,
+ * a unit test) or the tourist said nothing about comfort — there is then nothing to enforce, and
+ * the Planner tool's `tier` argument stands alone. When a preference *is* stated, the model's
+ * `tier` cannot override the nights it names: "cheaper hotel in Rubavu" lowers Rubavu, and a
+ * pricier tier for the rest is still the tourist's call only if they asked for it (the A1 defect:
+ * a revision that came back at the same price is not the revision they asked for).
+ */
+function comfortForTemplate(
+  context: AgentContext,
+  locations: readonly { readonly ref: string; readonly name: string }[],
+  nights: readonly { readonly location_ref: string }[],
+): { readonly stated: boolean; readonly tierByLocation: Record<string, AccommodationTier> | null } {
+  const conversation = extractedRequestFromFacts(context.facts);
+  if (conversation === null) return { stated: false, tierByLocation: null };
+  const scope =
+    context.facts?.['request_scope_places'] === undefined
+      ? conversation.placeMentions
+      : requestScopeOf(context.facts);
+  const plan = comfortPlan(conversation, scope, locations);
+  if (plan.tier === null) return { stated: false, tierByLocation: null };
+  return { stated: true, tierByLocation: tierByLocationOf(plan, nights) };
+}
+
+/** Parses an itinerary the model supplied; a typed failure instead of a thrown zod error. */
+function parseSuppliedItinerary(
+  value: unknown,
+):
+  | { readonly ok: true; readonly itinerary: Itinerary }
+  | { readonly ok: false; readonly message: string } {
+  try {
+    return { ok: true, itinerary: parseItinerary(value) };
+  } catch (error) {
+    return {
+      ok: false,
+      message: `The itinerary you supplied is not a valid Itinerary object: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    };
+  }
+}
+
+/** Runs `validateItinerary` with the context assembled from a catalogue. */ export function validateWithContext(
   itinerary: Itinerary,
   catalogue: Catalogue,
   templates: readonly AgentTemplate[],

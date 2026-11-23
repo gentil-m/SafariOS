@@ -65,6 +65,12 @@ export interface BuildOptions {
   readonly budgetCents?: Cents | undefined;
   /** Force one comfort tier for every night (the Planner's lever to fit a budget). */
   readonly tier?: AccommodationTier | null;
+  /**
+   * One tier per **place**, from a comfort preference the tourist stated ("cheaper hotel in
+   * Rubavu"). More specific than `tier`, so it wins for the places it names: a scoped change must
+   * not move the nights of every other stop.
+   */
+  readonly tierByLocation?: Readonly<Record<string, AccommodationTier>> | null;
   /** Activities to leave out (a "cheaper" or "shorter" revision). */
   readonly dropActivityRefs?: readonly string[];
   /** Force the vehicle category; by default it follows the pax count. */
@@ -283,7 +289,10 @@ export function buildItinerary(context: BuildContext, options: BuildOptions): Bu
     }
 
     if (day.night !== null) {
-      const tier = forcedTier ?? day.night.tier;
+      // A per-place tier (a scoped "cheaper hotel in Rubavu") wins over the blanket `tier`, which
+      // itself wins over the template's own comfort level. Nothing here computes a price: the tier
+      // only selects a real `accommodations` row, and `computeQuote` prices it (R7).
+      const tier = options.tierByLocation?.[day.night.location_ref] ?? forcedTier ?? day.night.tier;
       const accommodation = pickAccommodation(context.accommodations, day.night.location_ref, tier);
       if (accommodation !== null) {
         const night: ItineraryNightStep = {

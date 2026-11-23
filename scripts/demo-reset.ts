@@ -19,6 +19,11 @@
  *    a trip, its quotes, invoice, payment, bookings, steps, incidents, orders and log lines are all
  *    rows of seed tables. Replacing them restores the seeded historical trips the dashboard needs
  *    (they are part of the seed) and removes everything a run added.
+ *  - **The orchestrator's runs are dropped too** (`POST /api/orchestrator-reset`). They live in
+ *    per-trip Durable Objects, not in the replica, so no table snapshot can reach them — and a run
+ *    left `running` would fire its next alarm *after* the reset, against the reseeded data. The
+ *    reset runs twice (before the tables are replaced, then after) and fails if anything is still
+ *    `running`.
  *  - **Seed annotations are stripped.** Six seed files carry `_verify: true` on rows whose price a
  *    human still has to confirm. The contract's row schemas are strict, so a row with an unknown
  *    `_`-prefixed key is rejected — and a snapshot deletes the table *before* inserting, so posting
@@ -515,8 +520,77 @@ function reportDrift(health: Health, seeds: ReadonlyMap<string, SeedTable>): nev
   process.exit(EXIT_OK);
 }
 
-/** Replaces one table and reports what the replica actually stored. */
-async function replaceTable(
+interface OrchestratorReset {
+  readonly instances: number;
+  readonly runs: number;
+  readonly running: number;
+}
+
+/**
+ * Drops every orchestrator run, and proves nothing is left `running`.
+ *
+ * The runs live in per-trip Durable Objects, not in the replica, so a table snapshot cannot touch
+ * them: `POST /api/orchestrator-reset` is the Worker's own route for it (behind the sync token or
+ * `DEMO_MODE`, like every simulator). It returns the counts it observed; a non-zero `running` is
+ * a failed reset, not a warning — the next alarm of that run would fire against the reseeded data.
+ */
+async function resetOrchestrator(
+  url: string,
+  token: string | null,
+  phase: 'before' | 'after',
+): Promise<OrchestratorReset> {
+  let reply: Reply<OrchestratorReset & { error?: unknown }>;
+  try {
+    reply = await call(url, '/api/orchestrator-reset', {
+      method: 'POST',
+      body: {},
+      ...(token === null ? {} : { token }),
+    });
+  } catch (error) {
+    if (error instanceof Unreachable) {
+      fail(
+        EXIT_UNREACHABLE,
+        'the backend stopped answering while resetting the orchestrator runs.',
+        error.message,
+        'The replica may be reseeded while stale runs survive — run the reset again.',
+      );
+    }
+    throw error;
+  }
+
+  if (reply.status === 401 || reply.status === 403) {
+    fail(
+      EXIT_FAILED,
+      `the backend refused the sync token on the orchestrator reset (HTTP ${String(reply.status)}).`,
+      'Stale agent runs may still fire. Fix SYNC_TOKEN (or DEMO_MODE) and re-run the reset.',
+    );
+  }
+  if (reply.status !== 200) {
+    fail(
+      EXIT_FAILED,
+      `the orchestrator reset answered HTTP ${String(reply.status)}.`,
+      JSON.stringify(reply.body).slice(0, 300),
+      'Stale agent runs may still fire on the reseeded data.',
+    );
+  }
+
+  const observed = reply.body;
+  out(
+    `[demo-reset] runs     ${phase}: ${String(observed.instances)} orchestrator instance(s) reset, ` +
+      `${String(observed.runs)} run(s) stored, ${String(observed.running)} still running`,
+  );
+  if (observed.running > 0) {
+    fail(
+      EXIT_FAILED,
+      `${String(observed.running)} orchestrator run(s) are still running after the reset.`,
+      'A stale run would fire its next alarm against the reseeded data.',
+      'Stop the backend, clear its Durable Object storage, and re-run the reset.',
+    );
+  }
+  return observed;
+}
+
+/** Replaces one table and reports what the replica actually stored. */ async function replaceTable(
   url: string,
   seed: SeedTable,
   token: string,
@@ -604,6 +678,15 @@ async function main(): Promise<void> {
   out(`[demo-reset] token    from ${token.from} (value not printed)`);
   out('');
 
+  /*
+   * The orchestrator keeps its runs in its own Durable Objects, one instance per trip: reseeding
+   * the replica leaves them behind, and a run still `running` fires its next alarm **after** the
+   * reset, against a trip the reset has just replaced (the A3 defect). So it is reset twice — once
+   * before the tables are replaced, while the previous demo's trips are still in the replica and
+   * their instances can be named, and once after, so the seed's own instances are clean too.
+   */
+  await resetOrchestrator(options.url, token.token, 'before');
+
   const failures: string[] = [];
   for (const [index, alias] of aliases.entries()) {
     const seed = seeds.get(alias);
@@ -637,6 +720,10 @@ async function main(): Promise<void> {
     const served = after.body.tables.find((table) => table.table === alias)?.rows ?? -1;
     return served !== (seeds.get(alias)?.rows.length ?? 0);
   });
+
+  // The second pass: the seeded trips now exist, so their orchestrator instances are emptied too.
+  const orchestrator = await resetOrchestrator(options.url, token.token, 'after');
+
   out('');
   if (drifted.length > 0) {
     fail(
@@ -654,7 +741,9 @@ async function main(): Promise<void> {
   out(
     `[demo-reset] RESET OK — ${String(aliases.length)} tables, ${String(
       rows,
-    )} rows, every count verified against the seed.`,
+    )} rows, every count verified against the seed; ${String(
+      orchestrator.instances,
+    )} orchestrator instance(s) cleared, no run left running.`,
   );
   printFacts(demoFacts(seeds));
   printPegChecklist(seeds, after.body.dataMode);

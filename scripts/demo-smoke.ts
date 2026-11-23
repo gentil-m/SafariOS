@@ -386,11 +386,40 @@ function reportRuns(runs: readonly RunRecord[]): void {
   }
 }
 
+/** One night of the itinerary, as the trip view renders it (day + the hotel ref chosen). */
+interface NightRef {
+  readonly day: number;
+  readonly accommodationRef: string;
+}
+
+/** The facts about v1 the revision is judged against. */
+interface ItineraryFacts {
+  readonly totalCents: number;
+  readonly days: number | null;
+  readonly pax: number;
+  readonly nights: readonly NightRef[];
+}
+
+/** The night steps of an itinerary JSON, or `[]` when there is none. */
+function nightsOf(itinerary: { days: { day: number; steps: unknown[] }[] } | null): NightRef[] {
+  if (itinerary === null) return [];
+  const nights: NightRef[] = [];
+  for (const day of itinerary.days) {
+    for (const raw of day.steps) {
+      const step = raw as { kind?: unknown; accommodationRef?: unknown };
+      if (step.kind !== 'night' || typeof step.accommodationRef !== 'string') continue;
+      nights.push({ day: day.day, accommodationRef: step.accommodationRef });
+    }
+  }
+  return nights;
+}
+
 /** Step 1: the request must produce a quote whose total a tool computed. */
 async function quoteStep(): Promise<{
   tripRef: string;
   tripToken: string;
   quote: { quoteRef: string; version: number; totalCents: number; depositCents: number };
+  itinerary: ItineraryFacts;
 }> {
   step('1. Sarah’s request → itinerary + quote');
   const created = await api<{ tripRef: string; tripToken: string; runId: string }>(
@@ -418,7 +447,8 @@ async function quoteStep(): Promise<{
       depositCents: number;
       status: string;
     } | null;
-    itinerary: unknown;
+    itinerary: { days: { day: number; steps: unknown[] }[]; pax: number } | null;
+    pax: number;
     steps: unknown[];
     quoteUnavailableReason: string | null;
   }>(`/api/trips/${tripRef}`, { token: tripToken });
@@ -452,7 +482,8 @@ async function quoteStep(): Promise<{
       `the quote (${usd(quote.totalCents)}) matches no compute_quote result (${
         toolTotals.map((cents) => usd(cents)).join(', ') || 'none'
       }).`,
-      'A price reached the quote without a tool computing it. That is the one thing this demo must never do — investigate before anything else.',
+      'A price reached the quote without a tool computing it. That is the one thing this demo must never do — investigate before anything else. ' +
+        'If the runs above say "deterministic fallback", the model was unavailable and the deterministic path priced this trip: that proves the fallback works, not that the model does. Check LLM_API_KEY and the provider balance.',
     );
   }
   log(
@@ -466,7 +497,132 @@ async function quoteStep(): Promise<{
         `(${usd(REFERENCE_TOTAL_CENTS)}); both are legitimate, the tool computed each.`,
     );
   }
-  return { tripRef, tripToken, quote };
+  return {
+    tripRef,
+    tripToken,
+    quote,
+    itinerary: {
+      totalCents: quote.totalCents,
+      days: view.body.itinerary?.days.length ?? null,
+      pax: view.body.itinerary?.pax ?? view.body.pax,
+      nights: nightsOf(view.body.itinerary),
+    },
+  };
+}
+
+/**
+ * The revision step: "cheaper hotel in Rubavu" must **keep the trip** and lower its price.
+ *
+ * This is the step that was broken in the live demo (A1): the follow-up states no party, no days
+ * and no place of its own, and the Planner re-extracted from it alone, so a six-day
+ * gorillas-and-Kivu trip came back as a three-day safari at a fraction of the price. The check is
+ * deliberately about the *tourist's* facts — day count, pax, and a lower total — never about which
+ * hotel the model chose: the tier is the model's decision, the trip is not.
+ */
+async function revisionStep(input: {
+  tripRef: string;
+  tripToken: string;
+  before: ItineraryFacts;
+}): Promise<{ quoteRef: string; totalCents: number; days: number | null; pax: number }> {
+  step('1b. revision: “cheaper hotel in Rubavu” → quote v2, same trip');
+  const sent = await api<{ runId: string }>(`/api/trips/${input.tripRef}/messages`, {
+    method: 'POST',
+    token: input.tripToken,
+    body: { text: 'cheaper hotel in Rubavu' },
+  });
+  if (sent.status !== 202) fail(`the revision message was refused (HTTP ${String(sent.status)})`);
+  reportRuns(await waitForRuns(input.tripRef));
+
+  const view = await api<{
+    quote: { quoteRef: string; version: number; totalCents: number; depositCents: number } | null;
+    itinerary: { days: { day: number; steps: unknown[] }[]; pax: number } | null;
+    pax: number;
+    quoteUnavailableReason: string | null;
+  }>(`/api/trips/${input.tripRef}`, { token: input.tripToken });
+  if (view.body.quote === null) {
+    fail(
+      'the revision produced no quote.',
+      `quoteUnavailableReason=${String(view.body.quoteUnavailableReason)}. Check the run log above.`,
+    );
+  }
+  const quote = view.body.quote;
+  const days = view.body.itinerary?.days.length ?? null;
+  const pax = view.body.itinerary?.pax ?? view.body.pax;
+  const nights = nightsOf(view.body.itinerary);
+  log(
+    `quote v${String(quote.version)} (${quote.quoteRef}): total ${usd(quote.totalCents)}, ` +
+      `deposit ${usd(quote.depositCents)}, ${String(days ?? '?')} day(s), ${String(pax)} traveller(s)`,
+  );
+
+  // The total is still a tool's number (R7) …
+  const toolTotals = await quotedTotals(input.tripRef);
+  if (!toolTotals.includes(quote.totalCents)) {
+    fail(
+      `the revised quote (${usd(quote.totalCents)}) matches no compute_quote result (${
+        toolTotals.map((cents) => usd(cents)).join(', ') || 'none'
+      }).`,
+      'A price reached the quote without a tool computing it — the one thing this demo must never do.',
+    );
+  }
+
+  // … and the trip survived the revision. These three are the A1 defect, stated as numbers.
+  assertSameTrip(input.before, { days, pax });
+  reportPriceChange(input.before, quote.totalCents);
+
+  // Which nights moved, so the report shows *where* the money changed (never only a delta).
+  const changed = nights
+    .map((night) => {
+      const previous = input.before.nights.find((entry) => entry.day === night.day);
+      return previous === undefined || previous.accommodationRef === night.accommodationRef
+        ? null
+        : `day ${String(night.day)}: ${previous.accommodationRef} → ${night.accommodationRef}`;
+    })
+    .filter((line): line is string => line !== null);
+  if (changed.length > 0) {
+    for (const line of changed) log(`  hotel changed ${line}`);
+  } else {
+    log('  no hotel changed: the model kept the same rooms (reported, not hidden)');
+  }
+  return { quoteRef: quote.quoteRef, totalCents: quote.totalCents, days, pax };
+}
+
+/** The revision must not rebuild the trip: same day count, same party, or the demo failed. */
+function assertSameTrip(before: ItineraryFacts, after: { days: number | null; pax: number }): void {
+  if (after.days !== before.days) {
+    fail(
+      `the revision changed the length of the trip: ${String(before.days)} → ${String(after.days)} day(s).`,
+      'The follow-up asks for a cheaper hotel, not a different trip. This is the A1 defect: the request was re-extracted from the new message alone instead of merged onto what was agreed.',
+    );
+  }
+  if (after.pax !== before.pax) {
+    fail(
+      `the revision changed the party: ${String(before.pax)} → ${String(after.pax)} traveller(s).`,
+      'The follow-up states no party; the merge dropped it instead of keeping it.',
+    );
+  }
+}
+
+/** Reports the price movement, and fails only when the "cheaper" revision got more expensive. */
+function reportPriceChange(before: ItineraryFacts, totalCents: number): void {
+  if (totalCents > before.totalCents) {
+    fail(
+      `the revision raised the price: ${usd(before.totalCents)} → ${usd(totalCents)}.`,
+      'The tourist asked for a cheaper hotel; a more expensive trip is not that answer.',
+    );
+  }
+  if (totalCents === before.totalCents) {
+    // Honest, not a failure: a trip already at the cheapest tier in that place cannot get cheaper,
+    // and saying so is the answer (R7: no invented discount).
+    process.stdout.write(
+      `\n  ⚠ the total did not change (${usd(totalCents)}): the itinerary was already at the\n` +
+        '  cheapest tier in that place, so there is nothing left to lower. Reported, not hidden.\n',
+    );
+    return;
+  }
+  log(
+    `cheaper, same trip: ${usd(before.totalCents)} → ${usd(totalCents)} ` +
+      `(${String(before.days ?? '?')} day(s), ${String(before.pax)} traveller(s))`,
+  );
 }
 
 /** Steps 2 and 3: accept, pay, then the flight delay. `--full` only. */
@@ -577,11 +733,17 @@ async function main(): Promise<void> {
 
   try {
     const quoted = await quoteStep();
+    // The revision is part of the demo proper (it is the step that was broken), so it always runs.
+    const revised = await revisionStep({
+      tripRef: quoted.tripRef,
+      tripToken: quoted.tripToken,
+      before: quoted.itinerary,
+    });
     if (FULL) {
       await paymentAndIncidentStep({
         tripRef: quoted.tripRef,
         tripToken: quoted.tripToken,
-        quoteRef: quoted.quote.quoteRef,
+        quoteRef: revised.quoteRef,
       });
     }
     await usageStep(quoted.tripRef);

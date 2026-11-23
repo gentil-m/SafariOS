@@ -16,9 +16,16 @@ import type { AccommodationTier, Itinerary, ItineraryValidation } from '@safario
 import { type Cents, formatUsd } from '@safarios/shared';
 import { resolveLocation } from '../../data/rows';
 import { loadCatalogue } from '../../domain/catalogue';
+import { type ComfortPlan, comfortPlan, comfortTiers } from '../../domain/comfort';
 import { buildItinerary } from '../../domain/itinerary-builder';
 import type { ExtractedRequest } from '../../domain/request';
-import { extractRequest } from '../../domain/request';
+import {
+  parseItineraryValue,
+  previousItineraryFromFacts,
+  requestOfRun,
+  requestScopeOf,
+} from '../../domain/request';
+import { carriedItinerary, revisedTiers } from '../../domain/revision';
 import type { AgentTemplate } from '../../domain/templates';
 import { rankTemplates } from '../../domain/templates';
 import type { ToolCallRecord } from '../../llm/openrouter';
@@ -113,8 +120,36 @@ export interface PlanOptions {
   readonly arrivalAt?: string | null;
 }
 
-/** Tiers tried, in order, when the first attempt is over budget. */
+/** The tiers a "cheaper" request may be built at, in decreasing comfort. */
 const TIER_LADDER: readonly AccommodationTier[] = ['mid', 'budget', 'luxury'];
+
+/**
+ * The request a plan must satisfy.
+ *
+ * When the orchestrator resolved the **conversation** of the trip (its messages folded with
+ * `mergeRequests`, §10.1) that is the authoritative request: a revision says "cheaper hotel in
+ * Rubavu" and states neither the pax nor the six days, so extracting the message alone would plan
+ * a different trip (the A1 defect). Without that fact — a single-message run, the smoke script, a
+ * unit test — the message itself is all there is, and it is extracted as before.
+ */
+export function planningRequest(
+  input: AgentRunInput,
+  context: AgentContext,
+  referenceYear: number,
+): ExtractedRequest {
+  return requestOfRun(input.text, context.facts, { referenceYear });
+}
+
+/** Places a comfort preference is limited to (empty = every night). */
+export function comfortScopeOf(
+  request: ExtractedRequest,
+  facts: Readonly<Record<string, unknown>> | undefined,
+): readonly string[] {
+  if (facts !== undefined && Object.hasOwn(facts, 'request_scope_places')) {
+    return requestScopeOf(facts);
+  }
+  return request.wantsCheaper || request.wantsUpgrade ? request.placeMentions : [];
+}
 
 /** Violations that make an itinerary unusable regardless of money. */
 const HARD_VIOLATIONS: ReadonlySet<string> = new Set([
@@ -147,6 +182,60 @@ export function classifyViolations(validation: ItineraryValidation): {
 }
 
 /**
+ * The places a request names that the operator cannot serve (R8).
+ *
+ * A place is served when a prepared template visits it (then the itinerary is built from that
+ * template) or when an active, priced `trajets` row touches it. Anything else is a route we do not
+ * sell: Kigali → Goma is the demo's case, and the honest answer names it instead of quietly
+ * building a different trip.
+ */
+function unservedPlaces(
+  resolvedRefs: readonly string[],
+  templates: readonly AgentTemplate[],
+  trajets: readonly {
+    readonly depart: string;
+    readonly arrivee: string;
+    readonly actif: boolean;
+    readonly sur_devis: boolean;
+  }[],
+): string[] {
+  return resolvedRefs.filter((ref) => {
+    if (templates.some((template) => template.location_refs.includes(ref))) return false;
+    return !trajets.some(
+      (trajet) =>
+        trajet.actif && !trajet.sur_devis && (trajet.depart === ref || trajet.arrivee === ref),
+    );
+  });
+}
+
+/** One line for the log: what comfort change was understood, or `null` when none was asked. */
+function describeComfort(comfort: ComfortPlan): string | null {
+  if (comfort.tier === null) return null;
+  if (comfort.everyLocation) {
+    return `the tourist asked for ${comfort.tier} comfort throughout: that tier decides the nights`;
+  }
+  const places = comfort.locations.map((entry) => entry.name).join(', ');
+  return `the tourist asked for ${comfort.tier} comfort in ${places}: only those nights change tier`;
+}
+
+/**
+ * The tiers to try, most faithful to the request first.
+ *
+ * A stated comfort preference constrains the ladder to the direction the tourist asked for
+ * (`comfortTiers`); a forced `minTier` (a test, the demo's "cheapest that works") replaces it
+ * entirely; otherwise the default tier comes first and the ladder follows, which is the
+ * long-standing behaviour of a request that expressed no comfort at all.
+ */
+function tiersToTry(
+  forced: AccommodationTier | null,
+  statedComfort: AccommodationTier | null,
+): readonly (AccommodationTier | null)[] {
+  if (forced !== null) return [forced];
+  if (statedComfort !== null) return comfortTiers(statedComfort);
+  return [null, ...TIER_LADDER];
+}
+
+/**
  * Plans without an LLM. Deterministic, and the same function the fallback uses, which is why the
  * fallback cannot behave differently from the happy path.
  */
@@ -157,7 +246,7 @@ export async function planDeterministically(
 ): Promise<{ output: PlannerOutput; log: string[] }> {
   const log: string[] = [];
   const today = context.clock.todayKigali();
-  const request = extractRequest(input.text, { referenceYear: Number(today.slice(0, 4)) });
+  const request = planningRequest(input, context, Number(today.slice(0, 4)));
   const catalogue = await loadCatalogue(context);
   const templates = templatesOf(context);
 
@@ -174,15 +263,7 @@ export async function planDeterministically(
 
   // A place the tourist named that no template visits **and** that no active route reaches is a
   // route we do not sell (R8: Kigali → Goma). Say so; do not quietly build a different trip.
-  const unserved = resolvedRefs.filter((ref) => {
-    const inTemplate = templates.some((template) => template.location_refs.includes(ref));
-    if (inTemplate) return false;
-    const priced = catalogue.trajets.some(
-      (trajet) =>
-        trajet.actif && !trajet.sur_devis && (trajet.depart === ref || trajet.arrivee === ref),
-    );
-    return !priced;
-  });
+  const unserved = unservedPlaces(resolvedRefs, templates, catalogue.trajets);
   if (unserved.length > 0) {
     const names = unserved.map(
       (ref) => catalogue.locations.find((row) => row.ref === ref)?.name ?? ref,
@@ -198,12 +279,19 @@ export async function planDeterministically(
     };
   }
 
+  // The comfort preference the tourist stated ("cheaper hotel in Rubavu"), as a tier per place.
+  const comfort = comfortPlan(request, comfortScopeOf(request, context.facts), catalogue.locations);
+  const comfortNote = describeComfort(comfort);
+  if (comfortNote !== null) log.push(comfortNote);
+
   const ranked =
     options.templateRef == null
       ? rankTemplates(templates, {
           days: request.days,
           pax: request.pax ?? 2,
-          text: input.text,
+          // The whole conversation, not just the last message: a revision is ranked against what
+          // the tourist asked for from the start (gorillas and Lake Kivu included).
+          text: request.text,
           locationRefs: resolvedRefs,
         })
       : [...templates].sort((a, b) =>
@@ -215,11 +303,26 @@ export async function planDeterministically(
   const startDate = request.startDate ?? nextMonthStart(today);
   const pax = request.pax ?? 2;
   const budgetCents = request.budgetCents === null ? undefined : (request.budgetCents as Cents);
-  const wantedTiers: readonly (AccommodationTier | null)[] =
-    options.minTier != null ? [options.minTier] : [null, ...TIER_LADDER];
+  const wantedTiers = tiersToTry(options.minTier ?? null, comfort.tier);
 
-  const build = (template: AgentTemplate, tier: AccommodationTier | null) =>
-    buildItinerary(
+  // What the trip already has: a revision amends it instead of re-deciding its comfort and its
+  // vehicle. Without this a "cheaper hotel" revision was measured $597 *more* expensive, because
+  // the model's v1 had chosen budget rooms and a minibus and the rebuilt plan went back to the
+  // template's mid tier and a 4x4.
+  const carried = carriedItinerary(
+    parseItineraryValue(previousItineraryFromFacts(context.facts)),
+    catalogue.accommodations,
+  );
+
+  const build = (template: AgentTemplate, tier: AccommodationTier | null) => {
+    // The tiers of this attempt: the carried itinerary with the tourist's change applied on top,
+    // or — with nothing carried — the comfort preference alone, or the tier this attempt tries.
+    const appliedTiers = revisedTiers(
+      carried,
+      comfort.tier === null ? comfort : { ...comfort, tier: tier ?? comfort.tier },
+      template.nights,
+    );
+    return buildItinerary(
       {
         locations: catalogue.locations,
         trajets: catalogue.trajets,
@@ -242,12 +345,14 @@ export async function planDeterministically(
         startDate,
         pax,
         ...(budgetCents === undefined ? {} : { budgetCents }),
-        tier,
+        tier: appliedTiers === null ? tier : null,
+        ...(appliedTiers === null ? {} : { tierByLocation: appliedTiers }),
+        vehicleType: carried.vehicleType,
         dropActivityRefs: options.dropActivityRefs ?? [],
         arrivalAt: options.arrivalAt ?? null,
       },
     );
-
+  };
   /** Best organised-but-blocked attempt seen so far, so a total failure can still explain itself. */
   let best: {
     template: AgentTemplate;
@@ -505,12 +610,24 @@ export function createPlanner(options: { llm: LlmRunner }): PlannerAgent {
       if (result.usedFallback) return result;
 
       const today = context.clock.todayKigali();
-      const request = extractRequest(input.text, { referenceYear: Number(today.slice(0, 4)) });
+      const request = requestOfRun(input.text, context.facts, {
+        referenceYear: Number(today.slice(0, 4)),
+      });
       const fromTools = plannerOutputFromToolCalls(result.toolCalls, request);
       if (fromTools !== null && fromTools.blockedBecause === null) {
         // The model answered in prose AND its last `validate_itinerary` call produced a valid
-        // itinerary: the run is a normal success, not a fallback.
-        return { ...result, output: fromTools };
+        // itinerary: the run is a normal success, not a fallback — provided the itinerary is the
+        // trip the tourist asked for. A revision that silently becomes another trip is exactly the
+        // defect this guard exists to stop, whatever the model says.
+        if (itineraryMatchesRequest(fromTools, request)) {
+          return { ...result, output: fromTools };
+        }
+        return await deterministicInstead(
+          result,
+          input,
+          context,
+          'the itinerary the model validated does not match the request (days or travellers)',
+        );
       }
 
       // A refusal the model established with `get_trajet` is a real answer, not a failure: the
@@ -536,29 +653,65 @@ export function createPlanner(options: { llm: LlmRunner }): PlannerAgent {
 
       // The model answered in prose but never produced a valid itinerary: that is not an
       // acceptable plan, so the deterministic path decides and the log says why (§10.1).
-      const planned = await planDeterministically(input, context);
-      return {
-        ...result,
-        // The model's prose is **dropped**, not appended: it may contain a price it invented, and
-        // showing it next to a real quote is exactly the failure R7 exists to prevent.
-        text: describePlan(planned.output),
-        output: planned.output,
-        usedFallback: true,
-        fallbackTrigger: result.fallbackTrigger ?? 'invalid_final_output',
-        toolCalls: [
-          ...result.toolCalls,
-          {
-            run_id: context.runId,
-            agent: 'planner',
-            tool: 'deterministic_fallback',
-            input: { reason: 'the model did not return a validated itinerary' },
-            output: { steps: planned.log },
-            status: 'ok',
-            duration_ms: 0,
-            ts: context.clock.nowIso(),
-          },
-        ],
-      };
+      return await deterministicInstead(
+        result,
+        input,
+        context,
+        'the model did not return a validated itinerary',
+      );
     },
+  };
+}
+
+/**
+ * `true` when a validated itinerary is the trip the request describes.
+ *
+ * Only the two facts a revision must never lose are checked — the number of days and the party
+ * size — because those are what "cheaper hotel in Rubavu" kept losing (a 6-day 2-person trip came
+ * back as a 3-day one). The template, the tier and the price are legitimately the model's choice.
+ */
+export function itineraryMatchesRequest(
+  output: Pick<PlannerOutput, 'itinerary'>,
+  request: ExtractedRequest,
+): boolean {
+  if (request.days !== null && output.itinerary.days.length !== request.days) return false;
+  if (request.pax !== null && output.itinerary.pax !== request.pax) return false;
+  return true;
+}
+
+/**
+ * The deterministic plan, reported as a fallback with its reason in the action log (§10.1).
+ *
+ * Shared by the two ways the model's answer can be unusable: no valid itinerary, or a valid
+ * itinerary of a different trip. The model's prose is **dropped**, not appended: it may contain a
+ * price it invented, and showing it next to a real quote is exactly the failure R7 exists to
+ * prevent.
+ */
+async function deterministicInstead(
+  result: AgentRunResult<PlannerOutput>,
+  input: AgentRunInput,
+  context: AgentContext,
+  reason: string,
+): Promise<AgentRunResult<PlannerOutput>> {
+  const planned = await planDeterministically(input, context);
+  return {
+    ...result,
+    text: describePlan(planned.output),
+    output: planned.output,
+    usedFallback: true,
+    fallbackTrigger: result.fallbackTrigger ?? 'invalid_final_output',
+    toolCalls: [
+      ...result.toolCalls,
+      {
+        run_id: context.runId,
+        agent: 'planner',
+        tool: 'deterministic_fallback',
+        input: { reason },
+        output: { steps: planned.log },
+        status: 'ok',
+        duration_ms: 0,
+        ts: context.clock.nowIso(),
+      },
+    ],
   };
 }

@@ -74,9 +74,7 @@ export const ORCH_ROUTES = {
   reset: '/reset',
   /** Token usage of this instance's runs. Diagnostic: the demo script and the budget guard read it. */
   usage: '/usage',
-} as const;
-
-/** A run as exposed to the API and to the tests. */
+} as const; /** A run as exposed to the API and to the tests. */
 export interface RunRecord {
   readonly runId: string;
   readonly trigger: OrchestratorTrigger;
@@ -279,8 +277,12 @@ export class OrchestratorDO implements DurableObject {
       return Response.json(this.usageReport());
     }
     if (pathname === ORCH_ROUTES.reset) {
+      // A demo reset must leave **no** run behind, and no alarm either: an alarm still scheduled
+      // by a run the reset just deleted would fire on the next tick against a trip the reset has
+      // already replaced (the A3 defect).
       this.sql.exec('DELETE FROM runs');
-      return Response.json({ ok: true });
+      await this.ctx.storage.deleteAlarm();
+      return Response.json({ ok: true, runs: this.listRuns().length });
     }
     return Response.json({ error: 'Unknown orchestrator route.' }, { status: 404 });
   }
@@ -1068,6 +1070,19 @@ export class OrchestratorClient {
     if (stub === null) return null;
     const result = await callDo<{ run: RunRecord | null }>(stub, ORCH_ROUTES.state, { runId });
     return result.run;
+  }
+
+  /**
+   * Drops every run of one instance — the reset half of a demo reset.
+   *
+   * Without it, `scripts/demo-reset.ts` reseeds the replica while the orchestrator keeps its runs:
+   * a `running` run left by a previous demo fires its next alarm afterwards, against a trip the
+   * reset has just replaced, and the demo shows a stale run finishing on someone else's trip.
+   */
+  async resetInstance(tripRef: string | null): Promise<void> {
+    const stub = this.stubFor(tripRef);
+    if (stub === null) return;
+    await callDo<{ ok: true }>(stub, ORCH_ROUTES.reset);
   }
 
   async reset(): Promise<void> {

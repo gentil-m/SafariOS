@@ -29,17 +29,16 @@ import {
   type WorkpegWriter as WorkpegWriterPort,
 } from '@safarios/agents';
 import type { CreateOrderInput } from '@safarios/shared';
-import { type Config, type Env, readInboundKeys } from '../env';
+import type { Config, Env } from '../env';
 import { TEMPLATE_ROWS } from '../generated/templates';
 import type { AgentRunner } from '../orchestrator/port';
 import { FailingAgentRunner, StubAgentRunner } from '../orchestrator/stub-runner';
 import type { ReplicaClient } from '../services/replica-client';
-import { WorkpegWriter as InboundWorkpegWriter } from '../workpeg/writer';
 import { KigaliClock } from './adapters/clock';
 import { HubEventBus } from './adapters/events';
 import { logLevelFromEnv, StructuredLogger } from './adapters/logger';
 import { ReplicaReaderAdapter } from './adapters/replica-reader';
-import { WorkpegWriterAdapter } from './adapters/writer';
+import { createOutboundWriter } from './adapters/writer';
 import { type BudgetedLlm, createBudgetedLlm } from './llm';
 import { createRealAgentRunner, RealAgentRunner } from './real-runner';
 import { scriptedLlm } from './test-seams';
@@ -133,19 +132,13 @@ export function buildAgentGraph(options: BuildGraphOptions): AgentGraph {
   });
   const agents = options.agents ?? createAgents(llm.llm);
 
-  const inbound = new InboundWorkpegWriter({
-    ...(options.config.workpegInboundUrl === ''
-      ? {}
-      : { inboundUrl: options.config.workpegInboundUrl }),
-    keys: readInboundKeys(options.env),
-  });
-
-  const writer = new WorkpegWriterAdapter({
+  // `local-seed` mode has no Peg: everything stays in the replica. The same factory builds the
+  // writer the tourist API pushes its own rows through, so the two paths cannot disagree.
+  const writer = createOutboundWriter({
+    env: options.env,
+    config: options.config,
     replica: options.replica,
-    inbound,
     logger,
-    // In `local-seed` mode there is no Peg: everything stays in the replica.
-    mirrorToWorkpeg: options.config.dataMode === 'workpeg',
   });
 
   const reader = new ReplicaReaderAdapter(options.replica);
