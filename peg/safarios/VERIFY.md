@@ -43,8 +43,8 @@ Affected calls — every one is written today with `auth=self.token()`, i.e.
 |---|---|
 | Inbox | `POST {backend_url}/api/sim/channel-message` |
 | Agent log | `GET {backend_url}/api/agent-logs?limit=100&since=` |
-| Agent orders | `POST {backend_url}/sync/orders/{ref}/claim`, `POST {backend_url}/sync/order-result` |
-| Admin | `GET {backend_url}/sync/status` |
+| Agent orders | `POST {backend_url}/sync/orders/{ref}/claim`, `POST {backend_url}/sync/order-result`, `POST {backend_url}/sync/delta` (after apply) |
+| Admin | `GET {backend_url}/sync/status`, `POST {backend_url}/sync/snapshot` (Push to backend) |
 
 Until the backend accepts it, those four pages render and explain the refusal
 (`failure.message` is shown as-is) instead of failing silently. Nothing else in
@@ -61,6 +61,8 @@ the Peg depends on the token.
 | B3 | The claim endpoint reads an optional session id. The Peg sends `{"session": "operator-page"}` in the body, because it cannot set the `x-sync-session` header. If the backend only reads the header, every tab is the same session and the 409 protection degrades to "whoever claims first wins" — which is still correct, just coarser. | `pages/agent_orders.py` |
 | B4 | `GET /api/agent-logs` returns `{logs: [{logRef, runId, agent, tool, status, durationMs, tripRef, ts, …}], nextSince}`. The Peg reads exactly those fields and treats `nextSince` as the next `since`. | `pages/agent_log.py` |
 | B5 | `GET /sync/status` returns `{tables: [{table, lastSyncAt, rows, lastMode}], now}`. | `pages/admin.py` |
+| B9 | `POST /sync/snapshot` takes `{table, rows}` and answers `{ok, count, rejected}`. Admin pushes every table alias in definition order, each row being the Workpeg `data` dict without `sync_state`. | `pages/admin.py` `push_to_backend` |
+| B10 | `POST /sync/delta` takes `{table, op: "upsert", row}` after the operator page applies a patch. | `pages/agent_orders.py` `push_delta` |
 | B6 | `POST /api/sim/*` answers with `runId` (nullable) so the page can tell the operator what to watch. Answers without it still render. | `pages/simulator.py`, `pages/inbox.py` |
 | B7 | `POST /api/sim/flight-delay` takes `hours` as a **number**, not a string. The page converts the text field with `float()`. | `pages/simulator.py` |
 | B8 | `POST /api/sim/park-closed` takes an ISO `date`. | `pages/simulator.py` |

@@ -6,7 +6,7 @@
   "license": "UNLICENSED",
   "packageManager": "pnpm@12.8.1",
   "engines": {
-    "node": ">=22"
+    "node": ">=24"
   },
   "scripts": {
     "lint": "biome check .",

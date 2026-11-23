@@ -54,6 +54,8 @@ class AdminPage(App):
     sync_error = State("")
     sync_at = State("")
     syncing = State(False)
+    pushing = State(False)
+    push_note = State("")
 
     settings_open = State(False)
     setting_key = State("")
@@ -759,6 +761,68 @@ class AdminPage(App):
                     "that its URL is right, and that the sync token matches.")
         return message
 
+    def row_for_sync(self, row):
+        """One table row as the backend expects it: the `data` dict, without replica-only fields."""
+        data = {}
+        for key in row["data"]:
+            if key != "sync_state":
+                data[key] = row["data"][key]
+        return data
+
+    async def push_to_backend(self):
+        """Push every Workpeg table to the backend read replica (option B, phase 1).
+
+        One full snapshot per table, in alias order. The operator can repeat this any time; the
+        backend replaces each replica table wholesale. Tables that do not exist yet are skipped.
+        """
+        if self.pushing or self.syncing:
+            return
+        if self.backend() == "":
+            self.push_note = ""
+            self.sync_error = ("No backend_url in the settings table yet. Set it in Settings, "
+                               "then push again.")
+            return
+        if self.token() == "":
+            self.push_note = ""
+            self.sync_error = ("No sync_token in the settings table yet. It must match the "
+                               "Worker SYNC_TOKEN secret.")
+            return
+        self.pushing = True
+        self.push_note = ""
+        self.sync_error = ""
+        tables_pushed = 0
+        rows_pushed = 0
+        rows_rejected = 0
+        try:
+            for alias in self.alias_list():
+                uuid = self.tables.get(alias, "")
+                if uuid == "":
+                    pass
+                else:
+                    peg_rows = await workpeg.get_rows(uuid, limit=LIMIT)
+                    payload = []
+                    for row in peg_rows:
+                        payload.append(self.row_for_sync(row))
+                    answer = await http.post(
+                        self.backend() + "/sync/snapshot",
+                        {"table": alias, "rows": payload},
+                        auth=self.token(),
+                    )
+                    tables_pushed = tables_pushed + 1
+                    rows_pushed = rows_pushed + answer.get("count", len(payload))
+                    rows_rejected = rows_rejected + answer.get("rejected", 0)
+            self.push_note = (
+                f"Pushed {tables_pushed} table(s), {rows_pushed} row(s) accepted"
+                + (f", {rows_rejected} rejected" if rows_rejected > 0 else "")
+                + "."
+            )
+            toast("Read replica updated", kind="success")
+            await self.check_sync()
+        except Exception as e:
+            self.sync_error = self.readable(e.message)
+            toast(self.sync_error, kind="danger")
+        self.pushing = False
+
     # --- render ------------------------------------------------------------
 
     def build(self):
@@ -1045,6 +1109,24 @@ class AdminPage(App):
     def sync_tab(self):
         return Column(
             Section(
+                "Push to backend",
+                "Send a full snapshot of every Workpeg table to the backend read "
+                "replica. Use this after loading demo data, or whenever the Peg "
+                "changed and the agents should see it.",
+                Column(
+                    HelpNote("This is the honest first version of option-B sync: "
+                             "the operator pushes when they choose. Automatic "
+                             "on_table_change deltas can come later."),
+                    Text(self.push_note, tone="success",
+                         visible=self.push_note != ""),
+                    Row(
+                        Spacer(),
+                        self.push_button(),
+                    ),
+                    gap=16,
+                ),
+            ),
+            Section(
                 "Sync status",
                 "What the backend's read copy holds, and when each table last "
                 "reached it.",
@@ -1064,6 +1146,13 @@ class AdminPage(App):
             self.sync_table(),
             gap=24,
         )
+
+    def push_button(self):
+        if self.pushing:
+            return Button("Pushing...", disabled=True)
+        else:
+            return Button("Push to backend", icon="upload",
+                          on_click=self.push_to_backend)
 
     def sync_button(self):
         if self.syncing:
