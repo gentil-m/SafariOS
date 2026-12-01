@@ -67,6 +67,7 @@ interface ConverseRequestBody {
         readonly inputSchema: { readonly json: Readonly<Record<string, unknown>> };
       };
     }[];
+    readonly toolChoice?: { readonly any: Record<string, never> };
   };
 }
 
@@ -189,14 +190,83 @@ export function wireToConverse(transcript: readonly WireMessage[]): {
   return { system, messages };
 }
 
+/** Tools whose successful execution ends the forced-tool phase (see ADR 007, 1 Dec 2026). */
+export function terminalToolsForAgent(agent: string): readonly string[] {
+  switch (agent) {
+    case 'planner':
+      return ['validate_itinerary'];
+    case 'finance':
+      return ['create_quote_draft'];
+    case 'booker':
+      return ['assign_guide', 'assign_driver', 'assign_vehicle'];
+    case 'trip_monitor':
+      return ['mark_incident_resolved', 'escalate_to_operator'];
+    case 'operator_assistant':
+      return ['who_is_free', 'list_unpaid', 'draft_reminders', 'generate_report'];
+    case 'travel_assistant':
+      return ['get_trip', 'get_today_schedule', 'get_contacts', 'get_tourist_notes'];
+    default:
+      return [];
+  }
+}
+
+function toolRecordSucceeded(record: ToolCallRecord): boolean {
+  if (record.status !== 'ok') return false;
+  const envelope = record.output as { ok?: boolean } | null;
+  return envelope?.ok !== false;
+}
+
+function terminalBatchSucceeded(agent: string, batch: readonly ToolCallRecord[]): boolean {
+  const terminals = new Set(terminalToolsForAgent(agent));
+  if (terminals.size === 0) return false;
+  return batch.some((record) => terminals.has(record.tool) && toolRecordSucceeded(record));
+}
+
+/**
+ * Mistral Large 2402 often embeds OpenAI-style tool calls as JSON prose instead of a `toolUse` block.
+ * When every declared name matches, we execute them like real Converse tool uses.
+ */
+export function parseEmbeddedToolCalls(
+  text: string,
+  toolNames: ReadonlySet<string>,
+): LlmToolCall[] {
+  const trimmed = text.trim();
+  const start = trimmed.indexOf('[');
+  if (start === -1) return [];
+
+  for (let end = trimmed.length; end > start; end -= 1) {
+    if (trimmed[end - 1] !== ']') continue;
+    const slice = trimmed.slice(start, end);
+    const parsed = parseJson(slice);
+    if (!Array.isArray(parsed)) continue;
+
+    const calls: LlmToolCall[] = [];
+    for (const item of parsed) {
+      if (typeof item !== 'object' || item === null) continue;
+      const raw = item as { name?: unknown; arguments?: unknown };
+      if (typeof raw.name !== 'string' || !toolNames.has(raw.name)) continue;
+      const args = raw.arguments ?? {};
+      calls.push({
+        id: `embedded_${String(calls.length + 1)}`,
+        type: 'function',
+        function: {
+          name: raw.name,
+          arguments: typeof args === 'string' ? args : JSON.stringify(args),
+        },
+      });
+    }
+    if (calls.length > 0) return calls;
+  }
+  return [];
+}
+
 export function converseToolConfig(
   tools: readonly AgentTool[],
   wrapUp: boolean,
 ): ConverseRequestBody['toolConfig'] | undefined {
   if (wrapUp || tools.length === 0) return undefined;
   const wired = wireTools(tools.map((tool) => tool.definition));
-  // Mistral Large supports client-side tool use via Converse, but `toolChoice` (any/tool) is optional
-  // and model-specific; we send only `tools` and let the model decide (same as tool_choice: auto).
+  // Mistral Large 2402 on Converse returns prose unless `toolChoice.any` is set (measured 1 Dec 2026).
   return {
     tools: wired.map((tool) => ({
       toolSpec: {
@@ -205,10 +275,15 @@ export function converseToolConfig(
         inputSchema: { json: tool.function.parameters },
       },
     })),
+    toolChoice: { any: {} },
   };
 }
 
-export function parseConverseTurn(model: string, body: ConverseResponseBody): LlmTurn | null {
+export function parseConverseTurn(
+  model: string,
+  body: ConverseResponseBody,
+  toolNames?: ReadonlySet<string>,
+): LlmTurn | null {
   const content = body.output?.message?.content ?? [];
   if (content.length === 0) return null;
 
@@ -230,11 +305,16 @@ export function parseConverseTurn(model: string, body: ConverseResponseBody): Ll
     }
   }
 
+  const embedded =
+    toolCalls.length === 0 && toolNames !== undefined
+      ? parseEmbeddedToolCalls(text, toolNames)
+      : [];
+
   return {
     ok: true,
     model,
     content: text,
-    toolCalls,
+    toolCalls: toolCalls.length > 0 ? toolCalls : embedded,
     usage: {
       promptTokens: body.usage?.inputTokens ?? 0,
       completionTokens: body.usage?.outputTokens ?? 0,
@@ -285,9 +365,10 @@ export class BedrockClient {
     let llmCalls = 0;
     let usedFallbackModel = false;
     let hitIterationCap = false;
+    let toolPhaseComplete = false;
 
     for (;;) {
-      const wantsWrapUp = iterations >= this.config.maxIterations;
+      const wantsWrapUp = toolPhaseComplete || iterations >= this.config.maxIterations;
       const turn = await this.complete(transcript, tools, wantsWrapUp, request);
       llmCalls += turn.llmCalls;
       if (turn.ok === false) {
@@ -376,15 +457,20 @@ export class BedrockClient {
         tool_calls: requested,
       });
 
+      const batch: ToolCallRecord[] = [];
       for (const call of requested) {
         const record = await executeToolCall(call, byName, request);
         records.push(record);
+        batch.push(record);
         await request.onToolCall?.(record);
         transcript.push({
           role: 'tool',
           content: serialiseToolOutput(record),
           tool_call_id: call.id,
         });
+      }
+      if (terminalBatchSucceeded(request.agent, batch)) {
+        toolPhaseComplete = true;
       }
       iterations += 1;
       if (iterations >= this.config.maxIterations) hitIterationCap = true;
@@ -526,7 +612,8 @@ export class BedrockClient {
     }
 
     const parsed = parsedJson as ConverseResponseBody;
-    const turn = parseConverseTurn(model, parsed);
+    const toolNames = new Set(tools.map((tool) => tool.definition.name));
+    const turn = parseConverseTurn(model, parsed, toolNames);
     if (turn === null) {
       return {
         kind: 'retryable',

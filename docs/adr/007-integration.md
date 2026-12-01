@@ -89,6 +89,20 @@ by accident.
    simulator now takes the arrival from the itinerary's day-1 transfer, and no longer pre-shifts the
    steps (the Trip Monitor owns that, so the shift was being applied twice).
 
+## Decision 7 — `toolChoice: any` for Mistral Large on Converse (1 Dec 2026)
+
+Measured on `mistral.mistral-large-2402-v1:0` in `eu-west-3`: with only `toolConfig.tools`
+(`tool_choice: auto` equivalent), the model answers in prose (`stopReason=end_turn`) and sometimes
+embeds faux OpenAI-style JSON tool calls in the text. Neither produces a Converse `toolUse` block, so
+the harness falls back deterministically.
+
+`BedrockClient` therefore sends `toolChoice: { any: {} }` whenever tools are offered. Because `any`
+forces a tool on every turn until tools are removed, the loop ends the tool phase as soon as a
+**terminal** tool succeeds (`validate_itinerary` for the planner, `create_quote_draft` for finance
+once `compute_quote` has already run, and the equivalents for the other agents), then runs one final turn **without**
+`toolConfig` for the wrap-up prose. A safety net still parses embedded `[{"name", "arguments"}]`
+arrays in the text when they name declared tools.
+
 ## Consequences
 
 - A live demo run costs on the order of ~230–300 k tokens on Bedrock Mistral Large

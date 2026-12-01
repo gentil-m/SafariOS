@@ -102,6 +102,12 @@ async function main(): Promise<number> {
   // 3. Planner.
   const plannerStarted = Date.now();
   const planned = await agents.planner.run({ text: REQUEST }, context);
+  if (planned.usedFallback) {
+    console.error(
+      'smoke: planner used the deterministic fallback — the Bedrock tool loop did not produce a usable result.',
+    );
+    return 1;
+  }
   console.log(
     `\n--- Planner (${String(Date.now() - plannerStarted)} ms, fallback=${String(planned.usedFallback)}, prompt=${planned.promptVersion}) ---`,
   );
@@ -125,6 +131,12 @@ async function main(): Promise<number> {
     },
     context,
   );
+  if (financeStep.usedFallback) {
+    console.error(
+      'smoke: finance used the deterministic fallback — the Bedrock tool loop did not produce a usable quote.',
+    );
+    return 1;
+  }
   console.log(
     `\n--- Finance (${String(Date.now() - financeStarted)} ms, fallback=${String(financeStep.usedFallback)}, prompt=${financeStep.promptVersion}) ---`,
   );

@@ -142,11 +142,10 @@ En production : `wrangler secret put AWS_BEARER_TOKEN_BEDROCK` (ou les clés IAM
 
 Pour générer un jeton sync : `openssl rand -hex 32`.
 
-**Mesuré, et c'est un piège** : `wrangler dev` n'expose **que** les noms déclarés dans
-`wrangler.jsonc`. `SYNC_TOKEN` et `WORKPEG_INBOUND_KEYS` y sont déclarés → `.dev.vars` suffit.
-`AWS_REGION` et `BEDROCK_MODEL_ID` sont dans `vars` → valeurs par défaut OK. En revanche
-`AWS_BEARER_TOKEN_BEDROCK` (secret), `AGENT_RUNNER`, `ORDER_APPLIER` et `AGENT_LOG_LEVEL` ne le sont
-pas toujours : si le Worker les voit à `null`, passer en `--var` (comme `scripts/demo-smoke.ts`).
+**Mesuré (mis à jour 1 déc. 2026)** : `wrangler dev` lit `backend/.dev.vars` pour tous les secrets
+(`AWS_BEARER_TOKEN_BEDROCK`, clés IAM, `SYNC_TOKEN`, …). Ne **jamais** passer un secret en `--var` :
+il apparaît dans `ps`. `wrangler.jsonc` déclare les vars non secrètes (`AGENT_RUNNER`, `ORDER_APPLIER`,
+`AWS_REGION`, `BEDROCK_MODEL_ID`, …) ; copier `backend/.dev.vars.example` vers `backend/.dev.vars`.
 L'API utilisée est **Bedrock Runtime Converse** (`POST …/model/{id}/converse` dans la région choisie,
 souvent **Paris `eu-west-3`**).
 
@@ -158,25 +157,20 @@ pas approuvé.
 
 ```bash
 cd /home/gentil-lenoir/WEB/SafariOS/backend
-# Lire la clé depuis backend/.dev.vars ou la racine .env (jamais commiter).
-export AWS_BEARER_TOKEN_BEDROCK="$(grep '^AWS_BEARER_TOKEN_BEDROCK=' .dev.vars 2>/dev/null | cut -d= -f2-)"
+# Copier backend/.dev.vars.example → backend/.dev.vars (jamais commiter).
 pnpm exec wrangler dev \
   --port 8787 --local --ip 127.0.0.1 \
-  --persist-to .wrangler/demo \
-  --var AGENT_RUNNER:real \
-  --var ORDER_APPLIER:local \
-  --var AWS_REGION:eu-west-3 \
-  --var BEDROCK_MODEL_ID:mistral.mistral-large-2402-v1:0 \
-  --var AWS_BEARER_TOKEN_BEDROCK:"$AWS_BEARER_TOKEN_BEDROCK"
+  --persist-to .wrangler/demo
 ```
 
-(Avec des clés IAM à la place du bearer, passer `AWS_ACCESS_KEY_ID` et `AWS_SECRET_ACCESS_KEY` en
-`--var` comme le fait `scripts/demo-smoke.ts`.)
+Les secrets Bedrock et le jeton sync vivent **uniquement** dans `backend/.dev.vars` ; les vars du
+manifeste (`AGENT_RUNNER`, `ORDER_APPLIER`, région, modèle) ont des défauts dans `wrangler.jsonc`.
 
 **Contrôle immédiat** que le modèle est bien branché (à faire, sinon on répète le chemin
 déterministe en croyant tester le modèle) : dans le log, chercher
-`orchestrator runs the real agent runner` et vérifier `"keyConfigured":true`. Si c'est `false`, le
-`--var` n'a pas porté — recommencer en exportant la variable d'abord (cf. le commentaire ci-dessus).
+`orchestrator runs the real agent runner` et vérifier `"keyConfigured":true`. Si c'est `false`,
+vérifier que `AWS_BEARER_TOKEN_BEDROCK` (ou les clés IAM) est bien dans `backend/.dev.vars` et que
+`wrangler dev` a été lancé depuis `backend/`.
 
 - `--persist-to .wrangler/demo` : l'état des Durable Objects, dans un sous-dossier de
   `backend/.wrangler/` (déjà ignoré par git). **Sans ce drapeau**, `wrangler dev` réutilise
@@ -196,9 +190,7 @@ mêmes ordres).
 ```bash
 cd /home/gentil-lenoir/WEB/SafariOS/backend
 pnpm exec wrangler dev --port 8787 --local --ip 127.0.0.1 --persist-to .wrangler/demo \
-  --var DATA_MODE:workpeg --var AGENT_RUNNER:real \
-  --var AWS_REGION:eu-west-3 --var BEDROCK_MODEL_ID:mistral.mistral-large-2402-v1:0 \
-  --var AWS_BEARER_TOKEN_BEDROCK:"$AWS_BEARER_TOKEN_BEDROCK"
+  --var DATA_MODE:workpeg
 ```
 
 **Contrôle, dans tous les cas** (attendre que le log affiche `Ready on`) :
@@ -227,7 +219,19 @@ pnpm --filter @safarios/tourist-web dev
 # → http://localhost:5173
 ```
 
-Valeurs publiques uniquement : tout `VITE_*` est compilé dans le bundle du navigateur.
+**Port 5173 déjà pris** (autre Vite, ancien processus) : ne pas utiliser `pnpm … dev -- --port 5174`
+(le `--` en trop casse les flags `pnpm`). Lancer Vite directement :
+
+```bash
+pnpm --filter @safarios/tourist-web exec vite --port 5174 --strictPort --host 127.0.0.1
+```
+
+Si vous changez de port, ajouter `http://localhost:5174` à `ALLOWED_ORIGINS` du Worker (ou
+redémarrer avec la valeur déjà présente dans `wrangler.jsonc`).
+
+Valeurs publiques uniquement : tout `VITE_*` est compilé dans le bundle du navigateur. Le fichier
+`tourist-web/.env.local` n'est **pas** versionné ; créer le sien localement avec au minimum
+`VITE_API_BASE_URL` pointant vers le Worker (ex. `http://localhost:8787`).
 
 ### 2.3 Processus 3 — le Peg
 

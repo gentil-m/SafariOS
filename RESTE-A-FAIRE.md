@@ -218,10 +218,9 @@ Le module de synchronisation existe **côté backend** et est testé (`backend/t
       trois processus — c'est aujourd'hui dans `docs/demo-runbook.md`.
 - [x] **`.github/workflows/ci.yml`** — fait le 23 nov. (voir tableau d'état).
 - [x] **`backend/.dev.vars.example`** — existe (Bedrock : `AWS_BEARER_TOKEN_BEDROCK` ou clés IAM,
-      `AWS_REGION`, `BEDROCK_MODEL_ID`, etc.). **Piège toujours valable** : `wrangler dev` ne lie que
-      ce qui est déclaré dans `wrangler.jsonc` ; les secrets Bedrock et `AGENT_RUNNER` /
-      `ORDER_APPLIER` passent souvent en `--var` (comme `scripts/demo-smoke.ts`) si le Worker les
-      voit à `null`.
+      `AWS_REGION`, `BEDROCK_MODEL_ID`, etc.). `wrangler.jsonc` déclare `AGENT_RUNNER`, `ORDER_APPLIER`
+      et les vars LLM non secrètes ; les secrets Bedrock restent dans `backend/.dev.vars` uniquement
+      (jamais en `--var` sur la ligne de commande). `scripts/demo-smoke.ts` lit aussi `backend/.dev.vars`.
 - [ ] **`tourist-web/.env.local`** : absent du dépôt (normal, ignoré par git) mais **personne ne le
       crée** : sans lui l'app appelle sa propre origine et échoue. Documenté dans le runbook §2.2.
 - [ ] **Rate limiting sur l'API touriste publique** (§11 l'exige). Aucun limiteur n'existe.
