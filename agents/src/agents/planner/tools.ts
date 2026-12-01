@@ -23,6 +23,7 @@ import { z } from 'zod';
 import { resolveLocation } from '../../data/rows';
 import { permitAvailability, roomsAvailability } from '../../domain/availability';
 import { type Catalogue, itineraryContext, loadCatalogue } from '../../domain/catalogue';
+import { honestItineraryTemplateName } from '../../domain/gorilla-budget';
 import { comfortPlan, tierByLocationOf } from '../../domain/comfort';
 import {
   activityLocationRef,
@@ -772,6 +773,12 @@ async function runValidateItinerary(
     itinerary = supplied.itinerary;
   }
 
+  const dropRefs = input.drop_activity_refs ?? [];
+  itinerary = honestItineraryTemplateName(
+    itinerary,
+    dropRefs,
+    input.budget_cents === undefined ? undefined : asCents(input.budget_cents),
+  );
   const validation = validateWithContext(itinerary, catalogue, templates);
   if (
     conversation?.wantsCheaper === true &&

@@ -28,6 +28,7 @@ import {
   tripStepsOf,
 } from '../../domain/availability';
 import { loadCatalogue, loadTrip } from '../../domain/catalogue';
+import { pickupStartFromArrival } from '../../domain/airport-pickup';
 import type { AgentContext } from '../../ports';
 import { addMinutes, epochMs, kigaliDate } from '../../time';
 import {
@@ -180,7 +181,14 @@ async function handleFlightDelay(
 
   const hours = typeof payload.hours === 'number' && payload.hours > 0 ? payload.hours : 2;
   const baseStart = transfer.start_at ?? payload.original_arrival_at ?? context.clock.nowIso();
-  const newStart = addMinutes(baseStart, hours * 60);
+  const delayedArrival =
+    typeof payload.new_arrival_at === 'string'
+      ? payload.new_arrival_at
+      : typeof payload.newArrivalAt === 'string'
+        ? payload.newArrivalAt
+        : null;
+  const newStart =
+    delayedArrival !== null ? pickupStartFromArrival(delayedArrival) : addMinutes(baseStart, hours * 60);
   const duration =
     transfer.end_at === null
       ? 25
@@ -1072,14 +1080,17 @@ export function createTripMonitor(options: { llm: LlmRunner }): TripMonitorAgent
           fromTools = monitorOutputFromToolCalls(toolCalls, incidentRef);
         }
       }
+      const harnessDeterministic = result.toolCalls.some(
+        (record) => record.tool === 'deterministic_fallback',
+      );
       if (fromTools !== null) {
         return {
           ...result,
           toolCalls,
           output: fromTools,
           text: describeMonitor(fromTools),
-          usedFallback: false,
-          fallbackTrigger: null,
+          usedFallback: harnessDeterministic || result.usedFallback,
+          fallbackTrigger: harnessDeterministic ? result.fallbackTrigger : null,
         };
       }
       if (result.output !== null) return result;

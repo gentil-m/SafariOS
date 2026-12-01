@@ -74,7 +74,7 @@ describe('planner agent — the good path', () => {
     const output = result.output as PlannerOutput;
     expect(output).not.toBeNull();
     expect(output.blockedBecause).toBeNull();
-    expect(output.templateName).toBe('Gorillas + Lake Kivu');
+    expect(output.templateName).toBe('Lake Kivu');
     expect(output.itinerary.days).toHaveLength(6);
     expect(output.validation.valid).toBe(true);
     expect(output.totalCents).not.toBeNull();

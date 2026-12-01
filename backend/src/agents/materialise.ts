@@ -163,16 +163,25 @@ export async function materialisePlan(input: MaterialiseInput): Promise<Material
   // This must happen on **every** plan step, not only the first: a revision produces a new
   // itinerary, and Finance prices `trips.itinerary_json` — leaving the old one there while the
   // quote version advances would show the tourist a v2 quote for v1's programme at v1's price.
+  const stepRows = (
+    await input.replica.rows('trip_steps', { filter: { trip_ref: input.tripRef } })
+  ).map((row) => row as unknown as TripStepRow);
+  const alignedItinerary =
+    stepRows.length > 0 ? alignItineraryWithTripSteps(itinerary, stepRows) : itinerary;
+
   const tripRow = await input.replica.getRow('trips', input.tripRef);
   if (tripRow !== null) {
+    const existingTitle = typeof tripRow['title'] === 'string' ? tripRow['title'] : null;
+  const title = tripTitleFromItinerary(alignedItinerary, existingTitle);
     await input.replica.append(
       'trips',
       {
         ...tripRow,
-        itinerary_json: JSON.stringify(itinerary),
-        start_date: itinerary.startDate,
-        end_date: itinerary.endDate,
-        pax: itinerary.pax,
+        title,
+        itinerary_json: JSON.stringify(alignedItinerary),
+        start_date: alignedItinerary.startDate,
+        end_date: alignedItinerary.endDate,
+        pax: alignedItinerary.pax,
         updated_at: input.nowIso,
       },
       { syncState: 'pending' },
@@ -197,6 +206,41 @@ export async function materialisePlan(input: MaterialiseInput): Promise<Material
           ? 'the step rows were synced to the revised itinerary'
           : null,
   };
+}
+
+/** Copies canonical `stp_` refs (and transfer times) from materialised rows into the itinerary JSON. */
+export function alignItineraryWithTripSteps(
+  itinerary: Itinerary,
+  steps: readonly TripStepRow[],
+): Itinerary {
+  const sorted = [...steps]
+    .filter((row) => row.trip_ref === steps[0]?.trip_ref)
+    .sort((a, b) => a.day - b.day || a.seq - b.seq);
+  const days = itinerary.days.map((day) => ({
+    ...day,
+    steps: day.steps.map((step, index) => {
+      const row =
+        sorted.find((entry) => entry.day === day.day && entry.seq === index + 1) ??
+        sorted.find((entry) => entry.ref === step.id);
+      if (row === undefined) return step;
+      if (step.kind === 'transfer') {
+        return {
+          ...step,
+          id: row.ref,
+          ...(row.start_at !== null ? { startAt: row.start_at } : {}),
+          ...(row.end_at !== null ? { endAt: row.end_at } : {}),
+        };
+      }
+      return { ...step, id: row.ref };
+    }),
+  }));
+  return { ...itinerary, days };
+}
+
+function tripTitleFromItinerary(itinerary: Itinerary, existingTitle: string | null): string {
+  const base = itinerary.templateName ?? 'Safari trip';
+  const suffix = existingTitle?.match(/\(([^)]+)\)\s*$/)?.[1];
+  return suffix !== undefined && suffix !== '' ? `${base} (${suffix})` : base;
 }
 
 /** Aligns existing `trip_steps` rows with a revised itinerary (same day/seq positions). */

@@ -860,6 +860,30 @@ async function bookingCoreSatisfiedWithoutGuide(
   return await bookingSequenceSatisfied(syntheticGuide, inventory, context);
 }
 
+/** True when vehicle (and permits) are done but at least one room hold and assign_driver are missing. */
+export async function bookingMissingRoomAndDriver(
+  toolCalls: readonly ToolCallRecord[],
+  inventory: BookingInventory | null,
+  context: AgentContext,
+): Promise<boolean> {
+  if (inventory === null) return false;
+  if (await bookingSequenceSatisfied(toolCalls, inventory, context)) return false;
+  const roomHolds = toolCalls.filter(
+    (record) => record.tool === 'hold_room' && record.status === 'ok' && toolPayload(record),
+  ).length;
+  const permitHolds = toolCalls.filter(
+    (record) => record.tool === 'hold_permit' && record.status === 'ok' && toolPayload(record),
+  ).length;
+  if (permitHolds < inventory.permits.length) return false;
+  const hasVehicle = toolCalls.some(
+    (record) => record.tool === 'assign_vehicle' && record.status === 'ok' && toolPayload(record),
+  );
+  const hasDriver = toolCalls.some(
+    (record) => record.tool === 'assign_driver' && record.status === 'ok' && toolPayload(record),
+  );
+  return hasVehicle && !hasDriver && roomHolds < inventory.nights.length;
+}
+
 /** Completes only a missing driver assignment when holds and vehicle are already done. */
 /** True when holds/vehicle are done and only assign_driver is missing. */
 export async function bookingMissingOnlyDriver(
@@ -873,6 +897,132 @@ export async function bookingMissingOnlyDriver(
   return !toolCalls.some(
     (record) => record.tool === 'assign_driver' && record.status === 'ok' && toolPayload(record),
   );
+}
+
+export async function completeMissingRoomAndDriverBookings(
+  input: AgentRunInput,
+  context: AgentContext,
+  prior: readonly ToolCallRecord[],
+): Promise<{
+  output: BookerOutput;
+  log: string[];
+  completed: string[];
+  syntheticToolCalls: ToolCallRecord[];
+} | null> {
+  const inventory = bookingPlanFromCalls(prior) ?? bookingInventoryFromFacts(context.facts);
+  if (inventory === null) return null;
+  if (!(await bookingMissingRoomAndDriver(prior, inventory, context))) return null;
+
+  const tripRef = context.tripRef;
+  if (tripRef === null) return null;
+  const catalogue = await loadCatalogue(context);
+  const liveBookings = [...catalogue.bookings];
+  const byRef = new Map(catalogue.accommodations.map((row) => [row.ref, row]));
+  const log: string[] = [];
+  const synthetic: ToolCallRecord[] = [];
+  const roomActions: BookingAction[] = [];
+
+  for (const night of inventory.nights) {
+    const accommodation = byRef.get(night.accommodation_ref);
+    if (accommodation === undefined) continue;
+    const alreadyHeld = liveBookings.some(
+      (booking) =>
+        booking.kind === 'room' &&
+        booking.trip_ref === tripRef &&
+        booking.resource_ref === night.accommodation_ref &&
+        booking.date_from <= night.date &&
+        booking.date_to > night.date &&
+        booking.status !== 'released',
+    );
+    if (alreadyHeld) continue;
+    const check = roomsAvailability({
+      accommodation,
+      bookings: liveBookings,
+      date: night.date,
+      requested: night.rooms,
+      excludeTripRef: tripRef,
+    });
+    if (!check.ok) {
+      log.push(`could not hold ${night.accommodation_name} on ${night.date}: short inventory`);
+      continue;
+    }
+    const row = await createHold(context, {
+      tripRef,
+      kind: 'room',
+      resourceRef: accommodation.ref,
+      dateFrom: night.date,
+      dateTo: nextDay(night.date),
+      qty: night.rooms,
+      partnerCostCents: accommodation.price_per_night_usd * night.rooms,
+      commissionCents: Math.round(
+        (accommodation.price_per_night_usd * night.rooms * accommodation.commission_pct) / 100,
+      ),
+    });
+    liveBookings.push(row);
+    roomActions.push({
+      kind: 'room',
+      status: 'held',
+      resourceRef: accommodation.ref,
+      label: accommodation.name,
+      dateFrom: night.date,
+      dateTo: night.date,
+      reason: null,
+    });
+    synthetic.push({
+      run_id: context.runId,
+      agent: 'booker',
+      tool: 'hold_room',
+      input: {
+        accommodation_ref: night.accommodation_ref,
+        date_from: night.date,
+        date_to: night.date,
+        rooms: night.rooms,
+      },
+      output: {
+        ok: true,
+        output: {
+          accommodationRef: accommodation.ref,
+          dateFrom: night.date,
+          dateTo: night.date,
+          rooms: night.rooms,
+        },
+      },
+      status: 'ok',
+      duration_ms: 0,
+      ts: context.clock.nowIso(),
+    });
+    log.push(`held room ${accommodation.name} for ${night.date}`);
+  }
+
+  const driverOutcome = await completeMissingDriverBookings(input, context, [...prior, ...synthetic]);
+  if (driverOutcome === null) {
+    if (roomActions.length === 0) return null;
+    const mergedCalls = [...prior, ...synthetic];
+    const fromTools = await bookerOutputFromToolCalls(mergedCalls, context);
+    if (fromTools === null) return null;
+    return {
+      output: { ...fromTools, completedDeterministically: ['room'] },
+      log,
+      completed: ['room'],
+      syntheticToolCalls: synthetic,
+    };
+  }
+
+  const completed = [
+    ...(roomActions.length > 0 ? (['room'] as const) : []),
+    ...driverOutcome.completed,
+  ];
+  return {
+    output: {
+      ...driverOutcome.output,
+      actions: [...roomActions, ...driverOutcome.output.actions],
+      heldCount: driverOutcome.output.heldCount + roomActions.length,
+      completedDeterministically: completed,
+    },
+    log: [...log, ...driverOutcome.log],
+    completed,
+    syntheticToolCalls: [...synthetic, ...driverOutcome.syntheticToolCalls],
+  };
 }
 
 export async function completeMissingDriverBookings(
@@ -987,6 +1137,8 @@ export async function completePartialBookings(
   syntheticToolCalls: ToolCallRecord[];
 } | null> {
   const inventory = bookingPlanFromCalls(prior) ?? bookingInventoryFromFacts(context.facts);
+  const roomDriver = await completeMissingRoomAndDriverBookings(input, context, prior);
+  if (roomDriver !== null) return roomDriver;
   if (await bookingMissingOnlyDriver(prior, inventory, context)) {
     return completeMissingDriverBookings(input, context, prior);
   }
@@ -1147,13 +1299,16 @@ export function createBooker(options: { llm: LlmRunner }): BookerAgent {
     async run(input, context) {
       const result = await agent.run(input, context);
       const fromTools = await bookerOutputFromToolCalls(result.toolCalls, context);
+      const harnessDeterministic = result.toolCalls.some(
+        (record) => record.tool === 'deterministic_fallback',
+      );
       if (fromTools !== null) {
         return {
           ...result,
           output: fromTools,
           text: describeBookings(fromTools),
-          usedFallback: false,
-          fallbackTrigger: null,
+          usedFallback: harnessDeterministic || result.usedFallback,
+          fallbackTrigger: harnessDeterministic ? result.fallbackTrigger : null,
         };
       }
       if (result.output !== null) return result;

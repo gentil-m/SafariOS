@@ -278,7 +278,16 @@ export function factsFor(state: RunState, step: RoutedStep): Record<string, unkn
     facts['itinerary_json'] = state.carry.itineraryJson;
   }
   const payload = state.event.payload;
-  for (const key of ['budget_cents', 'pax', 'incident_ref', 'hours', 'park_ref', 'vehicle_ref']) {
+  for (const key of [
+    'budget_cents',
+    'pax',
+    'incident_ref',
+    'hours',
+    'park_ref',
+    'vehicle_ref',
+    'newArrivalAt',
+    'new_arrival_at',
+  ]) {
     if (payload[key] !== undefined) facts[key] = payload[key];
   }
   return facts;

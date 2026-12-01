@@ -30,6 +30,10 @@ import {
   tripStepsOf,
 } from '../../domain/availability';
 import { loadCatalogue, loadTrip } from '../../domain/catalogue';
+import {
+  newArrivalAtForRun,
+  pickupStartFromArrival,
+} from '../../domain/airport-pickup';
 import { fail, succeed } from '../../errors';
 import type { AgentContext } from '../../ports';
 import { addMinutes, epochMs, kigaliDate } from '../../time';
@@ -49,14 +53,20 @@ const scheduleInput = z
 const shiftTransferInput = z
   .object({
     step_ref: z.string().min(1).describe('Transfer step to move.'),
-    new_start_at: z.string().min(10).optional().describe('New start, ISO 8601 UTC.'),
+    new_start_at: z
+      .string()
+      .min(10)
+      .optional()
+      .describe(
+        'Ignored for the day-1 airport pickup when this run carries newArrivalAt; otherwise ISO 8601 UTC.',
+      ),
     delay_minutes: z
       .number()
       .int()
       .min(-1440)
       .max(2880)
       .optional()
-      .describe('Shift the step by that many minutes instead of giving a new start.'),
+      .describe('Shift by minutes when no flight-delay arrival is in context.'),
     reason: z.string().max(500).optional().describe('Why the transfer moves.'),
   })
   .strict();
@@ -262,13 +272,34 @@ async function shiftTransferHandler(
   }
   if (step.start_at === null) return fail('invalid_state', 'That transfer has no start time.');
 
+  const arrivalPickup = step.day === 1 && step.kind === 'transfer';
+  const arrivalAt = arrivalPickup ? await newArrivalAtForRun(context) : null;
   let newStart: string;
-  if (input.new_start_at !== undefined) {
-    newStart = input.new_start_at;
+  let clientTimeIgnored: string | null = null;
+  if (arrivalPickup && arrivalAt !== null) {
+    newStart = pickupStartFromArrival(arrivalAt);
+    if (input.new_start_at !== undefined && input.new_start_at !== newStart) {
+      clientTimeIgnored = input.new_start_at;
+    }
   } else if (input.delay_minutes !== undefined) {
     newStart = addMinutes(step.start_at, input.delay_minutes);
+  } else if (input.new_start_at !== undefined) {
+    newStart = input.new_start_at;
+  } else if (arrivalPickup) {
+    const hours =
+      typeof context.facts?.['hours'] === 'number' && context.facts['hours'] > 0
+        ? context.facts['hours']
+        : null;
+    if (hours !== null) {
+      newStart = addMinutes(step.start_at, hours * 60);
+    } else {
+      return fail(
+        'invalid_arguments',
+        'For the airport pickup, call shift_transfer with step_ref only (the server uses newArrivalAt from the incident).',
+      );
+    }
   } else {
-    return fail('invalid_arguments', 'Give either new_start_at or delay_minutes.');
+    return fail('invalid_arguments', 'Give delay_minutes or new_start_at for non-arrival transfers.');
   }
 
   const durationMinutes =
@@ -297,6 +328,8 @@ async function shiftTransferHandler(
     newStartAt: newStart,
     newEndAt: newEnd,
     orderRef: order.ref,
+    pickupComputedFromArrival: arrivalAt !== null,
+    clientTimeIgnored,
     // The assigned driver may no longer be free at the new time: that is the caller's next check.
     assignedDriverRef: step.driver_ref,
     assignedVehicleRef: step.vehicle_ref,

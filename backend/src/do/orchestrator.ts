@@ -584,7 +584,22 @@ export class OrchestratorDO implements DurableObject {
     // rows: the Booker assigns steps, the Trip Monitor shifts them, today's programme lists them.
     // The agents may only *add* rows, and the itinerary they validated is exactly the data those
     // rows must carry, so the platform projects it here (see `agents/materialise.ts`).
-    await this.materialiseIfPlanned(row, state, outcome);
+    const materialise = await this.materialiseIfPlanned(row, state, outcome);
+    if (materialise !== null) {
+      const scratch = safeParseRecord(
+        this.loadRunRow(row.run_id)?.scratch_json ?? row.scratch_json,
+      );
+      this.sql.exec(
+        'UPDATE runs SET scratch_json = ?, updated_at = ? WHERE run_id = ?',
+        JSON.stringify({
+          ...scratch,
+          materialise_created_steps: materialise.created,
+          materialise_synced_steps: materialise.synced,
+        }),
+        nowIso(),
+        row.run_id,
+      );
+    }
 
     if (outcome.status === 'running') {
       await this.ctx.storage.setAlarm(Date.now() + STEP_DELAY_MS);
@@ -673,17 +688,17 @@ export class OrchestratorDO implements DurableObject {
     row: RunRow,
     state: RunState,
     outcome: StepOutcome,
-  ): Promise<void> {
-    if (this.writer === null) return;
-    if (!(PLANNING_TRIGGERS as readonly string[]).includes(row.trigger)) return;
-    if (outcome.status !== 'succeeded' && outcome.status !== 'running') return;
+  ): Promise<import('../agents/materialise').MaterialiseResult | null> {
+    if (this.writer === null) return null;
+    if (!(PLANNING_TRIGGERS as readonly string[]).includes(row.trigger)) return null;
+    if (outcome.status !== 'succeeded' && outcome.status !== 'running') return null;
 
     const stored = outcome.scratch['agent_state'];
-    if (typeof stored !== 'string') return;
+    if (typeof stored !== 'string') return null;
     const parsed = parseRunState(stored);
     const itineraryJson = parsed?.carry.itineraryJson ?? null;
-    if (itineraryJson === null) return;
-    if (state.tripRef === null) return;
+    if (itineraryJson === null) return null;
+    if (state.tripRef === null) return null;
     // One materialisation per run: the steps are already there after the first, so this is a
     // cheap SELECT on every later step and a no-op.
     try {
@@ -711,12 +726,14 @@ export class OrchestratorDO implements DurableObject {
           }),
         );
       }
+      return result;
     } catch (error) {
       this.logger.log('warn', 'could not materialise the planned itinerary', {
         runId: state.runId,
         tripRef: state.tripRef,
         message: error instanceof Error ? error.message : 'unknown error',
       });
+      return null;
     }
   }
 

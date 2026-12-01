@@ -70,6 +70,7 @@ interface RunRecord {
   readonly usedFallback: boolean;
   readonly stepKind: string | null;
   readonly iterations: number;
+  readonly scratch?: Readonly<Record<string, unknown>>;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -136,6 +137,8 @@ const region = process.env['AWS_REGION'] ?? dotEnv['AWS_REGION'] ?? 'eu-west-3';
  * fired on every real run and told the reader nothing.
  */
 const budget = Number(process.env['AGENT_TOKEN_BUDGET'] ?? '150000');
+/** Display-only Bedrock spend ceiling for the quote half of the demo (full path may be higher). */
+const SMOKE_MAX_COST_USD = Number(process.env['SMOKE_MAX_COST_USD'] ?? '1.30');
 
 const hasAuth =
   bearerToken.trim() !== '' || (accessKeyId.trim() !== '' && secretAccessKey.trim() !== '');
@@ -431,7 +434,13 @@ function reportRuns(runs: readonly RunRecord[]): void {
     const fallback = run.usedFallback ? ' (deterministic fallback)' : '';
     const kind = run.stepKind === null ? '' : `, step_kind=${run.stepKind}`;
     const message = run.message === null ? '' : ` — ${run.message}`;
-    log(`run ${run.trigger}: ${run.status}${fallback}${kind}${message}`);
+    const synced = run.scratch?.['materialise_synced_steps'];
+    const created = run.scratch?.['materialise_created_steps'];
+    const materialise =
+      typeof synced === 'number' || typeof created === 'number'
+        ? `, materialise created=${String(created ?? 0)} syncedSteps=${String(synced ?? 0)}`
+        : '';
+    log(`run ${run.trigger}: ${run.status}${fallback}${kind}${materialise}${message}`);
   }
 }
 
@@ -776,6 +785,12 @@ async function usageStep(tripRef: string): Promise<void> {
       ` = ${String(totals.totalTokens)} tokens over ${String(totals.llmCalls)} call(s)\n`,
   );
   process.stdout.write(`  estimated cost: $${cost.toFixed(4)} (Bedrock on-demand, display only)\n`);
+  if (cost > SMOKE_MAX_COST_USD) {
+    fail(
+      `estimated cost $${cost.toFixed(4)} exceeds the smoke target of $${SMOKE_MAX_COST_USD.toFixed(2)}.`,
+      'Trim redundant LLM turns (nudges, wrap-up) or raise SMOKE_MAX_COST_USD if the model pricing changed.',
+    );
+  }
 
   /*
    * The budget is **per run**, so the check is per run. Comparing the demo's total to the per-run

@@ -473,15 +473,25 @@ async function holdRoomHandler(
       const otherFrom = night.date;
       const otherTo = addDays(night.date, 1);
       if (dateFrom < otherTo && otherFrom < dateTo) {
+        const nightForHotel = plan.nights.find((entry) => entry.accommodation_ref === accommodation.ref);
         return fail(
           'invalid_arguments',
-          `These dates overlap another night of this trip (${night.accommodation_name}, ${otherFrom} → ${otherTo}). Use the single night from get_booking_plan.`,
+          `These dates overlap another night of this trip (${night.accommodation_name}, ${otherFrom} → ${otherTo}). Hold only ${accommodation.name} for ${nightForHotel?.date ?? stay.dateFrom} (checkout ${stay.dateToExclusive}).`,
           {
             requested: { date_from: input.date_from, date_to: input.date_to ?? null },
-            suggested: { date_from: stay.dateFrom, date_to: stay.dateToExclusive },
+            suggested_hold: nightForHotel
+              ? {
+                  accommodation_ref: nightForHotel.accommodation_ref,
+                  date_from: nightForHotel.date,
+                  date_to: addDays(nightForHotel.date, 1),
+                  rooms: nightForHotel.rooms,
+                }
+              : { date_from: stay.dateFrom, date_to: stay.dateToExclusive },
             other_nights: plan.nights.map((entry) => ({
               accommodation_ref: entry.accommodation_ref,
+              accommodation_name: entry.accommodation_name,
               date: entry.date,
+              hold: { date_from: entry.date, date_to: addDays(entry.date, 1) },
             })),
           },
         );
@@ -678,17 +688,28 @@ async function assignHandler(
     (await readTable(context.replica, 'trip_steps', { filter: { trip_ref: tripRef } })).rows,
     tripRef,
   ).filter((step) => (kind === 'guide' ? step.kind === 'activity' : step.kind !== 'night'));
+  const requested = input.step_refs ?? [];
+  const validRefs = new Set(steps.map((step) => step.ref));
+  const invented =
+    requested.length > 0
+      ? requested.filter((ref) => !validRefs.has(ref) && !ref.startsWith('trp_'))
+      : [];
+  if (invented.length > 0) {
+    return fail('invalid_arguments', 'One or more step_refs are not on this trip.', {
+      invalid_step_refs: invented,
+      valid_step_refs: steps.map((step) => step.ref),
+      step_kinds: steps.map((step) => ({ ref: step.ref, kind: step.kind, day: step.day })),
+    });
+  }
   let targets = steps.filter(
-    (step) => input.step_refs === undefined || input.step_refs.includes(step.ref),
+    (step) => input.step_refs === undefined || requested.includes(step.ref),
   );
   if (targets.length === 0) {
-    const requested = input.step_refs ?? [];
     if (requested.includes(tripRef) || requested.some((ref) => ref.startsWith('trp_'))) {
       targets = steps.filter((step) => step.kind !== 'night');
     }
   }
   if (targets.length === 0) {
-    const requested = input.step_refs ?? [];
     const looksLikeTrajet = requested.some((ref) => ref.startsWith('trj_'));
     const looksLikeStepTypo = requested.some((ref) => ref.startsWith('trs_'));
     return fail(
