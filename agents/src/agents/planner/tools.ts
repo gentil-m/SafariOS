@@ -255,6 +255,7 @@ export interface ValidateItineraryOutput {
     readonly day: number;
   }[];
   readonly itinerary: Itinerary;
+  readonly plannerHints?: Readonly<Record<string, unknown>>;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -574,9 +575,10 @@ async function validateItineraryHandler(
   input: z.infer<typeof validateItineraryInput>,
   context: AgentContext,
 ) {
+  const templates = templatesOf(context);
   const baseline = revisionBaselineFromFacts(context.facts);
   const conversation = extractedRequestFromFacts(context.facts);
-  const resolved = resolveValidateItineraryInput(input, baseline, conversation);
+  const resolved = resolveValidateItineraryInput(input, baseline, conversation, templates);
   if (!resolved.ok) {
     return fail(
       'invalid_arguments',
@@ -606,13 +608,72 @@ async function reviseItineraryHandler(
     ...(input.tier !== undefined ? { tier: input.tier } : {}),
   };
   const conversation = extractedRequestFromFacts(context.facts);
-  const resolved = resolveValidateItineraryInput(partial, baseline, conversation);
+  const templates = templatesOf(context);
+  const resolved = resolveValidateItineraryInput(partial, baseline, conversation, templates);
   if (!resolved.ok) {
     return fail('invalid_arguments', `Champ(s) manquant(s) : ${resolved.missing.join(', ')}.`, {
       missing: resolved.missing,
     });
   }
   return runValidateItinerary(resolved.input, context, baseline, conversation);
+}
+
+function suggestDropActivities(
+  itinerary: Itinerary,
+  activities: readonly ActivityRow[],
+  alreadyDropped: readonly string[],
+): readonly {
+  readonly ref: string;
+  readonly name: string;
+  readonly pricePerPersonCents: number;
+}[] {
+  const inTrip = new Set<string>();
+  for (const day of itinerary.days) {
+    for (const step of day.steps) {
+      if (step.kind === 'activity') inTrip.add(step.activityRef);
+    }
+  }
+  return activities
+    .filter((row) => inTrip.has(row.ref) && !alreadyDropped.includes(row.ref))
+    .sort((left, right) => {
+      const leftOptional = left.permit_type_ref === null ? 1 : 0;
+      const rightOptional = right.permit_type_ref === null ? 1 : 0;
+      if (leftOptional !== rightOptional) return rightOptional - leftOptional;
+      return right.price_usd_per_person - left.price_usd_per_person;
+    })
+    .map((row) => ({
+      ref: row.ref,
+      name: row.name,
+      pricePerPersonCents: row.price_usd_per_person,
+    }))
+    .slice(0, 6);
+}
+
+function buildPlannerHints(
+  itinerary: Itinerary,
+  validation: ItineraryValidation,
+  input: ResolvedValidateItineraryInput,
+  activities: readonly ActivityRow[],
+): Record<string, unknown> {
+  const hints: Record<string, unknown> = {};
+  const budget = validation.violations.find((violation) => violation.code === 'budget_exceeded');
+  if (budget !== undefined && 'overByCents' in budget) {
+    hints['budget_over_by_cents'] = budget.overByCents;
+    hints['budget_cents'] = budget.budgetCents;
+    hints['suggested_drop_activity_refs'] = suggestDropActivities(
+      itinerary,
+      activities,
+      input.drop_activity_refs,
+    );
+    hints['next_steps'] = [
+      'Add optional activities to drop_activity_refs (start with suggested_drop_activity_refs).',
+      'Or lower tier for one location, then call validate_itinerary again.',
+    ];
+  }
+  if (!validation.valid) {
+    hints['violation_codes'] = validation.violations.map((violation) => violation.code);
+  }
+  return hints;
 }
 
 async function runValidateItinerary(
@@ -713,6 +774,7 @@ async function runValidateItinerary(
       },
     );
   }
+  const plannerHints = buildPlannerHints(itinerary, validation, input, catalogue.activities);
   const output: ValidateItineraryOutput = {
     valid: validation.valid,
     templateRef: itinerary.templateRef,
@@ -728,6 +790,7 @@ async function runValidateItinerary(
       day: leg.day,
     })),
     itinerary,
+    plannerHints,
   };
   return succeed(output);
 }

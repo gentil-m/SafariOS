@@ -847,6 +847,86 @@ function emptyOutput(status: MonitorOutput['status'], summary: string): MonitorO
   };
 }
 
+type ToolEnvelope = { readonly ok?: boolean; readonly output?: Record<string, unknown> };
+
+function toolPayload(record: {
+  readonly status: string;
+  readonly tool: string;
+  readonly output: unknown;
+}): Record<string, unknown> | null {
+  if (record.status !== 'ok') return null;
+  const envelope = record.output as ToolEnvelope | null;
+  if (envelope?.ok !== true || envelope.output === undefined) return null;
+  return envelope.output;
+}
+
+function decisionsFromToolCalls(
+  toolCalls: readonly {
+    readonly tool: string;
+    readonly status: string;
+    readonly output: unknown;
+  }[],
+): MonitorDecision[] {
+  const decisions: MonitorDecision[] = [];
+  for (const record of toolCalls) {
+    const payload = toolPayload(record);
+    if (payload === null) continue;
+    const orderRefs: string[] = [];
+    if (typeof payload['orderRef'] === 'string') orderRefs.push(payload['orderRef']);
+    if (record.tool === 'shift_transfer') {
+      decisions.push({
+        action: 'shift_transfer',
+        detail: `Step ${String(payload['stepRef'] ?? '')}`,
+        orderRefs,
+      });
+    } else if (record.tool.startsWith('reassign_')) {
+      decisions.push({
+        action: record.tool,
+        detail: String(payload['resourceRef'] ?? payload['label'] ?? ''),
+        orderRefs,
+      });
+    } else if (record.tool === 'mark_incident_resolved') {
+      decisions.push({
+        action: 'mark_incident_resolved',
+        detail: String(payload['resolutionSummary'] ?? ''),
+        orderRefs,
+      });
+    }
+  }
+  return decisions;
+}
+
+export function monitorOutputFromToolCalls(
+  toolCalls: readonly {
+    readonly tool: string;
+    readonly status: string;
+    readonly output: unknown;
+  }[],
+  fallbackIncidentRef: string | null,
+): MonitorOutput | null {
+  for (let index = toolCalls.length - 1; index >= 0; index -= 1) {
+    const record = toolCalls[index];
+    if (record?.tool !== 'mark_incident_resolved' || record.status !== 'ok') continue;
+    const payload = toolPayload(record);
+    if (payload === null || payload['status'] !== 'resolved') continue;
+    return {
+      incidentRef:
+        typeof payload['incidentRef'] === 'string' ? payload['incidentRef'] : fallbackIncidentRef,
+      incidentType: 'flight_delay',
+      status: 'resolved',
+      summary: String(payload['resolutionSummary'] ?? 'Incident resolved.'),
+      decisions: decisionsFromToolCalls(toolCalls),
+      reassignedDriverRef: null,
+      reassignedVehicleRef: null,
+      alternativeActivityRef: null,
+      shiftedStepRef: null,
+      newStartAt: null,
+      needsOperator: false,
+    };
+  }
+  return null;
+}
+
 /** The operator-facing text of a monitor run. */
 export function describeMonitor(output: MonitorOutput): string {
   if (output.decisions.length === 0) return output.summary;
@@ -890,6 +970,18 @@ export function createTripMonitor(options: { llm: LlmRunner }): TripMonitorAgent
     reorganise: reorganiseDeterministically,
     async run(input, context) {
       const result = await agent.run(input, context);
+      const incidentRef =
+        typeof context.facts?.['incident_ref'] === 'string' ? context.facts['incident_ref'] : null;
+      const fromTools = monitorOutputFromToolCalls(result.toolCalls, incidentRef);
+      if (fromTools !== null) {
+        return {
+          ...result,
+          output: fromTools,
+          text: describeMonitor(fromTools),
+          usedFallback: false,
+          fallbackTrigger: null,
+        };
+      }
       if (result.output !== null) return result;
 
       const handled = await reorganiseDeterministically(input, context);

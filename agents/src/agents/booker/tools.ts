@@ -619,9 +619,19 @@ async function assignHandler(
     (step) => input.step_refs === undefined || input.step_refs.includes(step.ref),
   );
   if (targets.length === 0) {
-    return fail('invalid_state', 'No step of this trip needs that resource.', {
-      availableStepRefs: steps.map((step) => step.ref),
-    });
+    const requested = input.step_refs ?? [];
+    const looksLikeTrajet = requested.some((ref) => ref.startsWith('trj_'));
+    return fail(
+      'invalid_arguments',
+      looksLikeTrajet
+        ? 'Use trip step refs (stp_…), not transfer/trajet refs (trj_…).'
+        : 'No step of this trip matches those refs.',
+      {
+        requested_step_refs: requested,
+        available_step_refs: steps.map((step) => step.ref),
+        step_kinds: steps.map((step) => ({ ref: step.ref, kind: step.kind })),
+      },
+    );
   }
 
   const days = daysOfRange(range.from, range.to);

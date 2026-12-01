@@ -18,7 +18,7 @@ import type { AccommodationRow, AccommodationTier, Itinerary } from '@safarios/s
 import type { ComfortPlan } from './comfort';
 import { tierByLocationOf } from './comfort';
 import type { ExtractedRequest } from './request';
-import type { AgentTemplate } from './templates';
+import { type AgentTemplate, rankTemplates } from './templates';
 
 /** Run fact: the validated trip the planner must amend (`trip.message`). */
 export const REVISION_BASELINE_FACT_KEY = 'revision_baseline';
@@ -215,11 +215,21 @@ export function resolveValidateItineraryInput(
   partial: ValidateItineraryPartialInput,
   baseline: RevisionBaseline | null,
   request: ExtractedRequest | null,
+  templates: readonly AgentTemplate[] = [],
 ):
   | { readonly ok: true; readonly input: ResolvedValidateItineraryInput }
   | { readonly ok: false; readonly missing: readonly string[] } {
   const missing: string[] = [];
-  const templateRef = partial.template_ref ?? baseline?.template_ref;
+  let templateRef = partial.template_ref ?? baseline?.template_ref;
+  if ((templateRef === undefined || templateRef === '') && templates.length > 0) {
+    const ranked = rankTemplates(templates, {
+      days: request?.days ?? null,
+      pax: request?.pax ?? 2,
+      text: request?.text ?? '',
+      locationRefs: request?.placeMentions ?? [],
+    });
+    templateRef = ranked[0]?.ref;
+  }
   if (templateRef === undefined || templateRef === '') missing.push('template_ref');
   const startDate = partial.start_date ?? baseline?.start_date ?? request?.startDate ?? undefined;
   if (startDate === undefined || startDate === '') missing.push('start_date');

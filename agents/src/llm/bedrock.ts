@@ -29,6 +29,7 @@ import {
   type WireMessage,
   wireTools,
 } from './openrouter';
+import { serialiseToolOutputForLlm } from './tool-transcript';
 
 type ConverseContentBlock =
   | { readonly text: string }
@@ -545,7 +546,7 @@ export class BedrockClient {
         await request.onToolCall?.(record);
         transcript.push({
           role: 'tool',
-          content: serialiseToolOutput(record),
+          content: serialiseToolOutputForLlm(record),
           tool_call_id: call.id,
         });
       }
@@ -735,12 +736,6 @@ export class BedrockClient {
     });
     return this.fetchImpl(signed.url, { method: signed.method, headers: hdrs, body, signal });
   }
-}
-
-function serialiseToolOutput(record: ToolCallRecord): string {
-  const json = JSON.stringify(record.output) ?? 'null';
-  const max = 12_000;
-  return json.length > max ? `${json.slice(0, max)}…` : json;
 }
 
 function truncate(value: string, max: number): string {

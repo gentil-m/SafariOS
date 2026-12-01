@@ -34,6 +34,7 @@ import { fail, succeed } from '../../errors';
 import type { AgentContext } from '../../ports';
 import { addMinutes, epochMs, kigaliDate } from '../../time';
 import { defineTool, type ToolSpec } from '../../tools/define';
+import { lastFreeResource, rememberFreeResource } from './run-memory';
 
 /* ------------------------------------------------------------------------- */
 /* Schemas                                                                   */
@@ -339,6 +340,7 @@ async function findFreeResourceHandler(
     if (vehicle === null) {
       return fail('unavailable', 'No free vehicle for that window.', { dates });
     }
+    rememberFreeResource(context.runId, 'vehicle', vehicle.ref);
     return succeed({
       kind,
       resourceRef: vehicle.ref,
@@ -363,6 +365,7 @@ async function findFreeResourceHandler(
         : { window: { from: input.from, to: input.to } }),
     });
     if (driver === null) return fail('unavailable', 'No free driver for that window.', { dates });
+    rememberFreeResource(context.runId, 'driver', driver.ref);
     return succeed({
       kind,
       resourceRef: driver.ref,
@@ -385,6 +388,7 @@ async function findFreeResourceHandler(
       : { window: { from: input.from, to: input.to } }),
   });
   if (guide === null) return fail('unavailable', 'No free guide.', { dates });
+  rememberFreeResource(context.runId, 'guide', guide.ref);
   return succeed({
     kind,
     resourceRef: guide.ref,
@@ -404,21 +408,23 @@ async function reassignHandler(
   if (tripRef === null) return fail('invalid_state', 'No trip in this run.');
   const catalogue = await loadCatalogue(context);
 
+  let chosenRef = input.resource_ref ?? lastFreeResource(context.runId, kind) ?? undefined;
   const resource =
-    input.resource_ref === undefined
+    chosenRef === undefined
       ? null
       : kind === 'vehicle'
-        ? (catalogue.vehicles.find((row) => row.ref === input.resource_ref) ?? null)
+        ? (catalogue.vehicles.find((row) => row.ref === chosenRef) ?? null)
         : kind === 'driver'
-          ? (catalogue.drivers.find((row) => row.ref === input.resource_ref) ?? null)
-          : (catalogue.guides.find((row) => row.ref === input.resource_ref) ?? null);
-  const chosenRef = resource?.ref ?? input.resource_ref;
-  if (chosenRef === undefined) {
+          ? (catalogue.drivers.find((row) => row.ref === chosenRef) ?? null)
+          : (catalogue.guides.find((row) => row.ref === chosenRef) ?? null);
+  if (chosenRef === undefined || resource === null) {
     return fail(
       'invalid_arguments',
-      'Give the resource to reassign to, or call find_free_* first.',
+      'Give resource_ref or call find_free_* on the same dates first — the last find result is reused when omitted.',
+      { kind, last_free_ref: lastFreeResource(context.runId, kind) },
     );
   }
+  chosenRef = resource.ref;
 
   const column =
     kind === 'vehicle' ? 'vehicle_ref' : kind === 'driver' ? 'driver_ref' : 'guide_ref';

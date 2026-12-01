@@ -659,7 +659,6 @@ export function createPlanner(options: { llm: LlmRunner }): PlannerAgent {
     plan: planDeterministically,
     async run(input, context): Promise<AgentRunResult<PlannerOutput>> {
       const result = await agent.run(input, context);
-      if (result.usedFallback) return result;
 
       const today = context.clock.todayKigali();
       const request = requestOfRun(input.text, context.facts, {
@@ -677,6 +676,8 @@ export function createPlanner(options: { llm: LlmRunner }): PlannerAgent {
             ...result,
             output: fromTools,
             text: describeItineraryProse(fromTools, catalogue),
+            usedFallback: false,
+            fallbackTrigger: null,
           };
         }
         return await deterministicInstead(

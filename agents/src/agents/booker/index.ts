@@ -23,6 +23,7 @@ import {
   tripStepsOf,
 } from '../../domain/availability';
 import { loadCatalogue, loadTrip } from '../../domain/catalogue';
+import type { ToolCallRecord } from '../../llm/openrouter';
 import type { AgentContext } from '../../ports';
 import { kigaliDate } from '../../time';
 import {
@@ -32,6 +33,7 @@ import {
   createAgent,
   type LlmRunner,
 } from '../harness';
+import type { BookingInventory } from './inventory';
 import { nightsOf, permitsOf } from './inventory';
 import { promptSource } from './prompt.generated';
 import { bookerTools } from './tools';
@@ -579,6 +581,135 @@ async function ensureAssigned<T extends { readonly ref: string }>(
   };
 }
 
+type ToolEnvelope = { readonly ok?: boolean; readonly output?: Record<string, unknown> };
+
+function toolPayload(record: ToolCallRecord): Record<string, unknown> | null {
+  if (record.status !== 'ok') return null;
+  const envelope = record.output as ToolEnvelope | null;
+  if (envelope?.ok !== true || envelope.output === undefined) return null;
+  return envelope.output;
+}
+
+function bookingPlanFromCalls(toolCalls: readonly ToolCallRecord[]): BookingInventory | null {
+  for (let index = toolCalls.length - 1; index >= 0; index -= 1) {
+    const record = toolCalls[index];
+    if (record?.tool !== 'get_booking_plan' || record.status !== 'ok') continue;
+    const payload = toolPayload(record);
+    if (
+      payload === null ||
+      !Array.isArray(payload['nights']) ||
+      !Array.isArray(payload['permits'])
+    ) {
+      return null;
+    }
+    return {
+      nights: payload['nights'] as BookingInventory['nights'],
+      permits: payload['permits'] as BookingInventory['permits'],
+      vehicle_type:
+        payload['vehicle_type'] === '4x4' || payload['vehicle_type'] === 'minibus'
+          ? payload['vehicle_type']
+          : null,
+      accommodation_refs: [],
+      vehicle_refs: [],
+      driver_refs: [],
+      guide_refs: [],
+    };
+  }
+  return null;
+}
+
+/** Whether required holds and assignments succeeded (tool log only). */
+export function bookingSequenceComplete(
+  toolCalls: readonly ToolCallRecord[],
+  inventory: BookingInventory | null,
+): boolean {
+  let sawPlan = false;
+  let roomHolds = 0;
+  let permitHolds = 0;
+  let assignedVehicle = false;
+  let assignedDriver = false;
+  for (const record of toolCalls) {
+    if (record.status !== 'ok') continue;
+    if (record.tool === 'get_booking_plan') sawPlan = true;
+    if (record.tool === 'hold_room' && toolPayload(record) !== null) roomHolds += 1;
+    if (record.tool === 'hold_permit' && toolPayload(record) !== null) permitHolds += 1;
+    if (record.tool === 'assign_vehicle' && toolPayload(record) !== null) assignedVehicle = true;
+    if (record.tool === 'assign_driver' && toolPayload(record) !== null) assignedDriver = true;
+  }
+  if (!sawPlan) return false;
+  if (inventory === null) return roomHolds >= 1 && assignedVehicle;
+  if (roomHolds < inventory.nights.length) return false;
+  if (permitHolds < inventory.permits.length) return false;
+  if (!assignedVehicle || !assignedDriver) return false;
+  return true;
+}
+
+export function bookerOutputFromToolCalls(
+  toolCalls: readonly ToolCallRecord[],
+): BookerOutput | null {
+  const inventory = bookingPlanFromCalls(toolCalls);
+  if (!bookingSequenceComplete(toolCalls, inventory)) return null;
+
+  const actions: BookingAction[] = [];
+  for (const record of toolCalls) {
+    const payload = toolPayload(record);
+    if (payload === null) continue;
+    if (record.tool === 'hold_room') {
+      actions.push({
+        kind: 'room',
+        status: 'held',
+        resourceRef:
+          typeof payload['accommodationRef'] === 'string' ? payload['accommodationRef'] : '',
+        label:
+          typeof payload['accommodationName'] === 'string' ? payload['accommodationName'] : 'room',
+        dateFrom: typeof payload['dateFrom'] === 'string' ? payload['dateFrom'] : null,
+        dateTo: typeof payload['dateTo'] === 'string' ? payload['dateTo'] : null,
+        reason: null,
+      });
+    }
+    if (record.tool === 'hold_permit') {
+      actions.push({
+        kind: 'permit',
+        status: 'held',
+        resourceRef: typeof payload['permitTypeRef'] === 'string' ? payload['permitTypeRef'] : '',
+        label: typeof payload['permitTypeName'] === 'string' ? payload['permitTypeName'] : 'permit',
+        dateFrom: typeof payload['date'] === 'string' ? payload['date'] : null,
+        dateTo: typeof payload['date'] === 'string' ? payload['date'] : null,
+        reason: null,
+      });
+    }
+    if (
+      record.tool === 'assign_vehicle' ||
+      record.tool === 'assign_driver' ||
+      record.tool === 'assign_guide'
+    ) {
+      const kind =
+        record.tool === 'assign_vehicle'
+          ? 'vehicle'
+          : record.tool === 'assign_driver'
+            ? 'driver'
+            : 'guide';
+      actions.push({
+        kind,
+        status: 'held',
+        resourceRef: typeof payload['resourceRef'] === 'string' ? payload['resourceRef'] : '',
+        label: typeof payload['label'] === 'string' ? payload['label'] : kind,
+        dateFrom: null,
+        dateTo: null,
+        reason: null,
+      });
+    }
+  }
+
+  const held = actions.filter((action) => action.status === 'held');
+  return {
+    actions,
+    heldCount: held.length,
+    refusedCount: 0,
+    escalations: [],
+  };
+}
+
 /** The operator-facing summary of a booking run. */
 export function describeBookings(output: BookerOutput): string {
   const lines: string[] = [];
@@ -631,6 +762,16 @@ export function createBooker(options: { llm: LlmRunner }): BookerAgent {
     book: bookDeterministically,
     async run(input, context) {
       const result = await agent.run(input, context);
+      const fromTools = bookerOutputFromToolCalls(result.toolCalls);
+      if (fromTools !== null) {
+        return {
+          ...result,
+          output: fromTools,
+          text: describeBookings(fromTools),
+          usedFallback: false,
+          fallbackTrigger: null,
+        };
+      }
       if (result.output !== null) return result;
 
       const booked = await bookDeterministically(input, context);

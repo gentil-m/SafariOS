@@ -482,7 +482,9 @@ async function quoteStep(): Promise<{
   const { tripRef, tripToken } = created.body;
   log(`trip ${tripRef}`);
 
-  reportRuns(await waitForRuns(tripRef));
+  const afterRequest = await waitForRuns(tripRef);
+  reportRuns(afterRequest);
+  warnLlmFallback(afterRequest, 'Planner (devis v1)', ['trip.requested']);
 
   const view = await api<{
     status: string;
@@ -577,7 +579,9 @@ async function revisionStep(input: {
     body: { text: 'cheaper hotel in Rubavu' },
   });
   if (sent.status !== 202) fail(`the revision message was refused (HTTP ${String(sent.status)})`);
-  reportRuns(await waitForRuns(input.tripRef));
+  const afterRevision = await waitForRuns(input.tripRef);
+  reportRuns(afterRevision);
+  warnLlmFallback(afterRevision, 'Planner (révision v2)', ['trip.message']);
 
   const view = await api<{
     quote: { quoteRef: string; version: number; totalCents: number; depositCents: number } | null;

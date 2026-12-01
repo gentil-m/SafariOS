@@ -30,6 +30,7 @@ import { z } from 'zod';
 import type { OpenRouterConfig } from '../config';
 import type { LlmFailureReason } from '../errors';
 import { isoFromMs } from '../time';
+import { serialiseToolOutputForLlm } from './tool-transcript';
 
 /* ------------------------------------------------------------------------- */
 /* Wire schemas (validated, because a gateway can return anything)           */
@@ -416,7 +417,7 @@ export class OpenRouterClient {
         await request.onToolCall?.(record);
         transcript.push({
           role: 'tool',
-          content: serialiseToolOutput(record),
+          content: serialiseToolOutputForLlm(record),
           tool_call_id: call.id,
         });
       }
@@ -728,14 +729,8 @@ function safeJson(value: string): unknown {
   return parsed ?? value;
 }
 
-/** Tool output as the model reads it: JSON, bounded so one huge row cannot blow the context. */
-function serialiseToolOutput(record: ToolCallRecord): string {
-  const json = JSON.stringify(record.output) ?? 'null';
-  return json.length > MAX_TOOL_OUTPUT_CHARS ? `${json.slice(0, MAX_TOOL_OUTPUT_CHARS)}…` : json;
-}
-
 /** Keeps a tool result readable to the model without letting one row eat the whole context. */
-export const MAX_TOOL_OUTPUT_CHARS = 12_000;
+export const MAX_TOOL_OUTPUT_CHARS = 4_000;
 
 function truncate(value: string, max: number): string {
   return value.length <= max ? value : `${value.slice(0, max)}…`;
