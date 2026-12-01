@@ -15,10 +15,13 @@ import {
 import {
   BedrockClient,
   converseEndpoint,
+  converseRequestToolConfig,
   converseToolConfig,
   parseConverseTurn,
   parseEmbeddedToolCalls,
+  terminalToolSucceeded,
   terminalToolsForAgent,
+  transcriptUsesConverseTools,
   wireToConverse,
 } from '../src/llm/bedrock';
 import { type AgentTool, toJsonSchema } from '../src/llm/openrouter';
@@ -269,16 +272,73 @@ describe('converseToolConfig', () => {
     expect(cfg?.toolChoice).toEqual({ any: {} });
   });
 
-  it('omits toolConfig on wrap-up', () => {
+  it('uses toolChoice auto on wrap-up', () => {
     const tool: AgentTool = echoTool();
-    expect(converseToolConfig([tool], true)).toBeUndefined();
+    expect(converseToolConfig([tool], true)?.toolChoice).toEqual({ auto: {} });
+  });
+});
+
+describe('converseRequestToolConfig', () => {
+  it('omits toolConfig on wrap-up when the transcript has no tool blocks', () => {
+    const tool = echoTool();
+    const { messages } = wireToConverse([{ role: 'user', content: 'hi' }]);
+    expect(transcriptUsesConverseTools(messages)).toBe(false);
+    expect(converseRequestToolConfig([tool], messages, true)).toBeUndefined();
+  });
+
+  it('keeps toolConfig on wrap-up when toolUse/toolResult are in the transcript', () => {
+    const tool = echoTool();
+    const { messages } = wireToConverse([
+      { role: 'user', content: 'hi' },
+      {
+        role: 'assistant',
+        content: null,
+        tool_calls: [{ id: 'tu_1', type: 'function', function: { name: 'echo', arguments: '{}' } }],
+      },
+      { role: 'tool', content: '{"ok":true}', tool_call_id: 'tu_1' },
+    ]);
+    expect(transcriptUsesConverseTools(messages)).toBe(true);
+    const cfg = converseRequestToolConfig([tool], messages, true);
+    expect(cfg).toBeDefined();
+    expect(cfg?.toolChoice).toEqual({ auto: {} });
+  });
+});
+
+describe('terminalToolSucceeded', () => {
+  it('requires validate_itinerary valid=true', () => {
+    expect(
+      terminalToolSucceeded({
+        run_id: 'r',
+        agent: 'planner',
+        tool: 'validate_itinerary',
+        input: {},
+        output: {
+          ok: true,
+          output: { valid: false, violations: [{ code: 'permit_unavailable' }] },
+        },
+        status: 'ok',
+        duration_ms: 1,
+        ts: '2026-01-01T00:00:00.000Z',
+      }),
+    ).toBe(false);
+    expect(
+      terminalToolSucceeded({
+        run_id: 'r',
+        agent: 'planner',
+        tool: 'validate_itinerary',
+        input: {},
+        output: { ok: true, output: { valid: true, violations: [] } },
+        status: 'ok',
+        duration_ms: 1,
+        ts: '2026-01-01T00:00:00.000Z',
+      }),
+    ).toBe(true);
   });
 });
 
 describe('parseEmbeddedToolCalls', () => {
   it('parses a faux OpenAI-style tool array in prose', () => {
-    const text =
-      'Sure, here you go:\n[{"name":"echo","arguments":{"text":"hi"}}]';
+    const text = 'Sure, here you go:\n[{"name":"echo","arguments":{"text":"hi"}}]';
     const calls = parseEmbeddedToolCalls(text, new Set(['echo']));
     expect(calls).toHaveLength(1);
     expect(calls[0]?.function.name).toBe('echo');
@@ -342,7 +402,10 @@ describe('BedrockClient — toolChoice any and terminal exit', () => {
         parameters: toJsonSchema(z.object({ ok: z.boolean() })),
       },
       schema: z.object({ ok: z.boolean() }),
-      handler: async () => ({ ok: true, output: { valid: true } }),
+      handler: async () => ({
+        ok: true,
+        output: { valid: true, violations: [], itinerary: { days: [], pax: 2 } },
+      }),
     });
     const fetchImpl = async (_url: string, init: { body: string }) => {
       bodies.push(init.body);
@@ -395,8 +458,72 @@ describe('BedrockClient — toolChoice any and terminal exit', () => {
     expect(outcome.text).toBe('Itinerary is ready.');
     expect(outcome.iterations).toBe(1);
     expect(bodies).toHaveLength(2);
-    const wrapBody = JSON.parse(bodies[1] ?? '{}') as { toolConfig?: unknown };
-    expect(wrapBody.toolConfig).toBeUndefined();
+    const wrapBody = JSON.parse(bodies[1] ?? '{}') as {
+      toolConfig?: { toolChoice?: unknown };
+    };
+    expect(wrapBody.toolConfig).toBeDefined();
+    expect(wrapBody.toolConfig?.toolChoice).toEqual({ auto: {} });
+  });
+
+  it('does not end the tool phase when validate_itinerary is invalid', async () => {
+    const read = config();
+    if (!read.ok) throw new Error('config');
+    let call = 0;
+    const validateTool = (): AgentTool => ({
+      definition: {
+        name: 'validate_itinerary',
+        description: 'validates',
+        parameters: toJsonSchema(z.object({ template_ref: z.string() })),
+      },
+      schema: z.object({ template_ref: z.string() }),
+      handler: async () => ({
+        ok: true,
+        output: {
+          valid: false,
+          violations: [{ code: 'permit_unavailable', message: 'no permits' }],
+        },
+      }),
+    });
+    const fetchImpl = async () => {
+      call += 1;
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        text: async () =>
+          JSON.stringify({
+            output: {
+              message: {
+                content: [
+                  {
+                    toolUse: {
+                      toolUseId: `tu_${String(call)}`,
+                      name: 'validate_itinerary',
+                      input: { template_ref: 'tpl_x' },
+                    },
+                  },
+                ],
+              },
+            },
+            stopReason: 'tool_use',
+          }),
+      };
+    };
+    const client = new BedrockClient({
+      config: { ...read.config, maxIterations: 3 },
+      fetchImpl,
+      sleep: noSleep,
+    });
+    const outcome = await client.runToolLoop({
+      agent: 'planner',
+      runId: 'run-invalid-val',
+      systemPrompt: 'sys',
+      messages: [{ role: 'user', content: 'plan' }],
+      tools: [validateTool()],
+      now: () => 0,
+    });
+    expect(outcome.toolCalls.length).toBeGreaterThan(1);
+    expect(call).toBeGreaterThan(2);
   });
 
   it('runs embedded JSON tool calls from prose', async () => {

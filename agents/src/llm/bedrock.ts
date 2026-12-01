@@ -67,7 +67,9 @@ interface ConverseRequestBody {
         readonly inputSchema: { readonly json: Readonly<Record<string, unknown>> };
       };
     }[];
-    readonly toolChoice?: { readonly any: Record<string, never> };
+    readonly toolChoice?:
+      | { readonly any: Record<string, never> }
+      | { readonly auto: Record<string, never> };
   };
 }
 
@@ -216,10 +218,38 @@ function toolRecordSucceeded(record: ToolCallRecord): boolean {
   return envelope?.ok !== false;
 }
 
+/** Whether a terminal tool's business outcome ends the forced-tool phase (not only HTTP ok). */
+export function terminalToolSucceeded(record: ToolCallRecord): boolean {
+  if (!toolRecordSucceeded(record)) return false;
+  const envelope = record.output as { ok?: boolean; output?: Record<string, unknown> } | null;
+  const payload = envelope?.output;
+  switch (record.tool) {
+    case 'validate_itinerary':
+      return payload?.['valid'] === true;
+    case 'create_quote_draft':
+      return typeof payload?.['quoteRef'] === 'string' && payload['quoteRef'] !== '';
+    case 'mark_incident_resolved':
+    case 'escalate_to_operator':
+      return true;
+    default:
+      return true;
+  }
+}
+
 function terminalBatchSucceeded(agent: string, batch: readonly ToolCallRecord[]): boolean {
   const terminals = new Set(terminalToolsForAgent(agent));
   if (terminals.size === 0) return false;
-  return batch.some((record) => terminals.has(record.tool) && toolRecordSucceeded(record));
+  return batch.some((record) => terminals.has(record.tool) && terminalToolSucceeded(record));
+}
+
+/** Bedrock rejects requests whose messages contain toolUse/toolResult without toolConfig. */
+export function transcriptUsesConverseTools(messages: readonly ConverseMessage[]): boolean {
+  for (const message of messages) {
+    for (const block of message.content) {
+      if ('toolUse' in block || 'toolResult' in block) return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -264,19 +294,35 @@ export function converseToolConfig(
   tools: readonly AgentTool[],
   wrapUp: boolean,
 ): ConverseRequestBody['toolConfig'] | undefined {
-  if (wrapUp || tools.length === 0) return undefined;
+  if (tools.length === 0) return undefined;
   const wired = wireTools(tools.map((tool) => tool.definition));
+  const toolSpecs = wired.map((tool) => ({
+    toolSpec: {
+      name: tool.function.name,
+      description: tool.function.description,
+      inputSchema: { json: tool.function.parameters },
+    },
+  }));
+  if (wrapUp) {
+    // Wrap-up is prose-only; `auto` does not force another tool (unlike `any`).
+    return { tools: toolSpecs, toolChoice: { auto: {} } };
+  }
   // Mistral Large 2402 on Converse returns prose unless `toolChoice.any` is set (measured 1 Dec 2026).
-  return {
-    tools: wired.map((tool) => ({
-      toolSpec: {
-        name: tool.function.name,
-        description: tool.function.description,
-        inputSchema: { json: tool.function.parameters },
-      },
-    })),
-    toolChoice: { any: {} },
-  };
+  return { tools: toolSpecs, toolChoice: { any: {} } };
+}
+
+/**
+ * Omits toolConfig only when there is no tool history. After tool rounds, Bedrock still needs
+ * toolConfig even on the wrap-up turn (otherwise HTTP 400).
+ */
+export function converseRequestToolConfig(
+  tools: readonly AgentTool[],
+  messages: readonly ConverseMessage[],
+  wrapUp: boolean,
+): ConverseRequestBody['toolConfig'] | undefined {
+  if (tools.length === 0) return undefined;
+  if (wrapUp && !transcriptUsesConverseTools(messages)) return undefined;
+  return converseToolConfig(tools, wrapUp);
 }
 
 export function parseConverseTurn(
@@ -550,7 +596,7 @@ export class BedrockClient {
         temperature: this.config.temperature,
       },
       ...(() => {
-        const toolConfig = converseToolConfig(tools, wrapUp);
+        const toolConfig = converseRequestToolConfig(tools, messages, wrapUp);
         return toolConfig === undefined ? {} : { toolConfig };
       })(),
     };
