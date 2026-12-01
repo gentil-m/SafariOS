@@ -43,10 +43,7 @@ type ConverseContentBlock =
   | {
       readonly toolResult: {
         readonly toolUseId: string;
-        readonly content: readonly (
-          | { readonly json: unknown }
-          | { readonly text: string }
-        )[];
+        readonly content: readonly ({ readonly json: unknown } | { readonly text: string })[];
       };
     };
 
@@ -213,9 +210,7 @@ export function wireToConverse(transcript: readonly WireMessage[]): {
       pendingToolResults.push({
         toolResult: {
           toolUseId: message.tool_call_id,
-          content: [
-            body.kind === 'json' ? { json: body.value } : { text: body.value },
-          ],
+          content: [body.kind === 'json' ? { json: body.value } : { text: body.value }],
         },
       });
     }

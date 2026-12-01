@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { bookerOutputFromToolCalls, bookingSequenceSatisfied } from '../src/agents/booker';
-import { loadSeedWorld } from './support/seed';
 import { monitorOutputFromToolCalls } from '../src/agents/trip-monitor';
 import { lastFreeResource, rememberFreeResource } from '../src/agents/trip-monitor/run-memory';
 import { resolveValidateItineraryInput } from '../src/domain/revision';
@@ -9,6 +8,7 @@ import {
   compactToolOutputForTranscript,
   serialiseToolOutputForLlm,
 } from '../src/llm/tool-transcript';
+import { loadSeedWorld } from './support/seed';
 
 function okTool(tool: string, output: Record<string, unknown>): ToolCallRecord {
   return {

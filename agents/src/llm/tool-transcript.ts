@@ -185,7 +185,9 @@ export function serialiseToolOutputForLlm(record: ToolCallRecord, maxChars = 8_0
 /** Parsed tool result for Bedrock Converse: always a JSON object, else wrap as text elsewhere. */
 export function parseToolResultForConverse(
   content: string | null,
-): { readonly kind: 'json'; readonly value: Record<string, unknown> } | { readonly kind: 'text'; readonly value: string } {
+):
+  | { readonly kind: 'json'; readonly value: Record<string, unknown> }
+  | { readonly kind: 'text'; readonly value: string } {
   if (content === null || content.trim() === '') {
     return { kind: 'json', value: { empty: true } };
   }
@@ -197,5 +199,8 @@ export function parseToolResultForConverse(
   } catch {
     /* fall through to text */
   }
-  return { kind: 'text', value: content.length > 12_000 ? `${content.slice(0, 12_000)}…` : content };
+  return {
+    kind: 'text',
+    value: content.length > 12_000 ? `${content.slice(0, 12_000)}…` : content,
+  };
 }

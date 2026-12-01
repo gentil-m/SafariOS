@@ -309,7 +309,9 @@ describe('the Planner agent on a revision, when the model ignores the conversati
     const catalogue = await import('../src/domain/catalogue').then((m) =>
       m.loadCatalogue({ ...seeded.context, clock: createFixedClock(DEMO_NOW) }),
     );
-    const { buildRevisionBaseline, REVISION_BASELINE_FACT_KEY } = await import('../src/domain/revision');
+    const { buildRevisionBaseline, REVISION_BASELINE_FACT_KEY } = await import(
+      '../src/domain/revision'
+    );
     const baseline = buildRevisionBaseline(
       v1.output.itinerary,
       extractRequest(FIRST_6K, { referenceYear: 2026 }),

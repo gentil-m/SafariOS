@@ -76,7 +76,9 @@ describe('the ladder: timeout → retry → fallback model → deterministic', (
       expect(
         fallbackOutput.steps.some(
           (line) =>
-            line.includes('dropped') || line.includes('within stated budget') || line.includes('validated: total'),
+            line.includes('dropped') ||
+            line.includes('within stated budget') ||
+            line.includes('validated: total'),
         ),
       ).toBe(true);
     } finally {

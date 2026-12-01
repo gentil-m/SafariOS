@@ -14,7 +14,10 @@ describe('tool transcript for Bedrock', () => {
         ok: true,
         output: {
           valid: false,
-          violations: Array.from({ length: 200 }, (_, index) => ({ code: 'budget_exceeded', n: index })),
+          violations: Array.from({ length: 200 }, (_, index) => ({
+            code: 'budget_exceeded',
+            n: index,
+          })),
           itinerary: {
             days: Array.from({ length: 20 }, (_, index) => ({
               day: index + 1,

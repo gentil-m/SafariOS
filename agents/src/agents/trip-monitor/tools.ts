@@ -92,7 +92,11 @@ const notifyHotelInput = z
       .min(1)
       .optional()
       .describe('Hotel ref; omit to infer from the trip night on the affected date.'),
-    step_ref: z.string().min(1).optional().describe('Night or transfer step used to infer the hotel.'),
+    step_ref: z
+      .string()
+      .min(1)
+      .optional()
+      .describe('Night or transfer step used to infer the hotel.'),
     message: z.string().min(1).max(1000),
     new_arrival_at: z.string().min(10).optional().describe('New arrival, ISO 8601 UTC.'),
   })

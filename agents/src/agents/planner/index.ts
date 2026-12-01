@@ -410,7 +410,8 @@ export async function planDeterministically(
       },
     );
   };
-  const dropCandidates = (template: AgentTemplate) => dropCandidatesForTemplate(catalogue, template);
+  const dropCandidates = (template: AgentTemplate) =>
+    dropCandidatesForTemplate(catalogue, template);
   /** Best organised-but-blocked attempt seen so far, so a total failure can still explain itself. */
   let best: {
     template: AgentTemplate;
@@ -441,7 +442,9 @@ export async function planDeterministically(
 
         if (blocking.length > 0) {
           if (dropAttempt === 0) {
-            log.push(`${label} rejected: ${blocking.map((violation) => violation.code).join(', ')}`);
+            log.push(
+              `${label} rejected: ${blocking.map((violation) => violation.code).join(', ')}`,
+            );
             firstBlocked ??= { validation, itinerary: built.itinerary };
           }
           break;

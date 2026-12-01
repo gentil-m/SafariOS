@@ -908,7 +908,11 @@ function toolOk(record: {
 
 /** Shift + reassign succeeded; closing the incident is the only missing step. */
 export function monitorOperationalSuccess(
-  toolCalls: readonly { readonly tool: string; readonly status: string; readonly output: unknown }[],
+  toolCalls: readonly {
+    readonly tool: string;
+    readonly status: string;
+    readonly output: unknown;
+  }[],
 ): boolean {
   const shift = toolCalls.some((record) => record.tool === 'shift_transfer' && toolOk(record));
   const reassign = toolCalls.some(

@@ -33,8 +33,7 @@ import {
   createAgent,
   type LlmRunner,
 } from '../harness';
-import { bookingInventoryFromFacts, type BookingInventory } from './inventory';
-import { nightsOf, permitsOf } from './inventory';
+import { type BookingInventory, bookingInventoryFromFacts, nightsOf, permitsOf } from './inventory';
 import { promptSource } from './prompt.generated';
 import { bookerTools } from './tools';
 
@@ -792,7 +791,9 @@ export async function completeMissingGuideBookings(
   );
   const needsGuide = steps.filter((step) => {
     if (step.kind !== 'activity' || step.activity_ref === null) return false;
-    return catalogue.activities.find((row) => row.ref === step.activity_ref)?.requires_guide === true;
+    return (
+      catalogue.activities.find((row) => row.ref === step.activity_ref)?.requires_guide === true
+    );
   });
   if (needsGuide.length === 0) return null;
 
