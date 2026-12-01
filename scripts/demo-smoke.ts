@@ -710,6 +710,9 @@ async function paymentAndIncidentStep(input: {
   const afterIncident = await waitForRuns(input.tripRef);
   reportRuns(afterIncident);
   warnLlmFallback(afterIncident, 'Trip monitor', ['incident.flight_delay']);
+  const afterBooker = await waitForRuns(input.tripRef, 120);
+  reportRuns(afterBooker);
+  warnLlmFallback(afterBooker, 'Booker (après incident)', ['payment.succeeded']);
 
   const tripView = await api<{
     incidents: { incidentRef: string; status: string; summary: string }[];

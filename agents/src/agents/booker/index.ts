@@ -33,7 +33,7 @@ import {
   createAgent,
   type LlmRunner,
 } from '../harness';
-import type { BookingInventory } from './inventory';
+import { bookingInventoryFromFacts, type BookingInventory } from './inventory';
 import { nightsOf, permitsOf } from './inventory';
 import { promptSource } from './prompt.generated';
 import { bookerTools } from './tools';
@@ -66,6 +66,8 @@ export interface BookerOutput {
   readonly refusedCount: number;
   /** Things the operator must handle by hand (no free vehicle, quota short…). */
   readonly escalations: readonly string[];
+  /** Steps the deterministic path completed after a partial LLM run (guide only…). */
+  readonly completedDeterministically?: readonly string[];
 }
 
 /* ------------------------------------------------------------------------- */
@@ -618,16 +620,18 @@ function bookingPlanFromCalls(toolCalls: readonly ToolCallRecord[]): BookingInve
   return null;
 }
 
-/** Whether required holds and assignments succeeded (tool log only). */
-export function bookingSequenceComplete(
+/** Whether required holds and assignments succeeded (tool log + current trip steps). */
+export async function bookingSequenceSatisfied(
   toolCalls: readonly ToolCallRecord[],
   inventory: BookingInventory | null,
-): boolean {
+  context: AgentContext,
+): Promise<boolean> {
   let sawPlan = false;
   let roomHolds = 0;
   let permitHolds = 0;
   let assignedVehicle = false;
   let assignedDriver = false;
+  let assignedGuide = false;
   for (const record of toolCalls) {
     if (record.status !== 'ok') continue;
     if (record.tool === 'get_booking_plan') sawPlan = true;
@@ -635,20 +639,52 @@ export function bookingSequenceComplete(
     if (record.tool === 'hold_permit' && toolPayload(record) !== null) permitHolds += 1;
     if (record.tool === 'assign_vehicle' && toolPayload(record) !== null) assignedVehicle = true;
     if (record.tool === 'assign_driver' && toolPayload(record) !== null) assignedDriver = true;
+    if (record.tool === 'assign_guide' && toolPayload(record) !== null) assignedGuide = true;
+  }
+  const tripRef = context.tripRef;
+  if (tripRef !== null) {
+    const steps = tripStepsOf(
+      (await readTable(context.replica, 'trip_steps', { filter: { trip_ref: tripRef } })).rows,
+      tripRef,
+    ).filter((step) => step.kind !== 'night');
+    if (steps.length > 0) {
+      if (steps.every((step) => step.vehicle_ref !== null)) assignedVehicle = true;
+      if (steps.every((step) => step.driver_ref !== null)) assignedDriver = true;
+    }
   }
   if (!sawPlan) return false;
   if (inventory === null) return roomHolds >= 1 && assignedVehicle;
   if (roomHolds < inventory.nights.length) return false;
   if (permitHolds < inventory.permits.length) return false;
   if (!assignedVehicle || !assignedDriver) return false;
+  if (tripRef !== null) {
+    const bundle = await loadTrip(context, tripRef);
+    if (bundle?.trip.itinerary_json !== null && bundle?.trip.itinerary_json !== undefined) {
+      try {
+        const itinerary = parseItinerary(JSON.parse(bundle.trip.itinerary_json));
+        const catalogue = await loadCatalogue(context);
+        const needsGuide = itinerary.days.some((day) =>
+          day.steps.some((step) => {
+            if (step.kind !== 'activity') return false;
+            const activity = catalogue.activities.find((row) => row.ref === step.activityRef);
+            return activity?.requires_guide === true;
+          }),
+        );
+        if (needsGuide && !assignedGuide) return false;
+      } catch {
+        /* ignore corrupt itinerary */
+      }
+    }
+  }
   return true;
 }
 
-export function bookerOutputFromToolCalls(
+export async function bookerOutputFromToolCalls(
   toolCalls: readonly ToolCallRecord[],
-): BookerOutput | null {
+  context: AgentContext,
+): Promise<BookerOutput | null> {
   const inventory = bookingPlanFromCalls(toolCalls);
-  if (!bookingSequenceComplete(toolCalls, inventory)) return null;
+  if (!(await bookingSequenceSatisfied(toolCalls, inventory, context))) return null;
 
   const actions: BookingAction[] = [];
   for (const record of toolCalls) {
@@ -707,6 +743,104 @@ export function bookerOutputFromToolCalls(
     heldCount: held.length,
     refusedCount: 0,
     escalations: [],
+    completedDeterministically: [],
+  };
+}
+
+async function bookingCoreSatisfiedWithoutGuide(
+  toolCalls: readonly ToolCallRecord[],
+  inventory: BookingInventory,
+  context: AgentContext,
+): Promise<boolean> {
+  const withGuide = await bookingSequenceSatisfied(toolCalls, inventory, context);
+  if (withGuide) return false;
+  const syntheticGuide = [
+    ...toolCalls,
+    {
+      run_id: context.runId,
+      agent: 'booker' as const,
+      tool: 'assign_guide',
+      input: {},
+      output: { ok: true, output: { resourceRef: 'synthetic' } },
+      status: 'ok' as const,
+      duration_ms: 0,
+      ts: context.clock.nowIso(),
+    },
+  ];
+  return await bookingSequenceSatisfied(syntheticGuide, inventory, context);
+}
+
+/** Completes only missing guide holds after a partial LLM booking sequence. */
+export async function completeMissingGuideBookings(
+  _input: AgentRunInput,
+  context: AgentContext,
+  prior: readonly ToolCallRecord[],
+): Promise<{ output: BookerOutput; log: string[]; completed: string[] } | null> {
+  const inventory = bookingPlanFromCalls(prior) ?? bookingInventoryFromFacts(context.facts);
+  if (inventory === null) return null;
+  if (!(await bookingCoreSatisfiedWithoutGuide(prior, inventory, context))) return null;
+
+  const tripRef = context.tripRef;
+  if (tripRef === null) return null;
+  const bundle = await loadTrip(context, tripRef);
+  if (bundle === null || bundle.trip.itinerary_json === null) return null;
+  const catalogue = await loadCatalogue(context);
+  const liveBookings = [...catalogue.bookings];
+  const steps = tripStepsOf(
+    (await readTable(context.replica, 'trip_steps', { filter: { trip_ref: tripRef } })).rows,
+    tripRef,
+  );
+  const needsGuide = steps.filter((step) => {
+    if (step.kind !== 'activity' || step.activity_ref === null) return false;
+    return catalogue.activities.find((row) => row.ref === step.activity_ref)?.requires_guide === true;
+  });
+  if (needsGuide.length === 0) return null;
+
+  const log: string[] = [];
+  const guideActions: BookingAction[] = [];
+  const chosen = catalogue.guides.find((row) => row.status === 'available') ?? null;
+  if (chosen === null) return null;
+  for (const step of needsGuide) {
+    const date = kigaliDate(step.start_at ?? context.clock.nowIso());
+    const row = await createHold(context, {
+      tripRef,
+      kind: 'guide',
+      resourceRef: chosen.ref,
+      dateFrom: date,
+      dateTo: date,
+      qty: 1,
+      partnerCostCents: chosen.daily_rate_usd,
+      commissionCents: 0,
+    });
+    liveBookings.push(row);
+    guideActions.push({
+      kind: 'guide',
+      status: 'held',
+      resourceRef: chosen.ref,
+      label: chosen.name,
+      dateFrom: date,
+      dateTo: date,
+      reason: null,
+    });
+    log.push(`held guide ${chosen.name} for ${date}`);
+  }
+
+  const fromPrior = (await bookerOutputFromToolCalls(prior, context)) ?? {
+    actions: [],
+    heldCount: 0,
+    refusedCount: 0,
+    escalations: [],
+  };
+  return {
+    output: {
+      actions: [...fromPrior.actions, ...guideActions],
+      heldCount: fromPrior.heldCount + guideActions.length,
+      refusedCount: fromPrior.refusedCount,
+      escalations: fromPrior.escalations,
+      completedDeterministically: ['assign_guide'],
+    },
+    log,
+    completed: ['assign_guide'],
   };
 }
 
@@ -762,7 +896,7 @@ export function createBooker(options: { llm: LlmRunner }): BookerAgent {
     book: bookDeterministically,
     async run(input, context) {
       const result = await agent.run(input, context);
-      const fromTools = bookerOutputFromToolCalls(result.toolCalls);
+      const fromTools = await bookerOutputFromToolCalls(result.toolCalls, context);
       if (fromTools !== null) {
         return {
           ...result,
@@ -773,6 +907,17 @@ export function createBooker(options: { llm: LlmRunner }): BookerAgent {
         };
       }
       if (result.output !== null) return result;
+
+      const partial = await completeMissingGuideBookings(input, context, result.toolCalls);
+      if (partial !== null) {
+        return {
+          ...result,
+          output: partial.output,
+          text: describeBookings(partial.output),
+          usedFallback: false,
+          fallbackTrigger: null,
+        };
+      }
 
       const booked = await bookDeterministically(input, context);
       return {

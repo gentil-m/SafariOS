@@ -79,6 +79,19 @@ export function plannerOutputFromToolCalls(
     const output = record.output as { ok?: boolean; output?: ValidateItineraryOutput } | null;
     if (output?.ok !== true || output.output === undefined) continue;
     const validated = output.output;
+    if (
+      !validated.valid ||
+      !itineraryAcceptable(
+        {
+          valid: validated.valid,
+          violations: validated.violations,
+          totalCents: validated.totalCents === null ? null : (validated.totalCents as Cents),
+        },
+        request.budgetCents,
+      )
+    ) {
+      continue;
+    }
     const overrun = validated.violations.find((violation) => violation.code === 'budget_exceeded');
     return {
       itinerary: validated.itinerary,
@@ -183,6 +196,35 @@ export function classifyViolations(validation: ItineraryValidation): {
   const budgetNote =
     validation.violations.find((violation) => violation.code === 'budget_exceeded') ?? null;
   return { blocking, budgetNote };
+}
+
+/** Whether an itinerary may be quoted — never when `valid` is false or a stated budget is exceeded. */
+export function itineraryAcceptable(
+  validation: ItineraryValidation,
+  budgetCents: number | null | undefined,
+): boolean {
+  if (!validation.valid) return false;
+  const { blocking, budgetNote } = classifyViolations(validation);
+  if (blocking.length > 0) return false;
+  if (budgetCents !== null && budgetCents !== undefined && budgetNote !== null) return false;
+  return true;
+}
+
+function dropCandidatesForTemplate(
+  catalogue: Catalogue,
+  template: AgentTemplate,
+): readonly string[] {
+  const byRef = new Map(catalogue.activities.map((row) => [row.ref, row]));
+  return [...template.activity_refs]
+    .map((ref) => byRef.get(ref))
+    .filter((row): row is Catalogue['activities'][number] => row !== undefined)
+    .sort((left, right) => {
+      const leftOptional = left.permit_type_ref === null ? 1 : 0;
+      const rightOptional = right.permit_type_ref === null ? 1 : 0;
+      if (leftOptional !== rightOptional) return rightOptional - leftOptional;
+      return right.price_usd_per_person - left.price_usd_per_person;
+    })
+    .map((row) => row.ref);
 }
 
 /**
@@ -325,7 +367,11 @@ export async function planDeterministically(
     catalogue.accommodations,
   );
 
-  const build = (template: AgentTemplate, tier: AccommodationTier | null) => {
+  const build = (
+    template: AgentTemplate,
+    tier: AccommodationTier | null,
+    dropRefs: readonly string[],
+  ) => {
     // The tiers of this attempt: the carried itinerary with the tourist's change applied on top,
     // or — with nothing carried — the comfort preference alone, or the tier this attempt tries.
     const appliedTiers = revisedTiers(
@@ -359,11 +405,12 @@ export async function planDeterministically(
         tier: appliedTiers === null ? tier : null,
         ...(appliedTiers === null ? {} : { tierByLocation: appliedTiers }),
         vehicleType: carried.vehicleType,
-        dropActivityRefs: carriedDropRefs,
+        dropActivityRefs: [...dropRefs],
         arrivalAt: options.arrivalAt ?? null,
       },
     );
   };
+  const dropCandidates = (template: AgentTemplate) => dropCandidatesForTemplate(catalogue, template);
   /** Best organised-but-blocked attempt seen so far, so a total failure can still explain itself. */
   let best: {
     template: AgentTemplate;
@@ -382,46 +429,66 @@ export async function planDeterministically(
     } | null = null;
     let firstBlocked: { validation: ItineraryValidation; itinerary: Itinerary } | null = null;
 
+    const candidates = dropCandidates(template);
     for (const tier of wantedTiers) {
-      const built = build(template, tier);
-      const validation = validateWithContext(built.itinerary, catalogue, templates);
-      const { blocking, budgetNote } = classifyViolations(validation);
+      let dropRefs = [...carriedDropRefs];
       const label = `"${template.name}"${tier === null ? '' : ` at ${tier} tier`}`;
 
-      if (blocking.length > 0) {
-        log.push(`${label} rejected: ${blocking.map((violation) => violation.code).join(', ')}`);
-        firstBlocked ??= { validation, itinerary: built.itinerary };
-        continue;
-      }
+      for (let dropAttempt = 0; dropAttempt <= candidates.length; dropAttempt += 1) {
+        const built = build(template, tier, dropRefs);
+        const validation = validateWithContext(built.itinerary, catalogue, templates);
+        const { blocking, budgetNote } = classifyViolations(validation);
 
-      if (budgetNote === null) {
-        log.push(
-          `adapted template ${label} (${String(template.days)} days) from ${startDate} for ${String(pax)} traveller(s)`,
-          tier === null ? 'kept the template comfort tiers' : `used the ${tier} tier`,
-          `validated: no violation, total ${String(validation.totalCents ?? 0)} cents, within budget`,
-        );
-        return {
-          output: finished(template, built.itinerary, validation, request.language),
-          log,
-        };
-      }
+        if (blocking.length > 0) {
+          if (dropAttempt === 0) {
+            log.push(`${label} rejected: ${blocking.map((violation) => violation.code).join(', ')}`);
+            firstBlocked ??= { validation, itinerary: built.itinerary };
+          }
+          break;
+        }
 
-      // Organised but over budget: remember the default tier and try a lower one before settling.
-      log.push(
-        `${label} is organised but above the stated budget by ${String(
-          'overByCents' in budgetNote ? budgetNote.overByCents : 0,
-        )} cents; trying a lower comfort tier`,
-      );
-      if (organised === null || tier === null) {
-        organised = { validation, itinerary: built.itinerary, tier };
+        const statedBudget = budgetCents !== undefined ? budgetCents : null;
+        if (itineraryAcceptable(validation, statedBudget)) {
+          if (dropRefs.length > carriedDropRefs.length) {
+            log.push(
+              `dropped activities to fit budget: ${dropRefs
+                .filter((ref) => !carriedDropRefs.includes(ref))
+                .join(', ')}`,
+            );
+          }
+          log.push(
+            `adapted template ${label} (${String(template.days)} days) from ${startDate} for ${String(pax)} traveller(s)`,
+            tier === null ? 'kept the template comfort tiers' : `used the ${tier} tier`,
+            `validated: total ${String(validation.totalCents ?? 0)} cents${statedBudget === null ? '' : ', within stated budget'}`,
+          );
+          return {
+            output: finished(template, built.itinerary, validation, request.language),
+            log,
+          };
+        }
+
+        if (statedBudget === null && budgetNote !== null) {
+          log.push(
+            `${label} is organised but above an optional budget note by ${String(
+              'overByCents' in budgetNote ? budgetNote.overByCents : 0,
+            )} cents; trying a lower comfort tier`,
+          );
+          if (organised === null || tier === null) {
+            organised = { validation, itinerary: built.itinerary, tier };
+          }
+          break;
+        }
+
+        const nextDrop = candidates.find((ref) => !dropRefs.includes(ref));
+        if (nextDrop === undefined) break;
+        dropRefs = [...dropRefs, nextDrop];
+        log.push(`try dropping ${nextDrop} to fit the ${String(statedBudget)} cent budget`);
       }
     }
 
-    if (organised !== null) {
-      // This template works as a trip; it is only over the stated budget. That is a finance
-      // conversation, not a reason to keep searching other templates: answer and explain.
+    if (organised !== null && budgetCents === undefined) {
       log.push(
-        `kept template "${template.name}"${organised.tier === null ? '' : ` at ${organised.tier} tier`}: no cheaper option fits the same programme, the overrun is a budget conversation`,
+        `kept template "${template.name}"${organised.tier === null ? '' : ` at ${organised.tier} tier`}: organised trip, budget is advisory only`,
       );
       return {
         output: finished(template, organised.itinerary, organised.validation, request.language),
@@ -665,7 +732,11 @@ export function createPlanner(options: { llm: LlmRunner }): PlannerAgent {
         referenceYear: Number(today.slice(0, 4)),
       });
       const fromTools = plannerOutputFromToolCalls(result.toolCalls, request);
-      if (fromTools !== null && fromTools.blockedBecause === null) {
+      if (
+        fromTools !== null &&
+        fromTools.blockedBecause === null &&
+        itineraryAcceptable(fromTools.validation, request.budgetCents)
+      ) {
         // The model answered in prose AND its last `validate_itinerary` call produced a valid
         // itinerary: the run is a normal success, not a fallback — provided the itinerary is the
         // trip the tourist asked for. A revision that silently becomes another trip is exactly the

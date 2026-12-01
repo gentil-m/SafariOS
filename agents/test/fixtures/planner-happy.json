@@ -33,7 +33,8 @@
             "template_ref": "tpl_01M3TC5HZ80000000000000001",
             "start_date": "2026-12-05",
             "pax": 2,
-            "budget_cents": 400000
+            "budget_cents": 400000,
+            "drop_activity_refs": ["act_01M3TC5HZ80000000000000001"]
           }
         }
       ]

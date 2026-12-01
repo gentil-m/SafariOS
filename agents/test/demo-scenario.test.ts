@@ -121,18 +121,17 @@ describe('demo scenario — the tourist request', () => {
     expect(world.writer.records.some((entry) => entry.table === 'quotes')).toBe(true);
   });
 
-  it('states the $4,000 shortfall instead of quietly fitting the budget', async () => {
+  it('fits the stated $4,000 budget by dropping costly activities when needed', async () => {
     const { context } = demoWorld();
     const planner = createAgents(createFailingLlm('timeout')).planner;
     const result = await planner.run({ text: SARAH_REQUEST }, context);
     const output = result.output as PlannerOutput;
 
     expect(output.blockedBecause).toBeNull();
-    // The gorilla permits alone are $3,000: a 6-day trip cannot be $4,000.
-    expect(output.budgetOverrunCents).toBe(588_938 - 400_000);
-    expect(result.text).toContain(formatUsd(588_938 as never));
-    expect(result.text).toMatch(/above the \$4,000|permits/i);
-    // No invented discount: the price the tourist sees is the computed one.
+    expect(output.validation.valid).toBe(true);
+    expect(output.totalCents).not.toBeNull();
+    expect(output.totalCents as number).toBeLessThanOrEqual(400_000);
+    expect(output.budgetOverrunCents).toBeNull();
     expect(result.text).not.toMatch(/\$\d{1,3}(\.\d{2})? per person/);
   });
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { bookerOutputFromToolCalls, bookingSequenceComplete } from '../src/agents/booker';
+import { bookerOutputFromToolCalls, bookingSequenceSatisfied } from '../src/agents/booker';
+import { loadSeedWorld } from './support/seed';
 import { monitorOutputFromToolCalls } from '../src/agents/trip-monitor';
 import { lastFreeResource, rememberFreeResource } from '../src/agents/trip-monitor/run-memory';
 import { resolveValidateItineraryInput } from '../src/domain/revision';
@@ -8,7 +9,6 @@ import {
   compactToolOutputForTranscript,
   serialiseToolOutputForLlm,
 } from '../src/llm/tool-transcript';
-import { loadSeedWorld } from './support/seed';
 
 function okTool(tool: string, output: Record<string, unknown>): ToolCallRecord {
   return {
@@ -24,7 +24,8 @@ function okTool(tool: string, output: Record<string, unknown>): ToolCallRecord {
 }
 
 describe('bookerOutputFromToolCalls', () => {
-  it('accepts a complete hold and assign sequence', () => {
+  it('accepts a complete hold and assign sequence', async () => {
+    const world = loadSeedWorld();
     const inventory = {
       nights: [
         { date: '2026-12-05', accommodation_ref: 'acc_a', accommodation_name: 'A', rooms: 1 },
@@ -48,8 +49,8 @@ describe('bookerOutputFromToolCalls', () => {
       okTool('assign_vehicle', { resourceRef: 'veh_1', label: 'RAB 001' }),
       okTool('assign_driver', { resourceRef: 'drv_1', label: 'Alice' }),
     ];
-    expect(bookingSequenceComplete(calls, inventory)).toBe(true);
-    const output = bookerOutputFromToolCalls(calls);
+    expect(await bookingSequenceSatisfied(calls, inventory, world.context)).toBe(true);
+    const output = await bookerOutputFromToolCalls(calls, world.context);
     expect(output?.heldCount).toBeGreaterThanOrEqual(3);
   });
 });

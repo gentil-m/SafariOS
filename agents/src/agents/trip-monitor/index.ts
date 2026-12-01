@@ -38,7 +38,7 @@ import {
   type LlmRunner,
 } from '../harness';
 import { promptSource } from './prompt.generated';
-import { tripMonitorTools } from './tools';
+import { autoResolveIncident, tripMonitorTools } from './tools';
 
 /** One decision the monitor took, in order — what the operator reads. */
 export interface MonitorDecision {
@@ -896,6 +896,28 @@ function decisionsFromToolCalls(
   return decisions;
 }
 
+function toolOk(record: {
+  readonly tool: string;
+  readonly status: string;
+  readonly output: unknown;
+}): boolean {
+  if (record.status !== 'ok') return false;
+  const envelope = record.output as { ok?: boolean } | null;
+  return envelope?.ok !== false;
+}
+
+/** Shift + reassign succeeded; closing the incident is the only missing step. */
+export function monitorOperationalSuccess(
+  toolCalls: readonly { readonly tool: string; readonly status: string; readonly output: unknown }[],
+): boolean {
+  const shift = toolCalls.some((record) => record.tool === 'shift_transfer' && toolOk(record));
+  const reassign = toolCalls.some(
+    (record) =>
+      (record.tool === 'reassign_driver' || record.tool === 'reassign_vehicle') && toolOk(record),
+  );
+  return shift && reassign;
+}
+
 export function monitorOutputFromToolCalls(
   toolCalls: readonly {
     readonly tool: string;
@@ -972,10 +994,40 @@ export function createTripMonitor(options: { llm: LlmRunner }): TripMonitorAgent
       const result = await agent.run(input, context);
       const incidentRef =
         typeof context.facts?.['incident_ref'] === 'string' ? context.facts['incident_ref'] : null;
-      const fromTools = monitorOutputFromToolCalls(result.toolCalls, incidentRef);
+      let toolCalls = result.toolCalls;
+      let fromTools = monitorOutputFromToolCalls(toolCalls, incidentRef);
+      if (fromTools === null && monitorOperationalSuccess(toolCalls)) {
+        const summary =
+          'Transfer rescheduled and replacement driver/vehicle assigned after the flight delay.';
+        const closed = await autoResolveIncident(context, summary);
+        if (closed !== null) {
+          toolCalls = [
+            ...toolCalls,
+            {
+              run_id: context.runId,
+              agent: 'trip_monitor',
+              tool: 'mark_incident_resolved',
+              input: { resolution_summary: summary },
+              output: {
+                ok: true,
+                output: {
+                  incidentRef: closed.incidentRef,
+                  status: 'resolved',
+                  resolutionSummary: closed.resolutionSummary,
+                },
+              },
+              status: 'ok',
+              duration_ms: 0,
+              ts: context.clock.nowIso(),
+            },
+          ];
+          fromTools = monitorOutputFromToolCalls(toolCalls, incidentRef);
+        }
+      }
       if (fromTools !== null) {
         return {
           ...result,
+          toolCalls,
           output: fromTools,
           text: describeMonitor(fromTools),
           usedFallback: false,

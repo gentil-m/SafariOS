@@ -557,7 +557,7 @@ async function holdPermitHandler(
   // Also ask the operator page to move the day's `held` count: inventory is an operator row.
   // The order addresses the inventory row by `permit_type_ref` (its own key), never by a Workpeg
   // row id we cannot know (R4, `via.key`).
-  const inventoryRef = inventoryRefFor(catalogue, permitType.ref, input.date);
+  const inventoryRef = await permitInventoryRowRef(context, permitType.ref, input.date);
   if (inventoryRef !== null) {
     await context.writer.appendOrder({
       runId: context.runId,
@@ -583,18 +583,17 @@ async function holdPermitHandler(
   });
 }
 
-/** `permit_inventory` has no `ref` in the validation projection, so the order targets the row by
- * its `permit_type_ref`. The operator page resolves it through the table's own key (R4, `via.key`),
- * and the `Booker` therefore never guesses a Workpeg row id. */
-function inventoryRefFor(
-  catalogue: Awaited<ReturnType<typeof loadCatalogue>>,
+/** Resolves the `pin_…` inventory row for one permit type and day (never the `pmt_…` type ref). */
+async function permitInventoryRowRef(
+  context: AgentContext,
   permitTypeRef: string,
   date: string,
-): string | null {
-  const exists = catalogue.permitAvailability.some(
-    (entry) => entry.permitTypeRef === permitTypeRef && entry.date === date,
-  );
-  return exists ? permitTypeRef : null;
+): Promise<string | null> {
+  const inventory = await readTable(context.replica, 'permit_inventory', {
+    filter: { permit_type_ref: permitTypeRef, date },
+  });
+  const row = inventory.rows[0];
+  return row === undefined ? null : row.ref;
 }
 
 /** Assigns a vehicle, driver or guide to the trip's steps — as orders, never as direct writes. */

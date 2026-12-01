@@ -25,6 +25,8 @@ import { DEMO_NOW, loadSeedWorld, type SeedWorld } from './support/seed';
 
 const FIRST =
   '6 days in Rwanda, gorillas and Lake Kivu, 2 people, $4,000. We arrive in Kigali on 5 December.';
+const FIRST_6K =
+  '6 days in Rwanda, gorillas and Lake Kivu, 2 people, $6,000. We arrive in Kigali on 5 December.';
 const REVISION = 'cheaper hotel in Rubavu';
 
 /** The demo world, loaded once per test (the seed is the real catalogue). */
@@ -143,13 +145,13 @@ describe('the deterministic planner on a revision', () => {
     const seeded = world();
     const context = { ...seeded.context, clock: createFixedClock(DEMO_NOW) };
 
-    const v1 = await planDeterministically({ text: FIRST }, context);
+    const v1 = await planDeterministically({ text: FIRST_6K }, context);
     // v1: the six-day Gorillas + Lake Kivu trip for two.
     expect(v1.output.templateName).toBe('Gorillas + Lake Kivu');
     expect(v1.output.itinerary.days).toHaveLength(6);
     expect(v1.output.itinerary.pax).toBe(2);
 
-    const facts = revisionFacts(FIRST, REVISION);
+    const facts = revisionFacts(FIRST_6K, REVISION);
     const v2 = await planDeterministically({ text: REVISION, facts }, { ...context, facts });
 
     // The trip is the same trip — this is the assertion the defect broke.
@@ -279,7 +281,6 @@ describe('the Planner agent on a revision, when the model ignores the conversati
 
   it('accepts the model’s itinerary when it is the trip the tourist asked for', async () => {
     const seeded = world();
-    const facts = revisionFacts(FIRST, REVISION);
     const turns: readonly ScriptedTurn[] = [
       {
         kind: 'tools',
@@ -292,11 +293,8 @@ describe('the Planner agent on a revision, when the model ignores the conversati
         kind: 'tools',
         calls: [
           {
-            name: 'validate_itinerary',
+            name: 'revise_itinerary',
             arguments: {
-              template_ref: 'tpl_01M3TC5HZ80000000000000001',
-              start_date: '2026-12-05',
-              pax: 2,
               tier: 'budget',
             },
           },
@@ -304,10 +302,30 @@ describe('the Planner agent on a revision, when the model ignores the conversati
       },
       { kind: 'text', content: 'Six days, gorillas first, then Lake Kivu.' },
     ];
+    const v1 = await planDeterministically(
+      { text: FIRST_6K },
+      { ...seeded.context, clock: createFixedClock(DEMO_NOW) },
+    );
+    const catalogue = await import('../src/domain/catalogue').then((m) =>
+      m.loadCatalogue({ ...seeded.context, clock: createFixedClock(DEMO_NOW) }),
+    );
+    const { buildRevisionBaseline, REVISION_BASELINE_FACT_KEY } = await import('../src/domain/revision');
+    const baseline = buildRevisionBaseline(
+      v1.output.itinerary,
+      extractRequest(FIRST_6K, { referenceYear: 2026 }),
+      seeded.templates,
+      catalogue.accommodations,
+      v1.output.totalCents,
+    );
+    const facts = revisionFacts(FIRST_6K, REVISION);
     const planner = createPlanner({ llm: createScriptedLlm({ script: turns }) });
+    const runFacts = {
+      ...facts,
+      [REVISION_BASELINE_FACT_KEY]: baseline,
+    };
     const result = await planner.run(
-      { text: REVISION, facts },
-      { ...seeded.context, clock: createFixedClock(DEMO_NOW), facts },
+      { text: REVISION, facts: runFacts },
+      { ...seeded.context, clock: createFixedClock(DEMO_NOW), facts: runFacts },
     );
 
     const output = result.output as PlannerOutput;

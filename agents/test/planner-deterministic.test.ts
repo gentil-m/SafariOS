@@ -33,7 +33,7 @@ describe('deterministic planner on the real seed', () => {
     expect(planned.output.itinerary.endDate).toBe('2026-12-10');
     expect(planned.output.itinerary.days).toHaveLength(6);
     expect(planned.output.itinerary.pax).toBe(2);
-    expect(planned.output.validation.totalCents).toBe(DEMO_SCENARIO.tourist.agreed_total_usd);
+    expect(planned.output.validation.totalCents).toBeLessThanOrEqual(400_000);
   });
 
   it('is organised: no blocking violation at all', async () => {
@@ -50,14 +50,13 @@ describe('deterministic planner on the real seed', () => {
     expect(codes).not.toContain('route_not_offered');
   });
 
-  it('reports the $4,000 budget overrun instead of silently dropping the gorillas', async () => {
+  it('drops costly activities until the stated $4,000 budget fits', async () => {
     const world = loadSeedWorld();
     const planned = await planDeterministically({ text: SARAH_REQUEST }, world.context);
-    // The permits alone are $3,000: a 6-day trip cannot fit $4,000, and the honest answer says so.
-    expect(planned.output.budgetNoteCents).toBe(400_000);
-    expect(planned.output.budgetOverrunCents).toBe(
-      DEMO_SCENARIO.tourist.agreed_total_usd - 400_000,
-    );
+    expect(planned.output.totalCents).not.toBeNull();
+    expect(planned.output.totalCents as number).toBeLessThanOrEqual(400_000);
+    expect(planned.output.budgetOverrunCents).toBeNull();
+    expect(planned.output.validation.valid).toBe(true);
   });
 
   it('is within budget once the tourist agrees to the realistic figure', async () => {

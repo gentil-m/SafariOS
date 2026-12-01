@@ -556,7 +556,7 @@ async function checkPermitHandler(
  * same price is not the revision the tourist asked for (the A1 defect). The model may still ask for
  * an *upgrade* tier and gets it; it cannot quietly plan a cheaper trip as a luxury one.
  */
-const reviseItineraryInput = z
+const reviseItineraryFields = z
   .object({
     tier: tierSchema
       .optional()
@@ -568,8 +568,23 @@ const reviseItineraryInput = z
       .min(1)
       .optional()
       .describe('When set with `tier`, retier only this place; otherwise inherit the agreed trip.'),
+    drop_activity_refs: z.array(z.string().min(1)).optional(),
+    drop_activity_ref: z.string().min(1).optional(),
   })
   .strict();
+
+const reviseItineraryInput = z.preprocess((raw) => {
+  if (typeof raw !== 'object' || raw === null) return raw;
+  const input = raw as Record<string, unknown>;
+  const plural = input['drop_activity_refs'];
+  const single = input['drop_activity_ref'];
+  if (plural !== undefined) return input;
+  if (typeof single === 'string') {
+    const { drop_activity_ref: _drop, ...rest } = input;
+    return { ...rest, drop_activity_refs: [single] };
+  }
+  return input;
+}, reviseItineraryFields);
 
 async function validateItineraryHandler(
   input: z.infer<typeof validateItineraryInput>,
@@ -600,11 +615,12 @@ async function reviseItineraryHandler(
       'revise_itinerary is only for trip revisions. Use validate_itinerary with template_ref, start_date and pax for a new request.',
     );
   }
+  const extraDrops = input.drop_activity_refs ?? [];
   const partial: z.infer<typeof validateItineraryInput> = {
     template_ref: baseline.template_ref,
     start_date: baseline.start_date,
     pax: baseline.pax,
-    drop_activity_refs: [...baseline.drop_activity_refs],
+    drop_activity_refs: [...new Set([...baseline.drop_activity_refs, ...extraDrops])],
     ...(input.tier !== undefined ? { tier: input.tier } : {}),
   };
   const conversation = extractedRequestFromFacts(context.facts);

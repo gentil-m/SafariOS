@@ -29,7 +29,7 @@ import {
   type WireMessage,
   wireTools,
 } from './openrouter';
-import { serialiseToolOutputForLlm } from './tool-transcript';
+import { parseToolResultForConverse, serialiseToolOutputForLlm } from './tool-transcript';
 
 type ConverseContentBlock =
   | { readonly text: string }
@@ -43,7 +43,10 @@ type ConverseContentBlock =
   | {
       readonly toolResult: {
         readonly toolUseId: string;
-        readonly content: readonly { readonly json: unknown }[];
+        readonly content: readonly (
+          | { readonly json: unknown }
+          | { readonly text: string }
+        )[];
       };
     };
 
@@ -206,12 +209,13 @@ export function wireToConverse(transcript: readonly WireMessage[]): {
     }
 
     if (message.role === 'tool' && message.tool_call_id !== undefined) {
-      const parsed = message.content === null ? null : parseJson(message.content);
-      const json = parsed ?? message.content ?? null;
+      const body = parseToolResultForConverse(message.content);
       pendingToolResults.push({
         toolResult: {
           toolUseId: message.tool_call_id,
-          content: [{ json }],
+          content: [
+            body.kind === 'json' ? { json: body.value } : { text: body.value },
+          ],
         },
       });
     }

@@ -87,7 +87,12 @@ const reassignInput = z
 
 const notifyHotelInput = z
   .object({
-    accommodation_ref: z.string().min(1),
+    accommodation_ref: z
+      .string()
+      .min(1)
+      .optional()
+      .describe('Hotel ref; omit to infer from the trip night on the affected date.'),
+    step_ref: z.string().min(1).optional().describe('Night or transfer step used to infer the hotel.'),
     message: z.string().min(1).max(1000),
     new_arrival_at: z.string().min(10).optional().describe('New arrival, ISO 8601 UTC.'),
   })
@@ -491,12 +496,48 @@ function isString(value: unknown): value is string {
 }
 
 async function notifyHotelHandler(
-  input: { accommodation_ref: string; message: string; new_arrival_at?: string | undefined },
+  input: {
+    accommodation_ref?: string | undefined;
+    step_ref?: string | undefined;
+    message: string;
+    new_arrival_at?: string | undefined;
+  },
   context: AgentContext,
 ) {
-  const accommodation = await readOne(context.replica, 'accommodations', input.accommodation_ref);
-  if (accommodation === null)
-    return fail('not_found', `Unknown accommodation ${input.accommodation_ref}.`);
+  const tripRef = context.tripRef;
+  let accommodationRef = input.accommodation_ref;
+  if (accommodationRef === undefined && tripRef !== null) {
+    const steps = tripStepsOf(
+      (await readTable(context.replica, 'trip_steps', { filter: { trip_ref: tripRef } })).rows,
+      tripRef,
+    );
+    const step =
+      input.step_ref === undefined
+        ? steps.find((row) => row.kind === 'night')
+        : (steps.find((row) => row.ref === input.step_ref) ?? null);
+    if (step?.kind === 'night' && step.accommodation_ref !== null) {
+      accommodationRef = step.accommodation_ref;
+    }
+    if (accommodationRef === undefined) {
+      const nights = steps.filter((row) => row.kind === 'night' && row.accommodation_ref !== null);
+      return fail('invalid_arguments', 'Give accommodation_ref or a night step_ref.', {
+        available_night_steps: nights.map((row) => ({
+          stepRef: row.ref,
+          accommodationRef: row.accommodation_ref,
+        })),
+      });
+    }
+  }
+  if (accommodationRef === undefined) {
+    return fail('invalid_arguments', 'Give accommodation_ref or run get_trip_schedule first.');
+  }
+  const accommodation = await readOne(context.replica, 'accommodations', accommodationRef);
+  if (accommodation === null) {
+    const catalogue = await loadCatalogue(context);
+    return fail('not_found', `Unknown accommodation ${accommodationRef}.`, {
+      known_accommodation_refs: catalogue.accommodations.map((row) => row.ref),
+    });
+  }
 
   // A partner message is simulated: no real email leaves this process (prompt.md §19 "Partners
   // advanced: automatic sync" is roadmap). The notification is what the demo shows.
@@ -617,6 +658,19 @@ async function proposeAlternativeHandler(
     // The price difference is Finance's job, never this agent's (R7).
     priceDifferenceNote: 'Ask Finance to compute the price difference on the quote.',
   });
+}
+
+/** Closes the incident when operational tools succeeded but the model omitted mark_incident_resolved. */
+export async function autoResolveIncident(
+  context: AgentContext,
+  summary: string,
+): Promise<{ readonly incidentRef: string; readonly resolutionSummary: string } | null> {
+  const result = await markResolvedHandler({ resolution_summary: summary }, context);
+  if (result.ok !== true) return null;
+  return {
+    incidentRef: String(result.output.incidentRef),
+    resolutionSummary: String(result.output.resolutionSummary),
+  };
 }
 
 async function markResolvedHandler(

@@ -11,7 +11,7 @@
 /** Per-LLM-call timeout: 45 s (prompt.md §4). */
 export const LLM_TIMEOUT_MS = 45_000;
 /** Maximum tool-calling iterations of one agent run (prompt.md §4). */
-export const MAX_TOOL_ITERATIONS = 8;
+export const MAX_TOOL_ITERATIONS = 6;
 /** Retries after a timeout, before switching to the fallback model (prompt.md §4). */
 export const LLM_TIMEOUT_RETRIES = 1;
 /** Upper bound on a `Retry-After` wait: the demo must never stall for minutes. */
