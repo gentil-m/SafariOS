@@ -87,8 +87,31 @@ function tripRefOf(context: ScriptContext): string | null {
  * The `validate_itinerary` call uses the template the ranking returned (never a hard-coded ref), so
  * the script cannot drift from the seed's templates.
  */
+const GomaRefusalText =
+  'The route from Kigali to Goma is not offered yet. Please contact the operator to discuss it.';
+
 export const plannerScript: Script = (context) => {
   const text = context.userText;
+
+  // R8 (prompt.md §8): name the missing leg in the tool log, not only in the trip projection.
+  if (/\bgoma\b/i.test(text)) {
+    if (!context.toolsOffered) {
+      return { text: GomaRefusalText };
+    }
+    if (context.rounds === 0) {
+      return {
+        toolCalls: [
+          { name: 'extract_request', arguments: { text } },
+          {
+            name: 'get_trajet',
+            arguments: { from: 'Kigali', to: 'Goma', vehicle_type: '4x4' },
+          },
+        ],
+      };
+    }
+    return { text: GomaRefusalText };
+  }
+
   const days = daysFromText(text);
   const pax = paxFromText(text) ?? 2;
   const startDate = startDateFromText(text, DEMO_YEAR) ?? '2026-12-05';

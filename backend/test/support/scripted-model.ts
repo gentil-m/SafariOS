@@ -32,6 +32,8 @@ export interface ScriptContext {
   readonly results: readonly unknown[];
   /** How many assistant turns with tool calls the transcript already holds. */
   readonly rounds: number;
+  /** `false` on the Bedrock wrap-up turn (no `toolConfig` — prose only). */
+  readonly toolsOffered: boolean;
 }
 
 /** What the model answers. */
@@ -296,7 +298,13 @@ function contextOf(body: ConverseRequestBody): ScriptContext {
       }
     }
   }
-  return { agent: agentOf(body), userText, results, rounds };
+  return {
+    agent: agentOf(body),
+    userText,
+    results,
+    rounds,
+    toolsOffered: (body.toolConfig?.tools?.length ?? 0) > 0,
+  };
 }
 
 /**
