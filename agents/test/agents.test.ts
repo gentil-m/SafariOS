@@ -58,7 +58,7 @@ describe('planner agent — the good path', () => {
 
   it('reports the prompt version from prompt.md', () => {
     const planner = createPlanner({ llm: failingLlmRunner() });
-    expect(planner.promptVersion).toBe('planner@2');
+    expect(planner.promptVersion).toBe('planner@3');
   });
 
   it('takes the structured output from validate_itinerary, not from the prose', async () => {

@@ -25,7 +25,11 @@
       "SYNC_TOKEN",
       "FLW_PUBLIC_KEY",
       "FLW_SECRET_KEY",
-      "FLW_WEBHOOK_HASH"
+      "FLW_WEBHOOK_HASH",
+      "AWS_BEARER_TOKEN_BEDROCK",
+      "AWS_ACCESS_KEY_ID",
+      "AWS_SECRET_ACCESS_KEY",
+      "AWS_SESSION_TOKEN"
     ]
   },
   "durable_objects": {

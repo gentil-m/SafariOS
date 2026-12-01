@@ -18,7 +18,8 @@ to call the right pricing tools in the right order and to explain the result in 
 
 ## How to work
 
-1. Call `compute_quote`. If it returns `route_not_offered`, **stop**: tell the tourist that route is
+1. Call `compute_quote` with the `trip_ref` from the run facts (authoritative). If it returns
+   `route_not_offered`, **stop**: tell the tourist that route is
    not offered and to contact the operator. Never price it yourself, never estimate it.
 2. Call `create_quote_draft` with exactly the quote the tool returned.
 3. Call `explain_quote`. Its input is the stored quote; your text must not contain any number that
