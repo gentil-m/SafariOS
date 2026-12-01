@@ -37,7 +37,15 @@ import {
   previousItineraryFromFacts,
   requestScopeOf,
 } from '../../domain/request';
-import { carriedItinerary } from '../../domain/revision';
+import {
+  buildRevisionBaseline,
+  carriedItinerary,
+  REVISION_BASELINE_FACT_KEY,
+  type ResolvedValidateItineraryInput,
+  type RevisionBaseline,
+  resolveValidateItineraryInput,
+  revisionBaselineFromFacts,
+} from '../../domain/revision';
 import { type AgentTemplate, rankTemplates, scoreTemplate } from '../../domain/templates';
 import { fail, succeed } from '../../errors';
 import type { AgentContext } from '../../ports';
@@ -135,9 +143,23 @@ const checkPermitInput = z
 
 const validateItineraryInput = z
   .object({
-    template_ref: z.string().min(1).describe('Ref of the template to build from (R12).'),
-    start_date: isoDateSchema.describe('First day of the trip, YYYY-MM-DD.'),
-    pax: z.number().int().min(1).max(30).describe('Travellers.'),
+    template_ref: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        'Ref of the template to build from (R12). On a revision omit it: `revision_baseline` supplies the agreed template.',
+      ),
+    start_date: isoDateSchema
+      .optional()
+      .describe('First day of the trip, YYYY-MM-DD. On a revision omit to keep the agreed date.'),
+    pax: z
+      .number()
+      .int()
+      .min(1)
+      .max(30)
+      .optional()
+      .describe('Travellers. On a revision omit to keep the agreed party.'),
     budget_cents: z
       .number()
       .int()
@@ -151,7 +173,9 @@ const validateItineraryInput = z
       .array(z.string().min(1))
       .max(12)
       .optional()
-      .describe('Activity refs to leave out, to lower the total.'),
+      .describe(
+        'Activity refs to leave out. On a revision omit to keep the same drops as the agreed trip (e.g. gorillas removed for budget).',
+      ),
     vehicle_type: vehicleTypeSchema.optional(),
     rooms: z.number().int().min(1).max(20).optional().describe('Rooms per night.'),
     arrival_at: z
@@ -182,6 +206,8 @@ export interface ExtractedRequestOutput extends ExtractedRequest {
    * message alone is how a six-day trip became a three-day one.
    */
   readonly fromConversation: boolean;
+  /** Present on `trip.message` when the trip already has a validated itinerary to amend. */
+  readonly revisionBaseline: RevisionBaseline | null;
 }
 
 export interface ItineraryTemplateSummary {
@@ -259,6 +285,7 @@ async function extractRequestHandler(
     resolvedPlaces: resolved,
     budgetUsd: extracted.budgetCents === null ? null : extracted.budgetCents / 100,
     fromConversation: conversation !== null,
+    revisionBaseline: revisionBaselineFromFacts(context.facts),
   });
 }
 
@@ -528,20 +555,71 @@ async function checkPermitHandler(
  * same price is not the revision the tourist asked for (the A1 defect). The model may still ask for
  * an *upgrade* tier and gets it; it cannot quietly plan a cheaper trip as a luxury one.
  */
+const reviseItineraryInput = z
+  .object({
+    tier: tierSchema
+      .optional()
+      .describe(
+        'Override comfort tier for nights the tourist did not name in their message (rare). Prefer omitting: scoped cheaper/upgrade is applied automatically.',
+      ),
+    location_ref: z
+      .string()
+      .min(1)
+      .optional()
+      .describe('When set with `tier`, retier only this place; otherwise inherit the agreed trip.'),
+  })
+  .strict();
+
 async function validateItineraryHandler(
-  input: {
-    template_ref: string;
-    start_date: string;
-    pax: number;
-    budget_cents?: number | undefined;
-    tier?: AccommodationTier | undefined;
-    drop_activity_refs?: string[] | undefined;
-    vehicle_type?: '4x4' | 'minibus' | undefined;
-    rooms?: number | undefined;
-    arrival_at?: string | undefined;
-    itinerary?: unknown;
-  },
+  input: z.infer<typeof validateItineraryInput>,
   context: AgentContext,
+) {
+  const baseline = revisionBaselineFromFacts(context.facts);
+  const conversation = extractedRequestFromFacts(context.facts);
+  const resolved = resolveValidateItineraryInput(input, baseline, conversation);
+  if (!resolved.ok) {
+    return fail(
+      'invalid_arguments',
+      `Champ(s) manquant(s) : ${resolved.missing.join(', ')}. Sur une révision, appelez revise_itinerary ou validate_itinerary sans repartir d'un nouveau template — les valeurs de revision_baseline (${REVISION_BASELINE_FACT_KEY}) complètent les champs absents.`,
+      { missing: resolved.missing, revision_baseline: baseline },
+    );
+  }
+  return runValidateItinerary(resolved.input, context, baseline, conversation);
+}
+
+async function reviseItineraryHandler(
+  input: z.infer<typeof reviseItineraryInput>,
+  context: AgentContext,
+) {
+  const baseline = revisionBaselineFromFacts(context.facts);
+  if (baseline === null) {
+    return fail(
+      'invalid_arguments',
+      'revise_itinerary is only for trip revisions. Use validate_itinerary with template_ref, start_date and pax for a new request.',
+    );
+  }
+  const partial: z.infer<typeof validateItineraryInput> = {
+    template_ref: baseline.template_ref,
+    start_date: baseline.start_date,
+    pax: baseline.pax,
+    drop_activity_refs: [...baseline.drop_activity_refs],
+    ...(input.tier !== undefined ? { tier: input.tier } : {}),
+  };
+  const conversation = extractedRequestFromFacts(context.facts);
+  const resolved = resolveValidateItineraryInput(partial, baseline, conversation);
+  if (!resolved.ok) {
+    return fail('invalid_arguments', `Champ(s) manquant(s) : ${resolved.missing.join(', ')}.`, {
+      missing: resolved.missing,
+    });
+  }
+  return runValidateItinerary(resolved.input, context, baseline, conversation);
+}
+
+async function runValidateItinerary(
+  input: ResolvedValidateItineraryInput,
+  context: AgentContext,
+  baseline: ReturnType<typeof revisionBaselineFromFacts>,
+  conversation: ReturnType<typeof extractedRequestFromFacts>,
 ) {
   const catalogue = await loadCatalogue(context);
   const templates = templatesOf(context);
@@ -618,6 +696,23 @@ async function validateItineraryHandler(
   }
 
   const validation = validateWithContext(itinerary, catalogue, templates);
+  if (
+    conversation?.wantsCheaper === true &&
+    baseline?.previous_total_cents !== null &&
+    baseline?.previous_total_cents !== undefined &&
+    validation.totalCents !== null &&
+    validation.totalCents > baseline.previous_total_cents
+  ) {
+    return fail(
+      'revision_price_increase',
+      `This revision would cost more than the trip the tourist already has (${String(baseline.previous_total_cents)} → ${String(validation.totalCents)} cents). Keep template_ref ${baseline.template_ref}, drop_activity_refs ${JSON.stringify([...baseline.drop_activity_refs])}, and only lower the hotel tier for the place they named — do not re-add dropped activities or rebuild from the template defaults.`,
+      {
+        previous_total_cents: baseline.previous_total_cents,
+        attempted_total_cents: validation.totalCents,
+        revision_baseline: baseline,
+      },
+    );
+  }
   const output: ValidateItineraryOutput = {
     valid: validation.valid,
     templateRef: itinerary.templateRef,
@@ -744,13 +839,25 @@ export const plannerTools: readonly ToolSpec[] = [
     handler: checkPermitHandler,
   }),
   defineTool({
+    name: 'revise_itinerary',
+    description:
+      'On a trip revision (`revision_baseline` in run facts), rebuilds the **agreed** itinerary and applies only the tourist’s change (e.g. a cheaper hotel in one city). Call this instead of picking a new template. Inherits template, dates, pax, dropped activities and vehicle from the baseline.',
+    schema: reviseItineraryInput,
+    handler: reviseItineraryHandler,
+  }),
+  defineTool({
     name: 'validate_itinerary',
     description:
-      'Builds the itinerary of a template for the dates and pax, then validates it with the operator rules (driving time, early trek, permits, rooms, priced routes, budget). Returns the violations to fix and the computed total. Nothing you write is accepted unless this returns valid=true.',
+      'Builds the itinerary of a template for the dates and pax, then validates it with the operator rules (driving time, early trek, permits, rooms, priced routes, budget). On a revision omit template_ref, start_date and pax to inherit revision_baseline, or call revise_itinerary. Returns the violations to fix and the computed total. Nothing you write is accepted unless this returns valid=true.',
     schema: validateItineraryInput,
     handler: validateItineraryHandler,
   }),
 ];
 
 /** Exported for the tests: the accommodation used for a `(location, tier)` night. */
-export { pickAccommodation };
+export {
+  buildRevisionBaseline,
+  pickAccommodation,
+  REVISION_BASELINE_FACT_KEY,
+  revisionBaselineFromFacts,
+};

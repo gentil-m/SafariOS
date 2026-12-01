@@ -26,10 +26,7 @@
       "FLW_PUBLIC_KEY",
       "FLW_SECRET_KEY",
       "FLW_WEBHOOK_HASH",
-      "AWS_BEARER_TOKEN_BEDROCK",
-      "AWS_ACCESS_KEY_ID",
-      "AWS_SECRET_ACCESS_KEY",
-      "AWS_SESSION_TOKEN"
+      "AWS_BEARER_TOKEN_BEDROCK"
     ]
   },
   "durable_objects": {

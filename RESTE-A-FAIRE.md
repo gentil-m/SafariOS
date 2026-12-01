@@ -30,7 +30,9 @@ Mesuré le 17 novembre à 15 h 45 :
   **0,1078 $**, 372 737 jetons, ~4 min. **Production : Amazon Bedrock (Mistral uniquement).** Le même
   parcours a aussi été joué sans clé (5 889,38 $, 13 étapes).
 - **Défaut A1 (révision)** : corrigé le 23 nov. dans `0aadc02` + tests (`agents/test/revision.test.ts`,
-  `backend/test/demo-e2e.test.ts`). À re-vérifier avec Bedrock Mistral quand AWS est configuré.
+  `backend/test/demo-e2e.test.ts`). **1 déc. 2026** : sur Bedrock réel, étape 1b échouait quand le
+  modèle repartait du template gorilles avec `drop_activity_refs: []` — ajout `revision_baseline`,
+  `revise_itinerary`, préremplissage et rejet `revision_price_increase` (`agents/test/revision-baseline.test.ts`).
 - `scripts/demo-reset.ts` remet le réplica à l'état du seed (22 tables, 239 lignes), de façon
   idempotente et vérifiée.
 - `docs/demo-runbook.md` existe : prérequis, ordre de démarrage, script des 5 minutes, tests
