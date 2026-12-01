@@ -163,9 +163,9 @@ describe('wireToConverse', () => {
     expect(messages[1]?.content).toHaveLength(3);
     const results = messages[2]?.content ?? [];
     expect(results).toHaveLength(3);
-    expect(results.map((block) => ('toolResult' in block ? block.toolResult.toolUseId : null))).toEqual(
-      ['tu_a', 'tu_b', 'tu_c'],
-    );
+    expect(
+      results.map((block) => ('toolResult' in block ? block.toolResult.toolUseId : null)),
+    ).toEqual(['tu_a', 'tu_b', 'tu_c']);
   });
 
   it('keeps strict user/assistant alternation', () => {
