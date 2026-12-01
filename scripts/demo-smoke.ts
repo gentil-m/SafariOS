@@ -76,9 +76,8 @@ interface RunRecord {
 /* .env (read, never printed)                                                */
 /* ------------------------------------------------------------------------- */
 
-/** Parses `.env` into a record. Values are used, never echoed: the file holds a real key. */
-function readDotEnv(): Record<string, string> {
-  const path = resolve(repoRoot, '.env');
+/** Parses a dotenv file into a record. Values are used, never echoed. */
+function parseEnvFile(path: string): Record<string, string> {
   if (!existsSync(path)) return {};
   const out: Record<string, string> = {};
   for (const line of readFileSync(path, 'utf8').split('\n')) {
@@ -99,12 +98,22 @@ function readDotEnv(): Record<string, string> {
   return out;
 }
 
+/** Root `.env` then `backend/.dev.vars` (wrangler's local file); later files do not override earlier keys. */
+function readDotEnv(): Record<string, string> {
+  const root = parseEnvFile(resolve(repoRoot, '.env'));
+  const backendDev = parseEnvFile(resolve(backendDir, '.dev.vars'));
+  return { ...backendDev, ...root };
+}
+
 const dotEnv = readDotEnv();
+
+let dev: ChildProcess | null = null;
 
 function fail(message: string, hint?: string): never {
   process.stderr.write(`\n[smoke] FAILED: ${message}\n`);
   if (hint !== undefined) process.stderr.write(`[smoke] ${hint}\n`);
   process.stderr.write('\n');
+  stop();
   process.exit(1);
 }
 
@@ -133,7 +142,7 @@ const hasAuth =
 if (!hasAuth) {
   fail(
     'no Bedrock credentials.',
-    'Set AWS_BEARER_TOKEN_BEDROCK in .env (or AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY). A keyless run would silently take the deterministic path and prove nothing about the model.',
+    'Set AWS_BEARER_TOKEN_BEDROCK in backend/.dev.vars or the repo .env (or AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY). A keyless run would silently take the deterministic path and prove nothing about the model.',
   );
 }
 if (model.trim() === '') {
@@ -146,8 +155,6 @@ if (model.trim() === '') {
 /* ------------------------------------------------------------------------- */
 /* Boot                                                                      */
 /* ------------------------------------------------------------------------- */
-
-let dev: ChildProcess | null = null;
 
 async function boot(): Promise<void> {
   /*
@@ -185,14 +192,6 @@ async function boot(): Promise<void> {
       `AWS_REGION:${region}`,
       '--var',
       `BEDROCK_MODEL_ID:${model}`,
-      ...(bearerToken.trim() !== ''
-        ? (['--var', `AWS_BEARER_TOKEN_BEDROCK:${bearerToken}`] as const)
-        : [
-            '--var',
-            `AWS_ACCESS_KEY_ID:${accessKeyId}`,
-            '--var',
-            `AWS_SECRET_ACCESS_KEY:${secretAccessKey}`,
-          ]),
       '--var',
       'AGENT_LOG_LEVEL:warn',
     ],
@@ -244,18 +243,33 @@ async function boot(): Promise<void> {
  */
 function stop(): void {
   if (dev === null || KEEP) return;
-  const pid = dev.pid;
+  const child = dev;
   dev = null;
+  const pid = child.pid;
   if (pid === undefined) return;
-  try {
-    process.kill(-pid, 'SIGTERM');
-  } catch {
+  const killTree = (signal: NodeJS.Signals): void => {
     try {
-      process.kill(pid, 'SIGTERM');
+      process.kill(-pid, signal);
     } catch {
-      // Already gone.
+      try {
+        process.kill(pid, signal);
+      } catch {
+        // Already gone.
+      }
     }
-  }
+  };
+  killTree('SIGTERM');
+  const reap = (): void => {
+    child.removeAllListeners();
+    child.unref();
+  };
+  child.once('exit', reap);
+  setTimeout(() => {
+    if (child.exitCode === null && child.signalCode === null) {
+      killTree('SIGKILL');
+    }
+    reap();
+  }, 2_000).unref();
 }
 
 /* ------------------------------------------------------------------------- */

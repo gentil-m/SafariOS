@@ -17,6 +17,8 @@ import {
   converseEndpoint,
   converseToolConfig,
   parseConverseTurn,
+  parseEmbeddedToolCalls,
+  terminalToolsForAgent,
   wireToConverse,
 } from '../src/llm/bedrock';
 import { type AgentTool, toJsonSchema } from '../src/llm/openrouter';
@@ -264,6 +266,182 @@ describe('converseToolConfig', () => {
     };
     const cfg = converseToolConfig([tool], false);
     expect(cfg?.tools[0]?.toolSpec.name).toBe('add');
-    expect(cfg && 'toolChoice' in cfg).toBe(false);
+    expect(cfg?.toolChoice).toEqual({ any: {} });
+  });
+
+  it('omits toolConfig on wrap-up', () => {
+    const tool: AgentTool = echoTool();
+    expect(converseToolConfig([tool], true)).toBeUndefined();
+  });
+});
+
+describe('parseEmbeddedToolCalls', () => {
+  it('parses a faux OpenAI-style tool array in prose', () => {
+    const text =
+      'Sure, here you go:\n[{"name":"echo","arguments":{"text":"hi"}}]';
+    const calls = parseEmbeddedToolCalls(text, new Set(['echo']));
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.function.name).toBe('echo');
+    expect(JSON.parse(calls[0]?.function.arguments ?? '{}')).toEqual({ text: 'hi' });
+  });
+
+  it('ignores tools that are not declared', () => {
+    const text = '[{"name":"unknown","arguments":{}}]';
+    expect(parseEmbeddedToolCalls(text, new Set(['echo']))).toEqual([]);
+  });
+});
+
+describe('terminalToolsForAgent', () => {
+  it('names planner and finance terminal tools', () => {
+    expect(terminalToolsForAgent('planner')).toContain('validate_itinerary');
+    expect(terminalToolsForAgent('finance')).toContain('create_quote_draft');
+  });
+});
+
+describe('BedrockClient — toolChoice any and terminal exit', () => {
+  it('sends toolChoice.any while tools are active', async () => {
+    const read = config();
+    if (!read.ok) throw new Error('config');
+    let body = '';
+    const fetchImpl = async (_url: string, init: { body: string }) => {
+      body = init.body;
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        text: async () =>
+          JSON.stringify({
+            output: { message: { content: [{ text: 'done' }] } },
+            stopReason: 'end_turn',
+            usage: { inputTokens: 1, outputTokens: 1 },
+          }),
+      };
+    };
+    const client = new BedrockClient({ config: read.config, fetchImpl, sleep: noSleep });
+    await client.runToolLoop({
+      agent: 'travel_assistant',
+      runId: 'run-tc',
+      systemPrompt: 'sys',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [echoTool()],
+      now: () => 0,
+    });
+    const parsed = JSON.parse(body) as { toolConfig?: { toolChoice?: unknown } };
+    expect(parsed.toolConfig?.toolChoice).toEqual({ any: {} });
+  });
+
+  it('ends the tool phase after a terminal planner tool succeeds', async () => {
+    const read = config();
+    if (!read.ok) throw new Error('config');
+    let call = 0;
+    const bodies: string[] = [];
+    const validateTool = (): AgentTool => ({
+      definition: {
+        name: 'validate_itinerary',
+        description: 'validates',
+        parameters: toJsonSchema(z.object({ ok: z.boolean() })),
+      },
+      schema: z.object({ ok: z.boolean() }),
+      handler: async () => ({ ok: true, output: { valid: true } }),
+    });
+    const fetchImpl = async (_url: string, init: { body: string }) => {
+      bodies.push(init.body);
+      call += 1;
+      if (call === 1) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          text: async () =>
+            JSON.stringify({
+              output: {
+                message: {
+                  content: [
+                    {
+                      toolUse: {
+                        toolUseId: 'tu_val',
+                        name: 'validate_itinerary',
+                        input: { ok: true },
+                      },
+                    },
+                  ],
+                },
+              },
+              stopReason: 'tool_use',
+            }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        text: async () =>
+          JSON.stringify({
+            output: { message: { content: [{ text: 'Itinerary is ready.' }] } },
+            stopReason: 'end_turn',
+          }),
+      };
+    };
+    const client = new BedrockClient({ config: read.config, fetchImpl, sleep: noSleep });
+    const outcome = await client.runToolLoop({
+      agent: 'planner',
+      runId: 'run-term',
+      systemPrompt: 'sys',
+      messages: [{ role: 'user', content: 'plan' }],
+      tools: [validateTool()],
+      now: () => 0,
+    });
+    expect(outcome.status).toBe('ok');
+    expect(outcome.text).toBe('Itinerary is ready.');
+    expect(outcome.iterations).toBe(1);
+    expect(bodies).toHaveLength(2);
+    const wrapBody = JSON.parse(bodies[1] ?? '{}') as { toolConfig?: unknown };
+    expect(wrapBody.toolConfig).toBeUndefined();
+  });
+
+  it('runs embedded JSON tool calls from prose', async () => {
+    const read = config();
+    if (!read.ok) throw new Error('config');
+    let call = 0;
+    const fetchImpl = async () => {
+      call += 1;
+      if (call === 1) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          text: async () =>
+            JSON.stringify({
+              output: {
+                message: {
+                  content: [{ text: '[{"name":"echo","arguments":{"text":"pong"}}]' }],
+                },
+              },
+              stopReason: 'end_turn',
+            }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        text: async () =>
+          JSON.stringify({
+            output: { message: { content: [{ text: 'done' }] } },
+            stopReason: 'end_turn',
+          }),
+      };
+    };
+    const client = new BedrockClient({ config: read.config, fetchImpl, sleep: noSleep });
+    const outcome = await client.runToolLoop({
+      agent: 'planner',
+      runId: 'run-emb',
+      systemPrompt: 'sys',
+      messages: [{ role: 'user', content: 'echo' }],
+      tools: [echoTool()],
+      now: () => 0,
+    });
+    expect(outcome.toolCalls[0]?.tool).toBe('echo');
+    expect(outcome.toolCalls[0]?.status).toBe('ok');
   });
 });

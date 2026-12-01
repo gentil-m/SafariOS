@@ -11,10 +11,13 @@
     "DATA_MODE": "local-seed",
     "DEMO_MODE": "true",
     "PAYMENT_PROVIDER": "simulator",
-    "ALLOWED_ORIGINS": "http://localhost:5173,http://localhost:8788",
+    "ALLOWED_ORIGINS": "http://localhost:5173,http://localhost:5174,http://localhost:8788",
     "WORKPEG_INBOUND_URL": "https://api.workpeg.com/v1/inbound/rows/",
     "AWS_REGION": "eu-west-3",
-    "BEDROCK_MODEL_ID": "mistral.mistral-large-2402-v1:0"
+    "BEDROCK_MODEL_ID": "mistral.mistral-large-2402-v1:0",
+    "AGENT_RUNNER": "real",
+    "ORDER_APPLIER": "local",
+    "AGENT_LOG_LEVEL": "info"
   },
   "secrets": {
     "required": [
