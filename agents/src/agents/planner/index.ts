@@ -616,7 +616,7 @@ export function describePlan(output: PlannerOutput): string {
         (step) => step.kind === 'activity' && step.activityRef === GORILLA_ACTIVITY_REF,
       ),
     );
-  const overrunNote = hasGorilla
+    const overrunNote = hasGorilla
       ? `That is ${formatUsd(output.budgetOverrunCents as Cents)} above the ${formatUsd(
           output.budgetNoteCents as Cents,
         )} you mentioned: the gorilla permits alone are $3,000 for two. You can keep this programme or we can look at a shorter one.`

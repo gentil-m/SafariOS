@@ -1,7 +1,7 @@
 /**
  * Booking inventory derived from the trip's confirmed itinerary (`payment.succeeded` → Booker).
  */
-import { parseItinerary, type ActivityRow, type Itinerary } from '@safarios/shared';
+import { type ActivityRow, type Itinerary, parseItinerary } from '@safarios/shared';
 import { loadCatalogue, loadTrip } from '../../domain/catalogue';
 import type { AgentContext } from '../../ports';
 
@@ -108,7 +108,7 @@ export async function buildBookingInventory(
   if (tripRef === null) return null;
   const bundle = await loadTrip(context, tripRef);
   if (bundle === null || bundle.trip.itinerary_json === null) return null;
-  let itinerary;
+  let itinerary: Itinerary;
   try {
     itinerary = parseItinerary(JSON.parse(bundle.trip.itinerary_json));
   } catch {

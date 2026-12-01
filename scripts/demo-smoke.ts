@@ -417,7 +417,11 @@ function reportRuns(runs: readonly RunRecord[]): void {
 }
 
 /** WARN (no fail) when critical agents fell back to the deterministic path. */
-function warnLlmFallback(runs: readonly RunRecord[], label: string, triggers: readonly string[]): void {
+function warnLlmFallback(
+  runs: readonly RunRecord[],
+  label: string,
+  triggers: readonly string[],
+): void {
   for (const trigger of triggers) {
     const run = runs.find((entry) => entry.trigger === trigger);
     if (run === undefined || !run.usedFallback) continue;

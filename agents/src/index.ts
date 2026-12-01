@@ -16,11 +16,11 @@
 
 export {
   BOOKING_INVENTORY_FACT_KEY,
-  type BookingInventory,
   type BookerOutput,
   type BookingAction,
-  bookingInventoryFromFacts,
+  type BookingInventory,
   bookDeterministically,
+  bookingInventoryFromFacts,
   buildBookingInventory,
   createBooker,
   describeBookings,

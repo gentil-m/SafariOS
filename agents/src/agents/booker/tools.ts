@@ -33,9 +33,9 @@ import type { AgentContext } from '../../ports';
 import { addDays, kigaliDate } from '../../time';
 import { defineTool, type ToolSpec } from '../../tools/define';
 import {
+  BOOKING_INVENTORY_FACT_KEY,
   bookingInventoryFromFacts,
   buildBookingInventory,
-  BOOKING_INVENTORY_FACT_KEY,
 } from './inventory';
 
 const getBookingPlanInput = z.object({}).strict();

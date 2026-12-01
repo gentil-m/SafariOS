@@ -6,9 +6,13 @@
  * It is idempotent (each hold checks for an existing one first), so re-running it after a partial
  * failure does not duplicate anything — which is exactly what a retried alarm needs.
  */
-import { parseItinerary, type BookingRow, type Itinerary } from '@safarios/shared';
-import { nightsOf, permitsOf } from './inventory';
-import { classifyRisk, newBookingRef } from '@safarios/shared';
+import {
+  type BookingRow,
+  classifyRisk,
+  type Itinerary,
+  newBookingRef,
+  parseItinerary,
+} from '@safarios/shared';
 import { readTable } from '../../data/rows';
 import {
   findFreeDriver,
@@ -28,6 +32,7 @@ import {
   createAgent,
   type LlmRunner,
 } from '../harness';
+import { nightsOf, permitsOf } from './inventory';
 import { promptSource } from './prompt.generated';
 import { bookerTools } from './tools';
 
