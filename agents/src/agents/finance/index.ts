@@ -19,7 +19,8 @@ import {
   readPricingSettings,
 } from '@safarios/shared';
 import { readTable } from '../../data/rows';
-import { loadTrip } from '../../domain/catalogue';
+import { loadCatalogue, loadTrip } from '../../domain/catalogue';
+import { describeItineraryProse } from '../planner';
 import {
   computeItineraryQuote,
   explainQuoteDeterministically,
@@ -81,15 +82,10 @@ async function quoteContextOf(context: AgentContext): Promise<QuoteContext> {
   };
 }
 
-/** The trip's itinerary, parsed; `null` when absent or invalid. */
+/** The itinerary this run should price — run fact first, then the trip row. */
 async function itineraryOf(context: AgentContext, tripRef: string): Promise<Itinerary | null> {
-  const bundle = await loadTrip(context, tripRef);
-  if (bundle === null || bundle.trip.itinerary_json === null) return null;
-  try {
-    return parseItinerary(JSON.parse(bundle.trip.itinerary_json) as unknown);
-  } catch {
-    return null;
-  }
+  const { itineraryForRun } = await import('../../domain/itinerary-source');
+  return itineraryForRun(context, tripRef);
 }
 
 /**
@@ -297,10 +293,27 @@ export async function quoteDeterministically(
   }
 
   const quote = result.quote;
-  const explanation = explainQuoteDeterministically(quote, {
-    templateName: itinerary.templateName,
-    pax: itinerary.pax,
-  });
+  const catalogue = await loadCatalogue(context);
+  const budgetNoteCents = statedBudget;
+  const explanation = [
+    describeItineraryProse(
+      {
+        itinerary,
+        validation: { valid: true, violations: [], totalCents: quote.totalCents },
+        totalCents: quote.totalCents,
+        templateRef: itinerary.templateRef,
+        templateName: itinerary.templateName,
+        language: 'en',
+        blockedBecause: null,
+        budgetNoteCents,
+        budgetOverrunCents: null,
+      },
+      catalogue,
+    ),
+    '',
+    `Total: ${formatUsd(quote.totalCents)} including ${formatUsd(quote.taxCents)} VAT.`,
+    `Deposit to confirm: ${formatUsd(quote.depositCents)}.`,
+  ].join('\n');
   log.push(
     `computed quote with shared/pricing: total ${String(quote.totalCents)} cents, deposit ${String(quote.depositCents)} cents`,
     `wrote the explanation from the quote lines (no number added)`,

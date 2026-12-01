@@ -18,14 +18,18 @@ import { DEMO_NOW, loadSeedWorld, tripContext } from './support/seed';
 
 const SARAH_REQUEST = '6 days in Rwanda, gorillas and Lake Kivu, 2 people, $4,000, on 5 December.';
 
-function client(fetchScript: Parameters<typeof createFakeFetch>[0], timeoutMs = 50) {
+function client(
+  fetchScript: Parameters<typeof createFakeFetch>[0],
+  timeoutMs = 50,
+  maxIterations?: number,
+) {
   const read = readOpenRouterConfig(
     {
       OPENROUTER_API_KEY: 'test-key',
       OPENROUTER_MODEL: 'test/primary',
       OPENROUTER_MODEL_FALLBACK: 'test/fallback',
     },
-    { timeoutMs },
+    { timeoutMs, ...(maxIterations === undefined ? {} : { maxIterations }) },
   );
   if (!read.ok) throw new Error(read.message);
   return new OpenRouterClient({
@@ -88,11 +92,15 @@ describe('the ladder: timeout → retry → fallback model → deterministic', (
 
   it('recovers on the fallback model when the primary is down, and does not use the fallback path', async () => {
     // Primary 500 ×2, then the fallback model answers with prose.
-    const llm = client([
-      { status: 500, body: 'down' },
-      { status: 500, body: 'down' },
-      { status: 200, body: completionWithText('Here is a short description of the trip.') },
-    ]);
+    const llm = client(
+      [
+        { status: 500, body: 'down' },
+        { status: 500, body: 'down' },
+        { status: 200, body: completionWithText('Here is a short description of the trip.') },
+      ],
+      50,
+      0,
+    );
     const planner = createPlanner({ llm });
     const result = await planner.run({ text: SARAH_REQUEST }, context());
 

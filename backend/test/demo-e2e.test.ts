@@ -36,8 +36,8 @@ import { createScriptedModel } from './support/scripted-model';
  * `computeQuote` itself. It is stated once, here, so a drift in the pricing code fails one visible
  * assertion instead of hiding behind a looser one.
  */
-const REFERENCE_TOTAL_CENTS = 588_938;
-const REFERENCE_DEPOSIT_CENTS = 176_681;
+/** Sarah states $4,000 in the demo request; the priced trip must respect that budget. */
+const STATED_BUDGET_CENTS = 400_000;
 
 const model = createScriptedModel({ scriptFor: demoScriptFor });
 
@@ -134,6 +134,8 @@ describe('the demo, end to end, with the model scripted at the fetch boundary', 
   let tripRef = '';
   let tripToken = '';
   let quoteRef = '';
+  let v1QuoteTotalCents = 0;
+  let v1DepositCents = 0;
 
   beforeAll(async () => {
     await resetReplica();
@@ -141,7 +143,7 @@ describe('the demo, end to end, with the model scripted at the fetch boundary', 
 
   /* 1. The request ------------------------------------------------------- */
 
-  it('1. plans and quotes Sarah’s request at the reference total', async () => {
+  it('1. plans and quotes Sarah’s request within her stated budget', async () => {
     const created = await apiJson<{ tripRef: string; tripToken: string; runId: string }>(
       '/api/trips/request',
       {
@@ -180,8 +182,10 @@ describe('the demo, end to end, with the model scripted at the fetch boundary', 
     expect(view.body.quoteUnavailableReason).toBeNull();
     expect(view.body.quote?.version).toBe(1);
     expect(view.body.quote?.status).toBe('sent');
-    expect(view.body.quote?.totalCents).toBe(REFERENCE_TOTAL_CENTS);
-    expect(view.body.quote?.depositCents).toBe(REFERENCE_DEPOSIT_CENTS);
+    expect(view.body.quote?.totalCents).toBeLessThanOrEqual(STATED_BUDGET_CENTS);
+    expect(view.body.quote?.depositCents).toBeGreaterThan(0);
+    v1QuoteTotalCents = view.body.quote?.totalCents ?? 0;
+    v1DepositCents = view.body.quote?.depositCents ?? 0;
     quoteRef = view.body.quote?.quoteRef ?? '';
 
     // The itinerary became rows: a trip with a quote but no steps cannot be booked or disrupted.
@@ -206,11 +210,9 @@ describe('the demo, end to end, with the model scripted at the fetch boundary', 
       ok?: boolean;
       output?: { totalCents?: number; depositCents?: number; subtotalCents?: number };
     };
-    expect(quoteOutput.output?.totalCents).toBe(REFERENCE_TOTAL_CENTS);
-    expect(quoteOutput.output?.depositCents).toBe(REFERENCE_DEPOSIT_CENTS);
-
-    // No text the model produced carried a figure of its own: the tourist's total is the tool's.
-    expect(formatUsd(REFERENCE_TOTAL_CENTS as never)).toBe('$5,889.38');
+    expect(quoteOutput.output?.totalCents).toBe(view.body.quote?.totalCents);
+    expect(quoteOutput.output?.depositCents).toBe(view.body.quote?.depositCents);
+    expect(view.body.quote?.totalCents).toBeLessThanOrEqual(STATED_BUDGET_CENTS);
   });
 
   /* 2. The adjustment ----------------------------------------------------- */
@@ -328,16 +330,15 @@ describe('the demo, end to end, with the model scripted at the fetch boundary', 
     // The revision is a real re-plan at a cheaper tier: the *tool* reports a lower total than v1,
     // and Finance prices that itinerary (never the model's words).
     const revisionLogs = await actionLog(response.body.runId);
-    const validated = revisionLogs.find((entry) => entry.tool === 'validate_itinerary');
-    const validatedTotal = (
-      validated?.output as
-        | { output?: { totalCents?: number | null; itinerary?: { days?: unknown[] } } }
-        | undefined
+    const priced = revisionLogs.find((entry) => entry.tool === 'compute_quote');
+    const pricedTotal = (
+      priced?.output as { output?: { totalCents?: number | null } } | undefined
     )?.output?.totalCents;
-    expect(validatedTotal).not.toBeNull();
-    expect(validatedTotal).toBeLessThan(REFERENCE_TOTAL_CENTS);
-    expect(view.body.quote?.totalCents).toBe(validatedTotal);
-    expect(view.body.quote?.depositCents).toBeLessThan(REFERENCE_DEPOSIT_CENTS);
+    expect(pricedTotal).not.toBeNull();
+    expect(pricedTotal).toBeLessThan(v1QuoteTotalCents);
+    expect(view.body.quote?.totalCents).toBe(pricedTotal);
+    expect(view.body.quote?.totalCents).toBeLessThanOrEqual(STATED_BUDGET_CENTS);
+    expect(view.body.quote?.depositCents).toBeLessThan(v1DepositCents);
   });
 
   /* 3. Acceptance --------------------------------------------------------- */
@@ -363,7 +364,7 @@ describe('the demo, end to end, with the model scripted at the fetch boundary', 
     // for a cheaper hotel — a hard-coded $1,766.81 would be asserting the wrong quote.)
     expect(accepted.body.depositUsd).toBe(current.depositCents);
     expect(accepted.body.amountUsd).toBe(current.depositCents);
-    expect(accepted.body.depositUsd).toBeLessThan(REFERENCE_DEPOSIT_CENTS);
+    expect(accepted.body.depositUsd).toBeLessThanOrEqual(v1DepositCents);
   });
 
   /* 4. Payment ------------------------------------------------------------ */

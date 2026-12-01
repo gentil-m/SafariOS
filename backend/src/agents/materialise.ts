@@ -33,6 +33,7 @@ import {
   type ItineraryStep,
   newStepRef,
   parseItinerary,
+  stepRefSchema,
   type StepStatus,
   type TrajetRow,
   type TripStepRow,
@@ -41,6 +42,8 @@ import type { ReplicaClient } from '../services/replica-client';
 
 export interface MaterialiseInput {
   readonly tripRef: string;
+  /** Run that produced this itinerary (for agent_orders). */
+  readonly runId: string;
   /** The itinerary JSON the Planner carried (`RunCarry.itineraryJson`). */
   readonly itineraryJson: string;
   readonly replica: ReplicaClient;
@@ -141,6 +144,7 @@ export async function materialisePlan(input: MaterialiseInput): Promise<Material
   } else {
     synced = await syncExistingStepsFromItinerary({
       tripRef: input.tripRef,
+      runId: input.runId,
       itinerary,
       existing,
       trajetByRef,
@@ -198,6 +202,7 @@ export async function materialisePlan(input: MaterialiseInput): Promise<Material
 /** Aligns existing `trip_steps` rows with a revised itinerary (same day/seq positions). */
 export async function syncExistingStepsFromItinerary(input: {
   readonly tripRef: string;
+  readonly runId: string;
   readonly itinerary: Itinerary;
   readonly existing: readonly Record<string, unknown>[];
   readonly trajetByRef: ReadonlyMap<string, TrajetRow>;
@@ -229,10 +234,15 @@ export async function syncExistingStepsFromItinerary(input: {
 
   let synced = 0;
   const pairs = Math.min(sortedExisting.length, planned.length);
-  for (let index = 0; index < pairs; index += 1) {
-    const row = sortedExisting[index];
+  const existingByRef = new Map(sortedExisting.map((row) => [row.ref, row]));
+  for (let index = 0; index < planned.length; index += 1) {
     const plan = planned[index];
-    if (row === undefined || plan === undefined) continue;
+    if (plan === undefined) continue;
+    const row =
+      existingByRef.get(plan.step.id) ??
+      sortedExisting[index] ??
+      sortedExisting.find((entry) => entry.day === plan.day && entry.seq === plan.seq);
+    if (row === undefined) continue;
     const desired = toStepRow({
       step: plan.step,
       tripRef: input.tripRef,
@@ -261,7 +271,7 @@ export async function syncExistingStepsFromItinerary(input: {
     }
     if (Object.keys(patch).length <= 1) continue;
     await input.writer.appendOrder({
-      runId: `materialise:${input.tripRef}`,
+      runId: input.runId,
       agent: 'planner',
       op: 'update',
       tableAlias: 'trip_steps',
@@ -276,6 +286,11 @@ export async function syncExistingStepsFromItinerary(input: {
 }
 
 /** One itinerary step → one `trip_steps` row. No number is computed here. */
+function stepRefFromItinerary(step: ItineraryStep): string {
+  const parsed = stepRefSchema.safeParse(step.id);
+  return parsed.success ? parsed.data : newStepRef();
+}
+
 function toStepRow(input: {
   readonly step: ItineraryStep;
   readonly tripRef: string;
@@ -288,7 +303,7 @@ function toStepRow(input: {
 }): TripStepRow {
   const status: StepStatus = 'planned';
   const base = {
-    ref: newStepRef(),
+    ref: stepRefFromItinerary(input.step),
     created_at: input.nowIso,
     updated_at: input.nowIso,
     source: 'agent' as const,

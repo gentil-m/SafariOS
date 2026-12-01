@@ -689,6 +689,7 @@ export class OrchestratorDO implements DurableObject {
     try {
       const result = await materialisePlan({
         tripRef: state.tripRef,
+        runId: row.run_id,
         itineraryJson,
         replica: this.replica,
         writer: this.writer,

@@ -816,11 +816,70 @@ export interface PlannerAgent extends BoundAgent<PlannerOutput> {
   ): Promise<{ output: PlannerOutput; log: string[] }>;
 }
 
+function plannerValidatePayload(record: ToolCallRecord): ValidateItineraryOutput | null {
+  if (record.status !== 'ok') return null;
+  const envelope = record.output as { ok?: boolean; output?: ValidateItineraryOutput } | null;
+  if (envelope?.ok !== true || envelope.output === undefined) return null;
+  return envelope.output;
+}
+
+/** Ends the tool phase on a valid itinerary or a definitive route refusal (R8). */
+export function plannerToolPhaseComplete(toolCalls: readonly ToolCallRecord[]): boolean {
+  if (plannerRefusalFromToolCalls(toolCalls) !== null) return true;
+  for (let index = toolCalls.length - 1; index >= 0; index -= 1) {
+    const record = toolCalls[index];
+    if (
+      record === undefined ||
+      (record.tool !== 'validate_itinerary' && record.tool !== 'revise_itinerary')
+    ) {
+      continue;
+    }
+    const payload = plannerValidatePayload(record);
+    if (payload?.valid === true) return true;
+  }
+  return false;
+}
+
+/** Nudge when the model stops after a failed validation or over-budget attempt. */
+export function plannerIdleNudge(toolCalls: readonly ToolCallRecord[]): string | null {
+  if (plannerToolPhaseComplete(toolCalls)) return null;
+  for (let index = toolCalls.length - 1; index >= 0; index -= 1) {
+    const record = toolCalls[index];
+    if (
+      record === undefined ||
+      (record.tool !== 'validate_itinerary' && record.tool !== 'revise_itinerary')
+    ) {
+      continue;
+    }
+    const payload = plannerValidatePayload(record);
+    if (payload === null) continue;
+    if (payload.valid === true) return null;
+    const hints =
+      payload.plannerHints !== undefined && typeof payload.plannerHints === 'object'
+        ? (payload.plannerHints as Record<string, unknown>)
+        : null;
+    const suggested = hints?.['suggested_drop_activity_refs'];
+    const dropRefs = Array.isArray(suggested)
+      ? suggested.filter((ref): ref is string => typeof ref === 'string')
+      : [];
+    if (dropRefs.length > 0) {
+      return `The itinerary is not valid yet (budget or rules). Call validate_itinerary or revise_itinerary again with drop_activity_refs: ${JSON.stringify(dropRefs)}. Do not summarise in prose yet.`;
+    }
+    const codes = payload.violations.map((violation) => violation.code).join(', ');
+    return `The itinerary is not valid yet (${codes || 'see violations'}). Call validate_itinerary or revise_itinerary again with the fixes from plannerHints. Do not summarise in prose yet.`;
+  }
+  return 'Call validate_itinerary or revise_itinerary next. Do not answer in prose until valid=true.';
+}
+
 export function createPlanner(options: { llm: LlmRunner }): PlannerAgent {
   const definition: AgentDefinition<PlannerOutput> = {
     name: 'planner',
     promptSource,
     tools: plannerTools,
+    toolLoop: {
+      isPhaseComplete: (records) => plannerToolPhaseComplete(records),
+      idleNudge: (records) => plannerIdleNudge(records),
+    },
     fallback: async (input, context) => {
       const planned = await planDeterministically(input, context);
       return { output: planned.output, log: planned.log, text: describePlan(planned.output) };

@@ -21,6 +21,7 @@ describe('syncExistingStepsFromItinerary', () => {
     };
     const synced = await syncExistingStepsFromItinerary({
       tripRef: 'trp_test',
+      runId: 'run_01JBH7Z3ZK8Q4W9N2M5T6R7V8Z',
       itinerary,
       existing: [
         {

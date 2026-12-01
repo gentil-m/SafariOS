@@ -147,6 +147,39 @@ async function tripDateRange(
 }
 
 /** Every day a range touches (inclusive). */
+/** One hotel stay: `dateToExclusive` is checkout (check-in + nights). */
+function contiguousHotelStay(
+  nights: readonly { readonly date: string; readonly accommodation_ref: string }[],
+  accommodationRef: string,
+  requestedFrom: string,
+  requestedToExclusive: string | undefined,
+): { readonly dateFrom: string; readonly dateToExclusive: string } {
+  const dates = nights
+    .filter((night) => night.accommodation_ref === accommodationRef)
+    .map((night) => night.date)
+    .sort();
+  if (dates.length === 0) {
+    return {
+      dateFrom: requestedFrom,
+      dateToExclusive: requestedToExclusive ?? addDays(requestedFrom, 1),
+    };
+  }
+  let anchor = dates.includes(requestedFrom) ? requestedFrom : (dates[0] ?? requestedFrom);
+  let end = anchor;
+  const startIndex = dates.indexOf(anchor);
+  for (let index = Math.max(0, startIndex); index < dates.length; index += 1) {
+    const date = dates[index];
+    if (date === undefined) break;
+    if (index > startIndex && date !== addDays(dates[index - 1]!, 1)) break;
+    end = date;
+  }
+  const fromPlan = { dateFrom: anchor, dateToExclusive: addDays(end, 1) };
+  if (requestedToExclusive !== undefined && requestedToExclusive > fromPlan.dateToExclusive) {
+    return { dateFrom: requestedFrom, dateToExclusive: requestedToExclusive };
+  }
+  return fromPlan;
+}
+
 function daysOfRange(from: string, to: string): string[] {
   const out: string[] = [];
   let cursor = from;
@@ -426,14 +459,14 @@ async function holdRoomHandler(
   }
 
   const plan = (await buildBookingInventory(context)) ?? bookingInventoryFromFacts(context.facts);
-  const plannedNight = plan?.nights.find((night) => night.accommodation_ref === accommodation.ref);
-  let dateFrom = input.date_from;
-  let dateTo = input.date_to ?? addDays(input.date_from, 1);
-  if (plannedNight !== undefined) {
-    const expectedTo = addDays(plannedNight.date, 1);
-    dateFrom = plannedNight.date;
-    dateTo = expectedTo;
-  }
+  const stay = contiguousHotelStay(
+    plan?.nights ?? [],
+    accommodation.ref,
+    input.date_from,
+    input.date_to,
+  );
+  let dateFrom = stay.dateFrom;
+  let dateTo = stay.dateToExclusive;
   if (plan !== null) {
     for (const night of plan.nights) {
       if (night.accommodation_ref === accommodation.ref) continue;
@@ -445,9 +478,7 @@ async function holdRoomHandler(
           `These dates overlap another night of this trip (${night.accommodation_name}, ${otherFrom} → ${otherTo}). Use the single night from get_booking_plan.`,
           {
             requested: { date_from: input.date_from, date_to: input.date_to ?? null },
-            suggested: plannedNight
-              ? { date_from: plannedNight.date, date_to: addDays(plannedNight.date, 1) }
-              : null,
+            suggested: { date_from: stay.dateFrom, date_to: stay.dateToExclusive },
             other_nights: plan.nights.map((entry) => ({
               accommodation_ref: entry.accommodation_ref,
               date: entry.date,
@@ -647,9 +678,15 @@ async function assignHandler(
     (await readTable(context.replica, 'trip_steps', { filter: { trip_ref: tripRef } })).rows,
     tripRef,
   ).filter((step) => (kind === 'guide' ? step.kind === 'activity' : step.kind !== 'night'));
-  const targets = steps.filter(
+  let targets = steps.filter(
     (step) => input.step_refs === undefined || input.step_refs.includes(step.ref),
   );
+  if (targets.length === 0) {
+    const requested = input.step_refs ?? [];
+    if (requested.includes(tripRef) || requested.some((ref) => ref.startsWith('trp_'))) {
+      targets = steps.filter((step) => step.kind !== 'night');
+    }
+  }
   if (targets.length === 0) {
     const requested = input.step_refs ?? [];
     const looksLikeTrajet = requested.some((ref) => ref.startsWith('trj_'));

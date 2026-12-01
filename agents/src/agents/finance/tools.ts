@@ -33,7 +33,9 @@ import {
 } from '@safarios/shared';
 import { z } from 'zod';
 import { readOne, readTable } from '../../data/rows';
-import { loadTrip } from '../../domain/catalogue';
+import { describeItineraryProse } from '../planner';
+import { loadCatalogue, loadTrip } from '../../domain/catalogue';
+import { itineraryForRun } from '../../domain/itinerary-source';
 import {
   computeItineraryQuote,
   explainQuoteDeterministically,
@@ -145,21 +147,16 @@ async function computeQuoteHandler(
 ) {
   const bundle = await loadTrip(context, input.trip_ref);
   if (bundle === null) return fail('not_found', `Unknown trip ${input.trip_ref}.`);
-  if (bundle.trip.itinerary_json === null) {
-    return fail('invalid_state', 'This trip has no itinerary yet: the Planner must run first.');
-  }
 
-  let itinerary: unknown;
-  try {
-    itinerary = JSON.parse(bundle.trip.itinerary_json);
-  } catch {
-    return fail('invalid_state', 'The itinerary of this trip is not valid JSON.');
+  const itineraryFromRun = await itineraryForRun(context, input.trip_ref);
+  if (itineraryFromRun === null) {
+    return fail('invalid_state', 'This trip has no itinerary yet: the Planner must run first.');
   }
 
   const catalogue = await loadCatalogueForQuote(context);
   if (catalogue === null) return fail('handler_error', 'The catalogue could not be read.');
 
-  const parsed = parseItinerarySafe(itinerary);
+  const parsed = itineraryFromRun;
   if (parsed === null) {
     return fail('invalid_state', 'The itinerary of this trip does not match the Itinerary schema.');
   }
@@ -346,12 +343,7 @@ async function createQuoteDraftHandler(
     });
   }
 
-  const explanation =
-    input.explanation?.trim() ??
-    explainQuoteDeterministically(quote.quote, {
-      templateName: templateNameOf(bundle.trip),
-      pax: bundle.trip.pax,
-    });
+  const explanation = await quoteExplanationFromItinerary(context, input.trip_ref, quote.quote);
 
   const stored = await storeQuoteVersion(context, {
     tripRef: input.trip_ref,
@@ -632,16 +624,56 @@ async function listUnpaidHandler(input: { as_of?: string | undefined }, context:
 /** Recomputes the trip's quote from its itinerary (the only money path). */
 async function computeStoredQuote(context: AgentContext, tripRef: string) {
   const bundle = await loadTrip(context, tripRef);
-  if (bundle === null || bundle.trip.itinerary_json === null) return null;
-  const itinerary = parseItinerarySafe(JSON.parse(bundle.trip.itinerary_json) as unknown);
+  if (bundle === null) return null;
+  const itinerary = await itineraryForRun(context, tripRef);
   if (itinerary === null) return null;
   const catalogue = await loadCatalogueForQuote(context);
   if (catalogue === null) return null;
+  const budgetFromFacts = context.facts?.['budget_cents'];
+  const budgetCents =
+    typeof budgetFromFacts === 'number' && Number.isInteger(budgetFromFacts)
+      ? budgetFromFacts
+      : bundle.trip.budget_usd;
   return computeItineraryQuote(
     itinerary,
     catalogue,
-    bundle.trip.budget_usd === null ? {} : { budgetCents: bundle.trip.budget_usd },
+    budgetCents === null ? {} : { budgetCents: budgetCents as Cents },
   );
+}
+
+async function quoteExplanationFromItinerary(
+  context: AgentContext,
+  tripRef: string,
+  quote: Quote,
+): Promise<string> {
+  const itinerary = await itineraryForRun(context, tripRef);
+  if (itinerary === null) {
+    return explainQuoteDeterministically(quote, { templateName: null, pax: null });
+  }
+  const catalogue = await loadCatalogue(context);
+  const budgetRaw = context.facts?.['budget_cents'];
+  const budgetNoteCents =
+    typeof budgetRaw === 'number' && Number.isInteger(budgetRaw) ? (budgetRaw as Cents) : null;
+  const prose = describeItineraryProse(
+    {
+      itinerary,
+      validation: { valid: true, violations: [], totalCents: quote.totalCents },
+      totalCents: quote.totalCents,
+      templateRef: itinerary.templateRef,
+      templateName: itinerary.templateName,
+      language: 'en',
+      blockedBecause: null,
+      budgetNoteCents,
+      budgetOverrunCents: null,
+    },
+    catalogue,
+  );
+  return [
+    prose,
+    '',
+    `Total: ${formatUsd(quote.totalCents)} including ${formatUsd(quote.taxCents)} VAT.`,
+    `Deposit to confirm: ${formatUsd(quote.depositCents)}.`,
+  ].join('\n');
 }
 
 function templateNameOf(trip: TripRow): string | null {

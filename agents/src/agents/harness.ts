@@ -262,7 +262,12 @@ export function createAgent<TOutput>(options: {
         },
       });
 
-      if (outcome.status === 'ok' && acceptText(outcome.text)) {
+      const toolPhaseDone =
+        definition.toolLoop?.isPhaseComplete === undefined
+          ? true
+          : Boolean(await definition.toolLoop.isPhaseComplete(outcome.toolCalls, context));
+
+      if (outcome.status === 'ok' && acceptText(outcome.text) && toolPhaseDone) {
         // `output` is null here: the agent's own `run` wrapper pulls the structured result out of
         // `toolCalls` (an itinerary that validated, a stored quote ref…), never out of the prose.
         return {
