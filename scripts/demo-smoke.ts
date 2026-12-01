@@ -416,6 +416,18 @@ function reportRuns(runs: readonly RunRecord[]): void {
   }
 }
 
+/** WARN (no fail) when critical agents fell back to the deterministic path. */
+function warnLlmFallback(runs: readonly RunRecord[], label: string, triggers: readonly string[]): void {
+  for (const trigger of triggers) {
+    const run = runs.find((entry) => entry.trigger === trigger);
+    if (run === undefined || !run.usedFallback) continue;
+    const reason = run.message ?? 'no message recorded';
+    process.stdout.write(
+      `\n  ⚠ WARN: ${label} used deterministic fallback (${trigger}): ${reason}\n`,
+    );
+  }
+}
+
 /** One night of the itinerary, as the trip view renders it (day + the hotel ref chosen). */
 interface NightRef {
   readonly day: number;
@@ -676,7 +688,9 @@ async function paymentAndIncidentStep(input: {
   });
   if (payment.status !== 201) fail(`payment refused (HTTP ${String(payment.status)})`);
   log(`payment ${payment.body.paymentRef} created`);
-  reportRuns(await waitForRuns(input.tripRef));
+  const afterPayment = await waitForRuns(input.tripRef);
+  reportRuns(afterPayment);
+  warnLlmFallback(afterPayment, 'Booker', ['payment.succeeded']);
 
   step('3. the plot twist: flight delayed 4 hours');
   const sim = await api<{ runId: string; incidentRef: string }>('/api/sim/flight-delay', {
@@ -685,7 +699,9 @@ async function paymentAndIncidentStep(input: {
   });
   if (sim.status !== 200) fail(`the simulator refused (HTTP ${String(sim.status)})`);
   log(`incident ${sim.body.incidentRef} opened`);
-  reportRuns(await waitForRuns(input.tripRef));
+  const afterIncident = await waitForRuns(input.tripRef);
+  reportRuns(afterIncident);
+  warnLlmFallback(afterIncident, 'Trip monitor', ['incident.flight_delay']);
 
   const tripView = await api<{
     incidents: { incidentRef: string; status: string; summary: string }[];

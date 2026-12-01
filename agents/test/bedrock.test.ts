@@ -101,6 +101,39 @@ describe('wireToConverse', () => {
       toolResult: { toolUseId: 'tu_1' },
     });
   });
+
+  it('splits assistant prose and tool calls into separate turns', () => {
+    const { messages } = wireToConverse([
+      { role: 'user', content: 'fix the delay' },
+      {
+        role: 'assistant',
+        content: 'I will shift the transfer first.',
+        tool_calls: [
+          {
+            id: 'tu_2',
+            type: 'function',
+            function: { name: 'shift_transfer', arguments: '{}' },
+          },
+        ],
+      },
+    ]);
+    expect(messages).toHaveLength(3);
+    expect(messages[1]).toEqual({
+      role: 'assistant',
+      content: [{ text: 'I will shift the transfer first.' }],
+    });
+    expect(messages[2]?.content).toEqual([
+      {
+        toolUse: { toolUseId: 'tu_2', name: 'shift_transfer', input: {} },
+      },
+    ]);
+    for (const message of messages) {
+      if (message.role !== 'assistant') continue;
+      const hasText = message.content.some((block) => 'text' in block);
+      const hasTool = message.content.some((block) => 'toolUse' in block);
+      expect(hasText && hasTool).toBe(false);
+    }
+  });
 });
 
 function echoTool(): AgentTool {

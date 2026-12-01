@@ -77,6 +77,7 @@ describe('the six toolsets', () => {
       'validate_itinerary',
     ]);
     expect(byAgent.booker).toEqual([
+      'get_booking_plan',
       'check_availability',
       'hold_room',
       'hold_permit',
@@ -124,7 +125,7 @@ describe('the six toolsets', () => {
     for (const names of Object.values(byAgent)) {
       expect(new Set(names).size).toBe(names.length);
     }
-    expect(ALL_TOOLS.length).toBe(42);
+    expect(ALL_TOOLS.length).toBe(43);
   });
 
   it('every tool has a description and a JSON Schema with an object type', () => {

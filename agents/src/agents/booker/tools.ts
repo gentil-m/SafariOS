@@ -32,6 +32,31 @@ import { fail, succeed } from '../../errors';
 import type { AgentContext } from '../../ports';
 import { addDays, kigaliDate } from '../../time';
 import { defineTool, type ToolSpec } from '../../tools/define';
+import {
+  bookingInventoryFromFacts,
+  buildBookingInventory,
+  BOOKING_INVENTORY_FACT_KEY,
+} from './inventory';
+
+const getBookingPlanInput = z.object({}).strict();
+
+function knownRefsForKind(
+  catalogue: Awaited<ReturnType<typeof loadCatalogue>>,
+  kind: 'room' | 'permit' | 'vehicle' | 'driver' | 'guide',
+): readonly string[] {
+  switch (kind) {
+    case 'room':
+      return catalogue.accommodations.map((row) => row.ref);
+    case 'permit':
+      return catalogue.permitTypes.map((row) => row.ref);
+    case 'vehicle':
+      return catalogue.vehicles.map((row) => row.ref);
+    case 'driver':
+      return catalogue.drivers.map((row) => row.ref);
+    case 'guide':
+      return catalogue.guides.map((row) => row.ref);
+  }
+}
 
 /* ------------------------------------------------------------------------- */
 /* Schemas                                                                   */
@@ -190,10 +215,22 @@ async function checkAvailabilityHandler(
   const catalogue = await loadCatalogue(context);
 
   if (input.kind === 'room') {
+    if (input.resource_ref !== undefined) {
+      const exact = catalogue.accommodations.find((row) => row.ref === input.resource_ref);
+      if (exact === undefined) {
+        return fail('not_found', `Unknown accommodation ${input.resource_ref}.`, {
+          known_accommodation_refs: [...knownRefsForKind(catalogue, 'room')],
+        });
+      }
+    }
     const candidates = catalogue.accommodations.filter(
       (row) => input.resource_ref === undefined || row.ref === input.resource_ref,
     );
-    if (candidates.length === 0) return fail('not_found', 'No such accommodation.');
+    if (candidates.length === 0) {
+      return fail('not_found', 'No such accommodation.', {
+        known_accommodation_refs: [...knownRefsForKind(catalogue, 'room')],
+      });
+    }
     // A stay consumes each night but not the checkout day.
     const nights = daysOfRange(input.date_from, addDays(to, -1));
     const report = candidates.map((accommodation) => {
@@ -263,7 +300,10 @@ async function checkAvailabilityHandler(
       ? free
       : await namedResource(context, catalogue, input.kind, input.resource_ref, days, tripRef);
   if (chosen === null) {
-    return fail('not_found', `Unknown ${input.kind} ${input.resource_ref ?? ''}.`.trim());
+    const ref = input.resource_ref ?? '';
+    return fail('not_found', `Unknown ${input.kind} ${ref}.`.trim(), {
+      [`known_${input.kind}_refs`]: [...knownRefsForKind(catalogue, input.kind)],
+    });
   }
   return succeed({
     kind: input.kind,
@@ -380,7 +420,9 @@ async function holdRoomHandler(
   const catalogue = await loadCatalogue(context);
   const accommodation = catalogue.accommodations.find((row) => row.ref === input.accommodation_ref);
   if (accommodation === undefined) {
-    return fail('not_found', `Unknown accommodation ${input.accommodation_ref}.`);
+    return fail('not_found', `Unknown accommodation ${input.accommodation_ref}.`, {
+      known_accommodation_refs: catalogue.accommodations.map((row) => row.ref),
+    });
   }
 
   // `date_to` is the checkout day; omitted means a one-night stay.
@@ -810,7 +852,26 @@ void newIncidentRef;
 /* The toolset                                                               */
 /* ------------------------------------------------------------------------- */
 
+async function getBookingPlanHandler(_input: Record<string, never>, context: AgentContext) {
+  const fromFacts = bookingInventoryFromFacts(context.facts);
+  const plan = fromFacts ?? (await buildBookingInventory(context));
+  if (plan === null) {
+    return fail(
+      'invalid_state',
+      `No booking plan: the trip needs a confirmed itinerary. Check run fact ${BOOKING_INVENTORY_FACT_KEY}.`,
+    );
+  }
+  return succeed(plan);
+}
+
 export const bookerTools: readonly ToolSpec[] = [
+  defineTool({
+    name: 'get_booking_plan',
+    description:
+      'Lists every accommodation ref, permit and transfer resource this trip needs. Call this first; use only these refs in holds and assignments.',
+    schema: getBookingPlanInput,
+    handler: getBookingPlanHandler,
+  }),
   defineTool({
     name: 'check_availability',
     description:

@@ -15,9 +15,13 @@
  */
 
 export {
+  BOOKING_INVENTORY_FACT_KEY,
+  type BookingInventory,
   type BookerOutput,
   type BookingAction,
+  bookingInventoryFromFacts,
   bookDeterministically,
+  buildBookingInventory,
   createBooker,
   describeBookings,
   nightsOf,
@@ -63,6 +67,7 @@ export {
   classifyViolations,
   comfortScopeOf,
   createPlanner,
+  describeItineraryProse,
   describePlan,
   itineraryMatchesRequest,
   nextMonthStart,

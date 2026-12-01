@@ -15,7 +15,7 @@
 import type { AccommodationTier, Itinerary, ItineraryValidation } from '@safarios/shared';
 import { type Cents, formatUsd } from '@safarios/shared';
 import { resolveLocation } from '../../data/rows';
-import { loadCatalogue } from '../../domain/catalogue';
+import { type Catalogue, loadCatalogue } from '../../domain/catalogue';
 import { type ComfortPlan, comfortPlan, comfortTiers } from '../../domain/comfort';
 import { buildItinerary } from '../../domain/itinerary-builder';
 import type { ExtractedRequest } from '../../domain/request';
@@ -551,6 +551,39 @@ function emptyItineraryFor(request: ExtractedRequest): Itinerary {
   };
 }
 
+const GORILLA_ACTIVITY_REF = 'act_01M3TC5HZ80000000000000001';
+
+/** Plain-language day lines from the **validated** itinerary (catalogue names, only included activities). */
+export function describeItineraryProse(output: PlannerOutput, catalogue: Catalogue): string {
+  if (output.blockedBecause !== null) {
+    return `I cannot build this itinerary automatically: ${output.blockedBecause}. Please contact the operator so they can arrange it with you.`;
+  }
+  const byActivity = new Map(catalogue.activities.map((row) => [row.ref, row.name]));
+  const byHotel = new Map(catalogue.accommodations.map((row) => [row.ref, row.name]));
+  const byPlace = new Map(catalogue.locations.map((row) => [row.ref, row.name]));
+  const lines: string[] = [
+    `Your itinerary, ${output.itinerary.startDate} → ${output.itinerary.endDate}, ${String(output.itinerary.pax)} traveller(s):`,
+  ];
+  for (const day of output.itinerary.days) {
+    const parts: string[] = [];
+    for (const step of day.steps) {
+      if (step.kind === 'transfer') {
+        const from = byPlace.get(step.from) ?? step.from;
+        const to = byPlace.get(step.to) ?? step.to;
+        parts.push(`transfer ${from} → ${to} (${String(step.durationMinutes)} min)`);
+      } else if (step.kind === 'activity') {
+        parts.push(byActivity.get(step.activityRef) ?? step.activityRef);
+      } else {
+        parts.push(`night at ${byHotel.get(step.accommodationRef) ?? step.accommodationRef}`);
+      }
+    }
+    lines.push(
+      `Day ${String(day.day)} (${day.date}): ${parts.length === 0 ? 'free day' : parts.join(', ')}`,
+    );
+  }
+  return lines.join('\n');
+}
+
 /** The human text of the deterministic plan. Only states what the tools returned. */
 export function describePlan(output: PlannerOutput): string {
   if (output.blockedBecause !== null) {
@@ -578,11 +611,19 @@ export function describePlan(output: PlannerOutput): string {
     lines.push(`Total: ${formatUsd(output.totalCents as Cents)}.`);
   }
   if (output.budgetOverrunCents !== null && output.budgetNoteCents !== null) {
-    lines.push(
-      `That is ${formatUsd(output.budgetOverrunCents as Cents)} above the ${formatUsd(
-        output.budgetNoteCents as Cents,
-      )} you mentioned: the gorilla permits alone are $3,000 for two. You can keep this programme or we can look at a shorter one.`,
+    const hasGorilla = output.itinerary.days.some((day) =>
+      day.steps.some(
+        (step) => step.kind === 'activity' && step.activityRef === GORILLA_ACTIVITY_REF,
+      ),
     );
+  const overrunNote = hasGorilla
+      ? `That is ${formatUsd(output.budgetOverrunCents as Cents)} above the ${formatUsd(
+          output.budgetNoteCents as Cents,
+        )} you mentioned: the gorilla permits alone are $3,000 for two. You can keep this programme or we can look at a shorter one.`
+      : `That is ${formatUsd(output.budgetOverrunCents as Cents)} above the ${formatUsd(
+          output.budgetNoteCents as Cents,
+        )} you mentioned. You can keep this programme or we can adjust nights or optional extras.`;
+    lines.push(overrunNote);
   }
   return lines.join('\n');
 }
@@ -631,7 +672,12 @@ export function createPlanner(options: { llm: LlmRunner }): PlannerAgent {
         // trip the tourist asked for. A revision that silently becomes another trip is exactly the
         // defect this guard exists to stop, whatever the model says.
         if (itineraryMatchesRequest(fromTools, request)) {
-          return { ...result, output: fromTools };
+          const catalogue = await loadCatalogue(context);
+          return {
+            ...result,
+            output: fromTools,
+            text: describeItineraryProse(fromTools, catalogue),
+          };
         }
         return await deterministicInstead(
           result,

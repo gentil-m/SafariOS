@@ -148,26 +148,30 @@ export function wireToConverse(transcript: readonly WireMessage[]): {
     }
 
     if (message.role === 'assistant') {
-      const blocks: ConverseContentBlock[] = [];
-      if (message.content !== null && message.content.trim() !== '') {
-        blocks.push({ text: message.content });
+      const toolCalls = message.tool_calls ?? [];
+      const prose =
+        message.content !== null && message.content.trim() !== '' ? message.content.trim() : null;
+      // Mistral on Converse rejects a single assistant turn that mixes `text` and `toolUse` (HTTP 400).
+      if (prose !== null) {
+        messages.push({ role: 'assistant', content: [{ text: prose }] });
       }
-      for (const call of message.tool_calls ?? []) {
-        const parsed = parseJson(call.function.arguments);
-        const input =
-          parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
-            ? (parsed as Record<string, unknown>)
-            : {};
-        blocks.push({
-          toolUse: {
-            toolUseId: call.id,
-            name: call.function.name,
-            input,
-          },
-        });
-      }
-      if (blocks.length > 0) {
-        messages.push({ role: 'assistant', content: blocks });
+      if (toolCalls.length > 0) {
+        const toolBlocks: ConverseContentBlock[] = [];
+        for (const call of toolCalls) {
+          const parsed = parseJson(call.function.arguments);
+          const input =
+            parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+              ? (parsed as Record<string, unknown>)
+              : {};
+          toolBlocks.push({
+            toolUse: {
+              toolUseId: call.id,
+              name: call.function.name,
+              input,
+            },
+          });
+        }
+        messages.push({ role: 'assistant', content: toolBlocks });
       }
       continue;
     }

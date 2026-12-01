@@ -30,6 +30,8 @@ import {
   type AgentSet,
   type AgentTemplate,
   route as agentRoute,
+  BOOKING_INVENTORY_FACT_KEY,
+  buildBookingInventory,
   buildRevisionBaseline,
   type Clock,
   createRunState,
@@ -240,9 +242,31 @@ export class RealAgentRunner implements AgentRunner {
         ...resolved,
         ...this.correlationFacts(state),
         ...(await this.conversationFacts(state, messages)),
+        ...(await this.bookingInventoryFact(state)),
         ...state.scratch,
       },
     });
+  }
+
+  private async bookingInventoryFact(state: RunState): Promise<Record<string, unknown>> {
+    if (state.event.trigger !== 'payment.succeeded') return {};
+    try {
+      const inventory = await buildBookingInventory({
+        ...this.deps.context,
+        runId: state.runId,
+        tripRef: state.tripRef,
+        room: state.tripRef === null ? 'operator' : `trip:${state.tripRef}`,
+        facts: {},
+      });
+      if (inventory === null) return {};
+      return { [BOOKING_INVENTORY_FACT_KEY]: inventory };
+    } catch (error) {
+      this.deps.logger.log('warn', 'booking inventory could not be built', {
+        runId: state.runId,
+        message: error instanceof Error ? error.message : 'unknown error',
+      });
+      return {};
+    }
   }
 
   /**

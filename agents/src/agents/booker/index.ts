@@ -6,7 +6,8 @@
  * It is idempotent (each hold checks for an existing one first), so re-running it after a partial
  * failure does not duplicate anything — which is exactly what a retried alarm needs.
  */
-import type { ActivityRow, BookingRow } from '@safarios/shared';
+import { parseItinerary, type BookingRow, type Itinerary } from '@safarios/shared';
+import { nightsOf, permitsOf } from './inventory';
 import { classifyRisk, newBookingRef } from '@safarios/shared';
 import { readTable } from '../../data/rows';
 import {
@@ -30,6 +31,17 @@ import {
 import { promptSource } from './prompt.generated';
 import { bookerTools } from './tools';
 
+export {
+  BOOKING_INVENTORY_FACT_KEY,
+  type BookingInventory,
+  type BookingNightPlan,
+  type BookingPermitPlan,
+  bookingInventoryFromFacts,
+  buildBookingInventory,
+  nightsOf,
+  permitsOf,
+} from './inventory';
+
 /** One hold or assignment the Booker performed, for the summary and the tests. */
 export interface BookingAction {
   readonly kind: 'room' | 'permit' | 'vehicle' | 'driver' | 'guide';
@@ -52,61 +64,6 @@ export interface BookerOutput {
 /* ------------------------------------------------------------------------- */
 /* Deterministic path                                                        */
 /* ------------------------------------------------------------------------- */
-
-/** The nights of an itinerary, as `{ date, accommodationRef, rooms }`. */
-export function nightsOf(itinerary: {
-  readonly days: readonly {
-    readonly date: string;
-    readonly steps: readonly {
-      readonly kind: string;
-      readonly accommodationRef?: string;
-      readonly rooms?: number;
-    }[];
-  }[];
-}): { date: string; accommodationRef: string; rooms: number }[] {
-  const out: { date: string; accommodationRef: string; rooms: number }[] = [];
-  for (const day of itinerary.days) {
-    for (const step of day.steps) {
-      if (step.kind !== 'night') continue;
-      if (step.accommodationRef === undefined || step.rooms === undefined) continue;
-      out.push({ date: day.date, accommodationRef: step.accommodationRef, rooms: step.rooms });
-    }
-  }
-  return out;
-}
-
-/** The permits an itinerary needs, aggregated per `(permitTypeRef, date)`. */
-export function permitsOf(
-  itinerary: {
-    readonly pax: number;
-    readonly days: readonly {
-      readonly date: string;
-      readonly steps: readonly {
-        readonly kind: string;
-        readonly activityRef?: string;
-        readonly pax?: number;
-      }[];
-    }[];
-  },
-  activities: readonly ActivityRow[],
-): { permitTypeRef: string; date: string; qty: number }[] {
-  const byRef = new Map(activities.map((row) => [row.ref, row]));
-  const demand = new Map<string, { permitTypeRef: string; date: string; qty: number }>();
-  for (const day of itinerary.days) {
-    for (const step of day.steps) {
-      if (step.kind !== 'activity' || step.activityRef === undefined) continue;
-      const activity = byRef.get(step.activityRef);
-      if (activity === undefined || activity.permit_type_ref === null) continue;
-      const key = `${activity.permit_type_ref}|${day.date}`;
-      const current = demand.get(key);
-      const qty = step.pax ?? itinerary.pax;
-      if (current === undefined)
-        demand.set(key, { permitTypeRef: activity.permit_type_ref, date: day.date, qty });
-      else current.qty += qty;
-    }
-  }
-  return [...demand.values()].sort((a, b) => a.date.localeCompare(b.date));
-}
 
 /** Books everything the itinerary needs, without an LLM. */
 export async function bookDeterministically(
@@ -145,21 +102,9 @@ export async function bookDeterministically(
   }
 
   const catalogue = await loadCatalogue(context);
-  let itinerary: {
-    pax: number;
-    days: readonly {
-      date: string;
-      steps: readonly {
-        kind: string;
-        accommodationRef?: string;
-        rooms?: number;
-        activityRef?: string;
-        pax?: number;
-      }[];
-    }[];
-  };
+  let itinerary: Itinerary;
   try {
-    itinerary = JSON.parse(bundle.trip.itinerary_json) as typeof itinerary;
+    itinerary = parseItinerary(JSON.parse(bundle.trip.itinerary_json));
   } catch {
     return {
       output: {
