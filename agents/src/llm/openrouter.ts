@@ -676,10 +676,18 @@ export async function executeToolCall(
 
   const validated = tool.schema.safeParse(rawArguments);
   if (!validated.success) {
+    const missing = validated.error.issues
+      .filter((issue) => issue.code === 'invalid_type' || issue.code === 'too_small')
+      .map((issue) => issue.path.map(String).join('.') || '(root)')
+      .filter((path, index, list) => list.indexOf(path) === index);
+    const short =
+      missing.length > 0
+        ? `Champ(s) manquant(s) ou invalide(s) : ${missing.join(', ')}.`
+        : `The arguments of "${call.function.name}" do not match its schema.`;
     return finish(
       {
         error: 'invalid_arguments',
-        message: `The arguments of "${call.function.name}" do not match its schema.`,
+        message: short,
         issues: validated.error.issues.map((issue) => ({
           path: issue.path.map(String).join('.'),
           message: issue.message,

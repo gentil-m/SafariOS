@@ -16,7 +16,8 @@ export type ToolFailureCode =
   | 'conflict'
   | 'invalid_state'
   | 'handler_error'
-  | 'unsupported';
+  | 'unsupported'
+  | 'revision_price_increase';
 
 export interface ToolFailure {
   readonly ok: false;

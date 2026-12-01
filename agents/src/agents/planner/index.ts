@@ -25,7 +25,7 @@ import {
   requestOfRun,
   requestScopeOf,
 } from '../../domain/request';
-import { carriedItinerary, revisedTiers } from '../../domain/revision';
+import { carriedItinerary, revisedTiers, revisionBaselineFromFacts } from '../../domain/revision';
 import type { AgentTemplate } from '../../domain/templates';
 import { rankTemplates } from '../../domain/templates';
 import type { ToolCallRecord } from '../../llm/openrouter';
@@ -69,7 +69,11 @@ export function plannerOutputFromToolCalls(
 ): PlannerOutput | null {
   for (let index = toolCalls.length - 1; index >= 0; index -= 1) {
     const record = toolCalls[index];
-    if (record === undefined || record.tool !== 'validate_itinerary' || record.status !== 'ok') {
+    if (
+      record === undefined ||
+      (record.tool !== 'validate_itinerary' && record.tool !== 'revise_itinerary') ||
+      record.status !== 'ok'
+    ) {
       continue;
     }
     const output = record.output as { ok?: boolean; output?: ValidateItineraryOutput } | null;
@@ -284,8 +288,15 @@ export async function planDeterministically(
   const comfortNote = describeComfort(comfort);
   if (comfortNote !== null) log.push(comfortNote);
 
+  const baseline = revisionBaselineFromFacts(context.facts);
+  const forcedTemplateRef = options.templateRef ?? baseline?.template_ref ?? null;
+  const carriedDropRefs =
+    options.dropActivityRefs !== undefined && options.dropActivityRefs.length > 0
+      ? options.dropActivityRefs
+      : (baseline?.drop_activity_refs ?? []);
+
   const ranked =
-    options.templateRef == null
+    forcedTemplateRef == null
       ? rankTemplates(templates, {
           days: request.days,
           pax: request.pax ?? 2,
@@ -295,7 +306,7 @@ export async function planDeterministically(
           locationRefs: resolvedRefs,
         })
       : [...templates].sort((a, b) =>
-          a.ref === options.templateRef ? -1 : b.ref === options.templateRef ? 1 : 0,
+          a.ref === forcedTemplateRef ? -1 : b.ref === forcedTemplateRef ? 1 : 0,
         );
 
   // A request with no date gets a stable default, not "today": the demo must not shift with the
@@ -348,7 +359,7 @@ export async function planDeterministically(
         tier: appliedTiers === null ? tier : null,
         ...(appliedTiers === null ? {} : { tierByLocation: appliedTiers }),
         vehicleType: carried.vehicleType,
-        dropActivityRefs: options.dropActivityRefs ?? [],
+        dropActivityRefs: carriedDropRefs,
         arrivalAt: options.arrivalAt ?? null,
       },
     );

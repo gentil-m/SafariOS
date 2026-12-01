@@ -196,7 +196,7 @@ export function wireToConverse(transcript: readonly WireMessage[]): {
 export function terminalToolsForAgent(agent: string): readonly string[] {
   switch (agent) {
     case 'planner':
-      return ['validate_itinerary'];
+      return ['validate_itinerary', 'revise_itinerary'];
     case 'finance':
       return ['create_quote_draft'];
     case 'booker':
@@ -225,6 +225,7 @@ export function terminalToolSucceeded(record: ToolCallRecord): boolean {
   const payload = envelope?.output;
   switch (record.tool) {
     case 'validate_itinerary':
+    case 'revise_itinerary':
       return payload?.['valid'] === true;
     case 'create_quote_draft':
       return typeof payload?.['quoteRef'] === 'string' && payload['quoteRef'] !== '';

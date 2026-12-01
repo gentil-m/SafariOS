@@ -142,8 +142,11 @@ En production : `wrangler secret put AWS_BEARER_TOKEN_BEDROCK` (ou les clés IAM
 
 Pour générer un jeton sync : `openssl rand -hex 32`.
 
-**Mesuré (mis à jour 1 déc. 2026)** : `wrangler dev` lit `backend/.dev.vars` pour tous les secrets
-(`AWS_BEARER_TOKEN_BEDROCK`, clés IAM, `SYNC_TOKEN`, …). Ne **jamais** passer un secret en `--var` :
+**Mesuré (mis à jour 1 déc. 2026)** : `wrangler dev` lit `backend/.dev.vars` pour tous les secrets.
+`wrangler.jsonc` ne liste en `secrets.required` que **`AWS_BEARER_TOKEN_BEDROCK`** pour Bedrock : les
+clés IAM (`AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN`) restent optionnelles
+dans `.dev.vars` si vous préférez SigV4, sans avertissement « missing secret » au démarrage. Ne **jamais**
+passer un secret en `--var` :
 il apparaît dans `ps`. `wrangler.jsonc` déclare les vars non secrètes (`AGENT_RUNNER`, `ORDER_APPLIER`,
 `AWS_REGION`, `BEDROCK_MODEL_ID`, …) ; copier `backend/.dev.vars.example` vers `backend/.dev.vars`.
 L'API utilisée est **Bedrock Runtime Converse** (`POST …/model/{id}/converse` dans la région choisie,

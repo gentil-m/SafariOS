@@ -178,13 +178,28 @@ export {
   parseBudgetCents,
   parseDays,
   parseExtractedRequest,
+  parseItineraryValue,
   parsePax,
   parseStartDate,
+  previousItineraryFromFacts,
   type Revision,
   requestOfRun,
   requestScopeOf,
   revisionOf,
 } from './domain/request';
+export {
+  activityRefsInItinerary,
+  buildRevisionBaseline,
+  type CarriedItinerary,
+  carriedItinerary,
+  dropActivityRefsCarried,
+  REVISION_BASELINE_FACT_KEY,
+  type ResolvedValidateItineraryInput,
+  type RevisionBaseline,
+  resolveValidateItineraryInput,
+  revisedTiers,
+  revisionBaselineFromFacts,
+} from './domain/revision';
 export {
   type AgentTemplate,
   agentTemplateSchema,

@@ -30,6 +30,7 @@ import {
   type AgentSet,
   type AgentTemplate,
   route as agentRoute,
+  buildRevisionBaseline,
   type Clock,
   createRunState,
   type EventBus,
@@ -38,7 +39,9 @@ import {
   foldConversation,
   type Logger,
   type OrchestratorStepRunner,
+  parseItineraryValue,
   parseRunState,
+  REVISION_BASELINE_FACT_KEY,
   type ReplicaReader,
   resolveRunFacts,
   type StepKind,
@@ -275,10 +278,12 @@ export class RealAgentRunner implements AgentRunner {
       { referenceYear: Number(this.deps.context.clock.todayKigali().slice(0, 4)) },
     );
     if (folded.request === null) return {};
+    const previous = await this.previousItineraryFact(state);
     return {
       [REQUEST_FACT_KEY]: folded.request satisfies ExtractedRequest,
       [REQUEST_SCOPE_FACT_KEY]: [...folded.scopePlaces],
-      ...(await this.previousItineraryFact(state)),
+      ...previous,
+      ...(await this.revisionBaselineFact(state, folded.request, previous)),
     };
   }
 
@@ -291,6 +296,63 @@ export class RealAgentRunner implements AgentRunner {
    * logged and treated the same way: the planner then plans from the request alone, which is the old
    * behaviour rather than a crash.
    */
+  private async latestQuoteTotalCents(tripRef: string | null): Promise<number | null> {
+    if (tripRef === null) return null;
+    try {
+      const rows = await this.deps.replica.listRows('quotes', { filter: { trip_ref: tripRef } });
+      let best: number | null = null;
+      let version = -1;
+      for (const entry of rows) {
+        const parsed = parseRow('quotes', entry.row);
+        if (parsed === null) continue;
+        if (parsed.version > version) {
+          version = parsed.version;
+          best = parsed.total_usd;
+        }
+      }
+      return best;
+    } catch (error) {
+      this.deps.logger.log('warn', 'latest quote total could not be read for a revision', {
+        tripRef,
+        message: error instanceof Error ? error.message : 'unknown error',
+      });
+      return null;
+    }
+  }
+
+  private async revisionBaselineFact(
+    state: RunState,
+    request: ExtractedRequest,
+    previous: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    if (state.event.trigger !== 'trip.message') return {};
+    const raw = previous[PREVIOUS_ITINERARY_FACT_KEY];
+    if (raw === undefined) return {};
+    const itinerary = parseItineraryValue(raw);
+    if (itinerary === null) return {};
+    try {
+      const accommodationRows = (await this.deps.replica.listRows('accommodations', { limit: 500 }))
+        .map((entry) => parseRow('accommodations', entry.row))
+        .filter((row): row is NonNullable<typeof row> => row !== null);
+      const total = await this.latestQuoteTotalCents(state.tripRef);
+      const baseline = buildRevisionBaseline(
+        itinerary,
+        request,
+        this.deps.templates,
+        accommodationRows,
+        total,
+      );
+      if (baseline === null) return {};
+      return { [REVISION_BASELINE_FACT_KEY]: baseline };
+    } catch (error) {
+      this.deps.logger.log('warn', 'revision baseline could not be built', {
+        runId: state.runId,
+        message: error instanceof Error ? error.message : 'unknown error',
+      });
+      return {};
+    }
+  }
+
   private async previousItineraryFact(state: RunState): Promise<Record<string, unknown>> {
     if (state.event.trigger !== 'trip.message') return {};
     const tripRef = state.tripRef;
