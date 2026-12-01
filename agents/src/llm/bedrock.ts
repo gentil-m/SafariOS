@@ -122,12 +122,38 @@ export function converseEndpoint(region: string, modelId: string): string {
   return `https://bedrock-runtime.${region}.amazonaws.com/model/${encoded}/converse`;
 }
 
+function appendConverseMessage(messages: ConverseMessage[], next: ConverseMessage): void {
+  const last = messages.at(-1);
+  if (last !== undefined && last.role === next.role) {
+    messages[messages.length - 1] = {
+      role: last.role,
+      content: [...last.content, ...next.content],
+    };
+    return;
+  }
+  messages.push(next);
+}
+
+function converseAlternatesRoles(messages: readonly ConverseMessage[]): boolean {
+  for (let index = 1; index < messages.length; index += 1) {
+    if (messages[index]?.role === messages[index - 1]?.role) return false;
+  }
+  return true;
+}
+
 export function wireToConverse(transcript: readonly WireMessage[]): {
   readonly system: readonly { readonly text: string }[];
   readonly messages: ConverseMessage[];
 } {
   const system: { readonly text: string }[] = [];
   const messages: ConverseMessage[] = [];
+  let pendingToolResults: ConverseContentBlock[] = [];
+
+  const flushToolResults = (): void => {
+    if (pendingToolResults.length === 0) return;
+    appendConverseMessage(messages, { role: 'user', content: pendingToolResults });
+    pendingToolResults = [];
+  };
 
   for (const message of transcript) {
     if (message.role === 'system') {
@@ -138,8 +164,9 @@ export function wireToConverse(transcript: readonly WireMessage[]): {
     }
 
     if (message.role === 'user') {
+      flushToolResults();
       if (message.content !== null && message.content.trim() !== '') {
-        messages.push({
+        appendConverseMessage(messages, {
           role: 'user',
           content: [{ text: message.content }],
         });
@@ -148,14 +175,13 @@ export function wireToConverse(transcript: readonly WireMessage[]): {
     }
 
     if (message.role === 'assistant') {
+      flushToolResults();
       const toolCalls = message.tool_calls ?? [];
       const prose =
         message.content !== null && message.content.trim() !== '' ? message.content.trim() : null;
-      // Mistral on Converse rejects a single assistant turn that mixes `text` and `toolUse` (HTTP 400).
-      if (prose !== null) {
-        messages.push({ role: 'assistant', content: [{ text: prose }] });
-      }
       if (toolCalls.length > 0) {
+        // Mistral on Converse rejects text + toolUse in one turn; consecutive assistant
+        // messages are merged server-side into one mixed turn — send toolUse only.
         const toolBlocks: ConverseContentBlock[] = [];
         for (const call of toolCalls) {
           const parsed = parseJson(call.function.arguments);
@@ -171,7 +197,9 @@ export function wireToConverse(transcript: readonly WireMessage[]): {
             },
           });
         }
-        messages.push({ role: 'assistant', content: toolBlocks });
+        appendConverseMessage(messages, { role: 'assistant', content: toolBlocks });
+      } else if (prose !== null) {
+        appendConverseMessage(messages, { role: 'assistant', content: [{ text: prose }] });
       }
       continue;
     }
@@ -179,18 +207,19 @@ export function wireToConverse(transcript: readonly WireMessage[]): {
     if (message.role === 'tool' && message.tool_call_id !== undefined) {
       const parsed = message.content === null ? null : parseJson(message.content);
       const json = parsed ?? message.content ?? null;
-      messages.push({
-        role: 'user',
-        content: [
-          {
-            toolResult: {
-              toolUseId: message.tool_call_id,
-              content: [{ json }],
-            },
-          },
-        ],
+      pendingToolResults.push({
+        toolResult: {
+          toolUseId: message.tool_call_id,
+          content: [{ json }],
+        },
       });
     }
+  }
+
+  flushToolResults();
+
+  if (!converseAlternatesRoles(messages)) {
+    throw new Error('wireToConverse produced consecutive messages with the same role');
   }
 
   return { system, messages };

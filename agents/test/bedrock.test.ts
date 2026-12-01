@@ -102,7 +102,7 @@ describe('wireToConverse', () => {
     });
   });
 
-  it('splits assistant prose and tool calls into separate turns', () => {
+  it('drops assistant prose when tool calls are present (no text+toolUse)', () => {
     const { messages } = wireToConverse([
       { role: 'user', content: 'fix the delay' },
       {
@@ -117,12 +117,8 @@ describe('wireToConverse', () => {
         ],
       },
     ]);
-    expect(messages).toHaveLength(3);
-    expect(messages[1]).toEqual({
-      role: 'assistant',
-      content: [{ text: 'I will shift the transfer first.' }],
-    });
-    expect(messages[2]?.content).toEqual([
+    expect(messages).toHaveLength(2);
+    expect(messages[1]?.content).toEqual([
       {
         toolUse: { toolUseId: 'tu_2', name: 'shift_transfer', input: {} },
       },
@@ -133,6 +129,67 @@ describe('wireToConverse', () => {
       const hasTool = message.content.some((block) => 'toolUse' in block);
       expect(hasText && hasTool).toBe(false);
     }
+  });
+
+  it('groups parallel tool results into one user message', () => {
+    const { messages } = wireToConverse([
+      { role: 'user', content: 'book everything' },
+      {
+        role: 'assistant',
+        content: null,
+        tool_calls: [
+          {
+            id: 'tu_a',
+            type: 'function',
+            function: { name: 'check_availability', arguments: '{"kind":"room"}' },
+          },
+          {
+            id: 'tu_b',
+            type: 'function',
+            function: { name: 'check_availability', arguments: '{"kind":"vehicle"}' },
+          },
+          {
+            id: 'tu_c',
+            type: 'function',
+            function: { name: 'check_availability', arguments: '{"kind":"driver"}' },
+          },
+        ],
+      },
+      { role: 'tool', content: '{"ok":true,"slots":[]}', tool_call_id: 'tu_a' },
+      { role: 'tool', content: '{"ok":true,"slots":[]}', tool_call_id: 'tu_b' },
+      { role: 'tool', content: '{"ok":true,"slots":[]}', tool_call_id: 'tu_c' },
+    ]);
+    expect(messages).toHaveLength(3);
+    expect(messages[1]?.content).toHaveLength(3);
+    const results = messages[2]?.content ?? [];
+    expect(results).toHaveLength(3);
+    expect(results.map((block) => ('toolResult' in block ? block.toolResult.toolUseId : null))).toEqual(
+      ['tu_a', 'tu_b', 'tu_c'],
+    );
+  });
+
+  it('keeps strict user/assistant alternation', () => {
+    const { messages } = wireToConverse([
+      { role: 'user', content: 'one' },
+      { role: 'user', content: 'two' },
+      {
+        role: 'assistant',
+        content: 'reply',
+        tool_calls: [
+          {
+            id: 'tu_x',
+            type: 'function',
+            function: { name: 'ping', arguments: '{}' },
+          },
+        ],
+      },
+      { role: 'tool', content: '{"pong":true}', tool_call_id: 'tu_x' },
+      { role: 'assistant', content: 'done' },
+    ]);
+    for (let index = 1; index < messages.length; index += 1) {
+      expect(messages[index]?.role).not.toBe(messages[index - 1]?.role);
+    }
+    expect(messages[0]?.content).toEqual([{ text: 'one' }, { text: 'two' }]);
   });
 });
 
