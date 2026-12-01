@@ -28,7 +28,14 @@ describe('deterministic planner on the real seed', () => {
     const planned = await planDeterministically({ text: SARAH_REQUEST }, world.context);
 
     expect(planned.output.blockedBecause).toBeNull();
-    expect(planned.output.templateName).toBe('Gorillas + Lake Kivu');
+    expect(planned.output.templateName).toBe('Lake Kivu');
+    expect(
+      planned.output.itinerary.days.some((day) =>
+        day.steps.some(
+          (step) => step.kind === 'activity' && step.activityRef === 'act_01M3TC5HZ80000000000000001',
+        ),
+      ),
+    ).toBe(false);
     expect(planned.output.itinerary.startDate).toBe('2026-12-05');
     expect(planned.output.itinerary.endDate).toBe('2026-12-10');
     expect(planned.output.itinerary.days).toHaveLength(6);

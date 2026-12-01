@@ -425,9 +425,42 @@ async function holdRoomHandler(
     });
   }
 
+  const plan = (await buildBookingInventory(context)) ?? bookingInventoryFromFacts(context.facts);
+  const plannedNight = plan?.nights.find((night) => night.accommodation_ref === accommodation.ref);
+  let dateFrom = input.date_from;
+  let dateTo = input.date_to ?? addDays(input.date_from, 1);
+  if (plannedNight !== undefined) {
+    const expectedTo = addDays(plannedNight.date, 1);
+    dateFrom = plannedNight.date;
+    dateTo = expectedTo;
+  }
+  if (plan !== null) {
+    for (const night of plan.nights) {
+      if (night.accommodation_ref === accommodation.ref) continue;
+      const otherFrom = night.date;
+      const otherTo = addDays(night.date, 1);
+      if (dateFrom < otherTo && otherFrom < dateTo) {
+        return fail(
+          'invalid_arguments',
+          `These dates overlap another night of this trip (${night.accommodation_name}, ${otherFrom} → ${otherTo}). Use the single night from get_booking_plan.`,
+          {
+            requested: { date_from: input.date_from, date_to: input.date_to ?? null },
+            suggested: plannedNight
+              ? { date_from: plannedNight.date, date_to: addDays(plannedNight.date, 1) }
+              : null,
+            other_nights: plan.nights.map((entry) => ({
+              accommodation_ref: entry.accommodation_ref,
+              date: entry.date,
+            })),
+          },
+        );
+      }
+    }
+  }
+
   // `date_to` is the checkout day; omitted means a one-night stay.
-  const to = input.date_to ?? addDays(input.date_from, 1);
-  const nights = daysOfRange(input.date_from, addDays(to, -1));
+  const to = dateTo;
+  const nights = daysOfRange(dateFrom, addDays(to, -1));
 
   // Idempotent: a hold already made by this trip for those nights is returned, not duplicated.
   const existing = liveBookingsOf(catalogue.bookings, 'room')
@@ -435,7 +468,7 @@ async function holdRoomHandler(
     .find(
       (booking) =>
         booking.resource_ref === accommodation.ref &&
-        booking.date_from === input.date_from &&
+        booking.date_from === dateFrom &&
         booking.qty === input.rooms,
     );
   if (existing !== undefined) {
@@ -474,7 +507,7 @@ async function holdRoomHandler(
     tripRef,
     kind: 'room',
     resourceRef: accommodation.ref,
-    dateFrom: input.date_from,
+    dateFrom,
     dateTo: to,
     qty: input.rooms,
     partnerCostCents: partnerCost,
@@ -620,11 +653,14 @@ async function assignHandler(
   if (targets.length === 0) {
     const requested = input.step_refs ?? [];
     const looksLikeTrajet = requested.some((ref) => ref.startsWith('trj_'));
+    const looksLikeStepTypo = requested.some((ref) => ref.startsWith('trs_'));
     return fail(
       'invalid_arguments',
       looksLikeTrajet
         ? 'Use trip step refs (stp_…), not transfer/trajet refs (trj_…).'
-        : 'No step of this trip matches those refs.',
+        : looksLikeStepTypo
+          ? 'Use trip step refs (stp_…), not trs_….'
+          : 'No step of this trip matches those refs.',
       {
         requested_step_refs: requested,
         available_step_refs: steps.map((step) => step.ref),

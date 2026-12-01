@@ -201,6 +201,12 @@ export interface ToolLoopRequest {
   readonly onLlmTurn?: (turn: LlmTurn | LlmTurnFailure) => void | Promise<void>;
   /** Clock, injected so `ts` and `duration_ms` are deterministic in tests. */
   readonly now: () => number;
+  /** When set, replaces the default “terminal tool” heuristic for ending the forced-tool phase. */
+  readonly isToolPhaseComplete?: (
+    records: readonly ToolCallRecord[],
+  ) => boolean | Promise<boolean>;
+  /** Injected user turn when the model answers in prose before `isToolPhaseComplete` is true. */
+  readonly idleNudge?: (records: readonly ToolCallRecord[]) => string | null;
 }
 
 export interface ToolLoopOutcome {
@@ -316,10 +322,11 @@ export class OpenRouterClient {
     let llmCalls = 0;
     let usedFallbackModel = false;
     let hitIterationCap = false;
+    let toolPhaseComplete = false;
 
     // One extra call is allowed for the forced wrap-up answer after the cap.
     for (;;) {
-      const wantsWrapUp = iterations >= this.config.maxIterations;
+      const wantsWrapUp = toolPhaseComplete || iterations >= this.config.maxIterations;
       const turn = await this.complete(transcript, tools, wantsWrapUp, request);
       llmCalls += turn.llmCalls;
       if (turn.ok === false) {
@@ -362,6 +369,18 @@ export class OpenRouterClient {
             hitIterationCap,
             failure,
           };
+        }
+        const phaseDone = request.isToolPhaseComplete
+          ? await request.isToolPhaseComplete(records)
+          : toolPhaseComplete;
+        if (!wantsWrapUp && !phaseDone) {
+          const nudge = request.idleNudge?.(records) ?? null;
+          if (nudge !== null && iterations < this.config.maxIterations) {
+            transcript.push({ role: 'assistant', content: assistant.content });
+            transcript.push({ role: 'user', content: nudge });
+            iterations += 1;
+            continue;
+          }
         }
         transcript.push({ role: 'assistant', content: assistant.content });
         return {
@@ -411,15 +430,20 @@ export class OpenRouterClient {
         tool_calls: requested,
       });
 
+      const batch: ToolCallRecord[] = [];
       for (const call of requested) {
         const record = await executeToolCall(call, byName, request);
         records.push(record);
+        batch.push(record);
         await request.onToolCall?.(record);
         transcript.push({
           role: 'tool',
           content: serialiseToolOutputForLlm(record),
           tool_call_id: call.id,
         });
+      }
+      if (request.isToolPhaseComplete) {
+        toolPhaseComplete = await request.isToolPhaseComplete(records);
       }
       iterations += 1;
       if (iterations >= this.config.maxIterations) hitIterationCap = true;

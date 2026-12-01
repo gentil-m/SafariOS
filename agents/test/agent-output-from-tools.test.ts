@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { bookerOutputFromToolCalls, bookingSequenceSatisfied } from '../src/agents/booker';
-import { monitorOutputFromToolCalls } from '../src/agents/trip-monitor';
+import {
+  gorillaBudgetHonestyNote,
+  templateNameWithoutDroppedGorillas,
+} from '../src/agents/planner';
+import {
+  monitorIdleNudge,
+  monitorOperationalSuccess,
+  monitorOutputFromToolCalls,
+  monitorToolPhaseComplete,
+} from '../src/agents/trip-monitor';
 import { lastFreeResource, rememberFreeResource } from '../src/agents/trip-monitor/run-memory';
 import { resolveValidateItineraryInput } from '../src/domain/revision';
 import type { ToolCallRecord } from '../src/llm/openrouter';
@@ -52,6 +61,37 @@ describe('bookerOutputFromToolCalls', () => {
     expect(await bookingSequenceSatisfied(calls, inventory, world.context)).toBe(true);
     const output = await bookerOutputFromToolCalls(calls, world.context);
     expect(output?.heldCount).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe('trip monitor tool phase', () => {
+  it('does not treat schedule-only as operational success', () => {
+    const calls = [okTool('get_trip_schedule', { steps: [] }), okTool('get_trip_schedule', {})];
+    expect(monitorOperationalSuccess(calls)).toBe(false);
+    expect(monitorToolPhaseComplete(calls)).toBe(false);
+    expect(monitorIdleNudge(calls)).toContain('shift_transfer');
+  });
+});
+
+describe('planner gorilla honesty', () => {
+  it('strips gorillas from the title and explains the trade-off', () => {
+    expect(templateNameWithoutDroppedGorillas('Kivu and Gorillas')).toBe('Kivu');
+    const note = gorillaBudgetHonestyNote(
+      {
+        itinerary: {
+          templateRef: null,
+          templateName: 'Kivu',
+          startDate: '2026-12-05',
+          endDate: '2026-12-10',
+          pax: 2,
+          days: [],
+        },
+        budgetNoteCents: 400_000,
+      },
+      ['act_01M3TC5HZ80000000000000001'],
+    );
+    expect(note).toMatch(/gorilla trek was removed/i);
+    expect(note).toMatch(/\$3,?000/);
   });
 });
 

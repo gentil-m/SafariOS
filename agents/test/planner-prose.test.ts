@@ -20,7 +20,10 @@ describe('describeItineraryProse', () => {
     );
     const catalogue = await loadCatalogue(context);
     const prose = describeItineraryProse(withoutGorilla.output, catalogue);
-    expect(prose.toLowerCase()).not.toContain('gorilla');
+    const [headline, honestyLine, ...days] = prose.split('\n');
+    expect(headline?.toLowerCase()).not.toContain('gorilla');
+    expect(honestyLine).toMatch(/gorilla trek was removed/i);
+    expect(days.join('\n').toLowerCase()).not.toContain('gorilla');
     expect(prose).toContain('Lake');
   });
 });

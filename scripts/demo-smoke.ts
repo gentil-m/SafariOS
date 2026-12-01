@@ -313,6 +313,25 @@ async function api<T>(
  * So the test is "quiescent", not "fast" — and the timeout is generous because a real model can
  * take ~45 s for a single planning step.
  */
+/** Waits until every listed trigger has a run that is no longer `running`. */
+async function waitForTriggers(
+  tripRef: string,
+  triggers: readonly string[],
+  maxSeconds = 240,
+): Promise<RunRecord[]> {
+  const deadline = Date.now() + maxSeconds * 1_000;
+  while (Date.now() < deadline) {
+    const runs = await runsOf(tripRef);
+  const pending = triggers.filter((trigger) => {
+      const run = runs.find((entry) => entry.trigger === trigger);
+      return run === undefined || run.status === 'running';
+    });
+    if (pending.length === 0 && runs.length > 0) return runs;
+    await sleep(1_000);
+  }
+  return runsOf(tripRef);
+}
+
 async function waitForRuns(tripRef: string, maxSeconds = 240): Promise<RunRecord[]> {
   const deadline = Date.now() + maxSeconds * 1_000;
   let previous = '';
@@ -696,7 +715,7 @@ async function paymentAndIncidentStep(input: {
   });
   if (payment.status !== 201) fail(`payment refused (HTTP ${String(payment.status)})`);
   log(`payment ${payment.body.paymentRef} created`);
-  const afterPayment = await waitForRuns(input.tripRef);
+  const afterPayment = await waitForTriggers(input.tripRef, ['payment.succeeded']);
   reportRuns(afterPayment);
   warnLlmFallback(afterPayment, 'Booker', ['payment.succeeded']);
 

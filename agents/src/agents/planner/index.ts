@@ -93,8 +93,19 @@ export function plannerOutputFromToolCalls(
       continue;
     }
     const overrun = validated.violations.find((violation) => violation.code === 'budget_exceeded');
+    const dropRefs = dropActivityRefsFromToolInput(record.input);
+    const budgetNote =
+      request.budgetCents ??
+      (overrun !== undefined && 'budgetCents' in overrun ? overrun.budgetCents : null);
+    const gorillaDropped = droppedGorillaForBudget(validated.itinerary, dropRefs, budgetNote);
+    const templateName = gorillaDropped
+      ? templateNameWithoutDroppedGorillas(validated.templateName)
+      : validated.templateName;
+    const itinerary = gorillaDropped
+      ? { ...validated.itinerary, templateName }
+      : validated.itinerary;
     return {
-      itinerary: validated.itinerary,
+      itinerary,
       validation: {
         valid: validated.valid,
         violations: validated.violations,
@@ -102,7 +113,7 @@ export function plannerOutputFromToolCalls(
       },
       totalCents: validated.totalCents,
       templateRef: validated.templateRef,
-      templateName: validated.templateName,
+      templateName,
       language: request.language,
       blockedBecause:
         classifyViolations({
@@ -114,8 +125,7 @@ export function plannerOutputFromToolCalls(
           : `the itinerary cannot be organised: ${validated.violations
               .map((violation) => violation.code)
               .join(', ')}`,
-      budgetNoteCents:
-        overrun !== undefined && 'budgetCents' in overrun ? overrun.budgetCents : null,
+      budgetNoteCents: budgetNote,
       budgetOverrunCents:
         overrun !== undefined && 'overByCents' in overrun ? overrun.overByCents : null,
     };
@@ -465,7 +475,14 @@ export async function planDeterministically(
             `validated: total ${String(validation.totalCents ?? 0)} cents${statedBudget === null ? '' : ', within stated budget'}`,
           );
           return {
-            output: finished(template, built.itinerary, validation, request.language),
+            output: finished(
+              template,
+              built.itinerary,
+              validation,
+              request.language,
+              dropRefs,
+              statedBudget,
+            ),
             log,
           };
         }
@@ -494,7 +511,14 @@ export async function planDeterministically(
         `kept template "${template.name}"${organised.tier === null ? '' : ` at ${organised.tier} tier`}: organised trip, budget is advisory only`,
       );
       return {
-        output: finished(template, organised.itinerary, organised.validation, request.language),
+        output: finished(
+          template,
+          organised.itinerary,
+          organised.validation,
+          request.language,
+          carriedDropRefs,
+          statedBudget,
+        ),
         log,
       };
     }
@@ -539,18 +563,32 @@ function finished(
   itinerary: Itinerary,
   validation: ItineraryValidation,
   language: string,
+  dropRefs: readonly string[] = [],
+  statedBudgetCents: number | null = null,
 ): PlannerOutput {
   const overrun =
     validation.violations.find((violation) => violation.code === 'budget_exceeded') ?? null;
+  const budgetNote =
+    statedBudgetCents ?? (overrun !== null && 'budgetCents' in overrun ? overrun.budgetCents : null);
+  const gorillaDropped = droppedGorillaForBudget(itinerary, dropRefs, budgetNote);
+  const templateName = gorillaDropped
+    ? templateNameWithoutDroppedGorillas(template.name)
+    : template.name;
+  const itineraryOut =
+    gorillaDropped && itinerary.templateName !== null
+      ? { ...itinerary, templateName }
+      : gorillaDropped
+        ? { ...itinerary, templateName }
+        : itinerary;
   return {
-    itinerary,
+    itinerary: itineraryOut,
     validation,
     totalCents: validation.totalCents,
     templateRef: template.ref,
-    templateName: template.name,
+    templateName,
     language,
     blockedBecause: null,
-    budgetNoteCents: overrun !== null && 'budgetCents' in overrun ? overrun.budgetCents : null,
+    budgetNoteCents: budgetNote,
     budgetOverrunCents: overrun !== null && 'overByCents' in overrun ? overrun.overByCents : null,
   };
 }
@@ -622,6 +660,67 @@ function emptyItineraryFor(request: ExtractedRequest): Itinerary {
 }
 
 const GORILLA_ACTIVITY_REF = 'act_01M3TC5HZ80000000000000001';
+const GORILLA_PERMIT_USD_FOR_TWO = 3_000;
+
+function itineraryIncludesActivity(itinerary: Itinerary, activityRef: string): boolean {
+  return itinerary.days.some((day) =>
+    day.steps.some((step) => step.kind === 'activity' && step.activityRef === activityRef),
+  );
+}
+
+function droppedGorillaForBudget(
+  itinerary: Itinerary,
+  dropRefs: readonly string[],
+  budgetCents: number | null | undefined,
+): boolean {
+  if (budgetCents === null || budgetCents === undefined) return false;
+  if (!dropRefs.includes(GORILLA_ACTIVITY_REF)) return false;
+  return !itineraryIncludesActivity(itinerary, GORILLA_ACTIVITY_REF);
+}
+
+/** Display title when optional gorilla trek was dropped to honour a stated budget. */
+export function templateNameWithoutDroppedGorillas(name: string | null): string | null {
+  if (name === null) return null;
+  const stripped = name
+    .replace(/^\s*gorillas?\s*\+\s*/i, '')
+    .replace(/^\s*gorillas?\s*,\s*/i, '')
+    .replace(/\s+and\s+gorillas?\b/gi, '')
+    .replace(/\s*,\s*gorillas?\b/gi, '')
+    .replace(/\s+gorillas?\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return stripped === '' ? name : stripped;
+}
+
+function dropActivityRefsFromToolInput(input: unknown): string[] {
+  if (typeof input !== 'object' || input === null) return [];
+  const raw = input as { drop_activity_refs?: unknown; drop_activity_ref?: unknown };
+  if (Array.isArray(raw.drop_activity_refs)) {
+    return raw.drop_activity_refs.filter((ref): ref is string => typeof ref === 'string');
+  }
+  if (typeof raw.drop_activity_ref === 'string') return [raw.drop_activity_ref];
+  return [];
+}
+
+/** Best-effort drop list when only structured output is available (no tool input). */
+function lastDropRefsFromValidation(output: PlannerOutput): string[] {
+  if (
+    output.budgetNoteCents !== null &&
+    !itineraryIncludesActivity(output.itinerary, GORILLA_ACTIVITY_REF)
+  ) {
+    return [GORILLA_ACTIVITY_REF];
+  }
+  return [];
+}
+
+export function gorillaBudgetHonestyNote(
+  output: Pick<PlannerOutput, 'itinerary' | 'budgetNoteCents'>,
+  dropRefs: readonly string[],
+): string | null {
+  if (!droppedGorillaForBudget(output.itinerary, dropRefs, output.budgetNoteCents)) return null;
+  const budget = output.budgetNoteCents ?? 0;
+  return `The gorilla trek was removed to stay within your ${formatUsd(budget as Cents)} budget: permits alone are about $${String(GORILLA_PERMIT_USD_FOR_TWO)} for two travellers. With roughly ${formatUsd((budget + GORILLA_PERMIT_USD_FOR_TWO * 100) as Cents)} we can include the trek.`;
+}
 
 /** Plain-language day lines from the **validated** itinerary (catalogue names, only included activities). */
 export function describeItineraryProse(output: PlannerOutput, catalogue: Catalogue): string {
@@ -631,9 +730,12 @@ export function describeItineraryProse(output: PlannerOutput, catalogue: Catalog
   const byActivity = new Map(catalogue.activities.map((row) => [row.ref, row.name]));
   const byHotel = new Map(catalogue.accommodations.map((row) => [row.ref, row.name]));
   const byPlace = new Map(catalogue.locations.map((row) => [row.ref, row.name]));
+  const dropRefs = lastDropRefsFromValidation(output);
+  const honesty = gorillaBudgetHonestyNote(output, dropRefs);
   const lines: string[] = [
-    `Your itinerary, ${output.itinerary.startDate} → ${output.itinerary.endDate}, ${String(output.itinerary.pax)} traveller(s):`,
+    `${output.templateName ?? 'Your itinerary'}, ${output.itinerary.startDate} → ${output.itinerary.endDate}, ${String(output.itinerary.pax)} traveller(s):`,
   ];
+  if (honesty !== null) lines.push(honesty);
   for (const day of output.itinerary.days) {
     const parts: string[] = [];
     for (const step of day.steps) {
@@ -680,6 +782,9 @@ export function describePlan(output: PlannerOutput): string {
   if (output.totalCents !== null) {
     lines.push(`Total: ${formatUsd(output.totalCents as Cents)}.`);
   }
+  const dropRefs = lastDropRefsFromValidation(output);
+  const honesty = gorillaBudgetHonestyNote(output, dropRefs);
+  if (honesty !== null) lines.push(honesty);
   if (output.budgetOverrunCents !== null && output.budgetNoteCents !== null) {
     const hasGorilla = output.itinerary.days.some((day) =>
       day.steps.some(

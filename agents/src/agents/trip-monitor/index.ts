@@ -914,12 +914,48 @@ export function monitorOperationalSuccess(
     readonly output: unknown;
   }[],
 ): boolean {
+  if (toolCalls.length === 0) return false;
   const shift = toolCalls.some((record) => record.tool === 'shift_transfer' && toolOk(record));
   const reassign = toolCalls.some(
     (record) =>
       (record.tool === 'reassign_driver' || record.tool === 'reassign_vehicle') && toolOk(record),
   );
   return shift && reassign;
+}
+
+/** True when the incident is closed or escalated — ends the forced tool phase. */
+export function monitorToolPhaseComplete(
+  toolCalls: readonly { readonly tool: string; readonly status: string; readonly output: unknown }[],
+): boolean {
+  return toolCalls.some(
+    (record) =>
+      (record.tool === 'mark_incident_resolved' || record.tool === 'escalate_to_operator') &&
+      toolOk(record),
+  );
+}
+
+/** Prompt for the model when it answers in prose before the operational sequence is done. */
+export function monitorIdleNudge(
+  toolCalls: readonly { readonly tool: string; readonly status: string; readonly output: unknown }[],
+): string | null {
+  if (monitorToolPhaseComplete(toolCalls)) return null;
+  const remaining: string[] = [];
+  if (!toolCalls.some((record) => record.tool === 'shift_transfer' && toolOk(record))) {
+    remaining.push('shift_transfer');
+  }
+  if (
+    !toolCalls.some(
+      (record) =>
+        (record.tool === 'reassign_driver' || record.tool === 'reassign_vehicle') && toolOk(record),
+    )
+  ) {
+    remaining.push('reassign_driver and/or reassign_vehicle');
+  }
+  if (!toolCalls.some((record) => record.tool === 'mark_incident_resolved' && toolOk(record))) {
+    remaining.push('mark_incident_resolved (or escalate_to_operator if you cannot close it)');
+  }
+  if (remaining.length === 0) return null;
+  return `Remaining steps: ${remaining.join(' → ')}. Call the next tool now — do not summarise yet.`;
 }
 
 export function monitorOutputFromToolCalls(
@@ -979,6 +1015,10 @@ export function createTripMonitor(options: { llm: LlmRunner }): TripMonitorAgent
     name: 'trip_monitor',
     promptSource,
     tools: tripMonitorTools,
+    toolLoop: {
+      isPhaseComplete: (records) => monitorToolPhaseComplete(records),
+      idleNudge: (records) => monitorIdleNudge(records),
+    },
     fallback: async (input, context) => {
       const handled = await reorganiseDeterministically(input, context);
       return {
@@ -1000,7 +1040,11 @@ export function createTripMonitor(options: { llm: LlmRunner }): TripMonitorAgent
         typeof context.facts?.['incident_ref'] === 'string' ? context.facts['incident_ref'] : null;
       let toolCalls = result.toolCalls;
       let fromTools = monitorOutputFromToolCalls(toolCalls, incidentRef);
-      if (fromTools === null && monitorOperationalSuccess(toolCalls)) {
+      if (
+        fromTools === null &&
+        monitorOperationalSuccess(toolCalls) &&
+        toolCalls.some((record) => record.tool === 'shift_transfer')
+      ) {
         const summary =
           'Transfer rescheduled and replacement driver/vehicle assigned after the flight delay.';
         const closed = await autoResolveIncident(context, summary);

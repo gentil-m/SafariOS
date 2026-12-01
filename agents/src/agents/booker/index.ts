@@ -678,6 +678,97 @@ export async function bookingSequenceSatisfied(
   return true;
 }
 
+async function bookingCoreSatisfiedWithoutDriver(
+  toolCalls: readonly ToolCallRecord[],
+  inventory: BookingInventory,
+  context: AgentContext,
+): Promise<boolean> {
+  if (await bookingSequenceSatisfied(toolCalls, inventory, context)) return false;
+  const syntheticDriver = [
+    ...toolCalls,
+    {
+      run_id: context.runId,
+      agent: 'booker' as const,
+      tool: 'assign_driver',
+      input: {},
+      output: { ok: true, output: { resourceRef: 'synthetic' } },
+      status: 'ok' as const,
+      duration_ms: 0,
+      ts: context.clock.nowIso(),
+    },
+  ];
+  return bookingSequenceSatisfied(syntheticDriver, inventory, context);
+}
+
+/** Whether holds, permits and vehicle are done — only assignments may be missing. */
+export async function bookingHoldsAndVehicleSatisfied(
+  toolCalls: readonly ToolCallRecord[],
+  inventory: BookingInventory | null,
+  context: AgentContext,
+): Promise<boolean> {
+  const syntheticBoth = [
+    ...toolCalls,
+    {
+      run_id: context.runId,
+      agent: 'booker' as const,
+      tool: 'assign_driver',
+      input: {},
+      output: { ok: true, output: { resourceRef: 'synthetic' } },
+      status: 'ok' as const,
+      duration_ms: 0,
+      ts: context.clock.nowIso(),
+    },
+    {
+      run_id: context.runId,
+      agent: 'booker' as const,
+      tool: 'assign_guide',
+      input: {},
+      output: { ok: true, output: { resourceRef: 'synthetic' } },
+      status: 'ok' as const,
+      duration_ms: 0,
+      ts: context.clock.nowIso(),
+    },
+  ];
+  return bookingSequenceSatisfied(syntheticBoth, inventory, context);
+}
+
+export async function bookingToolPhaseComplete(
+  toolCalls: readonly ToolCallRecord[],
+  context: AgentContext,
+): Promise<boolean> {
+  const inventory = bookingPlanFromCalls(toolCalls) ?? bookingInventoryFromFacts(context.facts);
+  return bookingSequenceSatisfied(toolCalls, inventory, context);
+}
+
+export function bookingIdleNudge(
+  toolCalls: readonly ToolCallRecord[],
+  context: AgentContext,
+): string | null {
+  const inventory = bookingPlanFromCalls(toolCalls) ?? bookingInventoryFromFacts(context.facts);
+  const remaining: string[] = [];
+  if (!toolCalls.some((record) => record.tool === 'get_booking_plan' && record.status === 'ok')) {
+    remaining.push('get_booking_plan');
+  }
+  const roomTarget = inventory?.nights.length ?? 1;
+  const roomHolds = toolCalls.filter(
+    (record) => record.tool === 'hold_room' && record.status === 'ok',
+  ).length;
+  if (roomHolds < roomTarget) remaining.push('hold_room for each night');
+  const permitTarget = inventory?.permits.length ?? 0;
+  const permitHolds = toolCalls.filter(
+    (record) => record.tool === 'hold_permit' && record.status === 'ok',
+  ).length;
+  if (permitHolds < permitTarget) remaining.push('hold_permit for each permit');
+  if (!toolCalls.some((record) => record.tool === 'assign_vehicle' && record.status === 'ok')) {
+    remaining.push('assign_vehicle');
+  }
+  if (!toolCalls.some((record) => record.tool === 'assign_driver' && record.status === 'ok')) {
+    remaining.push('assign_driver');
+  }
+  if (remaining.length === 0) return null;
+  return `Remaining steps: ${remaining.join(' → ')}. Call the next tool now — do not summarise yet.`;
+}
+
 export async function bookerOutputFromToolCalls(
   toolCalls: readonly ToolCallRecord[],
   context: AgentContext,
@@ -767,6 +858,114 @@ async function bookingCoreSatisfiedWithoutGuide(
     },
   ];
   return await bookingSequenceSatisfied(syntheticGuide, inventory, context);
+}
+
+/** Completes only a missing driver assignment when holds and vehicle are already done. */
+export async function completeMissingDriverBookings(
+  _input: AgentRunInput,
+  context: AgentContext,
+  prior: readonly ToolCallRecord[],
+): Promise<{ output: BookerOutput; log: string[]; completed: string[] } | null> {
+  const inventory = bookingPlanFromCalls(prior) ?? bookingInventoryFromFacts(context.facts);
+  if (inventory === null) return null;
+  if (!(await bookingCoreSatisfiedWithoutDriver(prior, inventory, context))) return null;
+
+  const tripRef = context.tripRef;
+  if (tripRef === null) return null;
+  const bundle = await loadTrip(context, tripRef);
+  if (bundle === null || bundle.trip.itinerary_json === null) return null;
+  let itinerary: Itinerary;
+  try {
+    itinerary = parseItinerary(JSON.parse(bundle.trip.itinerary_json));
+  } catch {
+    return null;
+  }
+  const catalogue = await loadCatalogue(context);
+  const dates = itinerary.days.map((day) => day.date);
+  const liveBookings = [...catalogue.bookings];
+  const steps = tripStepsOf(
+    (await readTable(context.replica, 'trip_steps', { filter: { trip_ref: tripRef } })).rows,
+    tripRef,
+  );
+  const chosen =
+    findFreeDriver({
+      drivers: catalogue.drivers,
+      bookings: liveBookings,
+      steps: catalogue.steps,
+      dates,
+      ownTripRef: tripRef,
+    }) ?? null;
+  if (chosen === null) return null;
+
+  const log: string[] = [`held driver ${chosen.name} for the trip dates`];
+  const driverAction: BookingAction = {
+    kind: 'driver',
+    status: 'held',
+    resourceRef: chosen.ref,
+    label: chosen.name,
+    dateFrom: dates[0] ?? null,
+    dateTo: dates[dates.length - 1] ?? null,
+    reason: null,
+  };
+  for (const step of steps.filter((entry) => entry.kind !== 'night')) {
+    await context.writer.appendOrder({
+      runId: context.runId,
+      agent: 'booker',
+      op: 'update',
+      tableAlias: 'trip_steps',
+      targetRef: step.ref,
+      patch: { driver_ref: chosen.ref },
+      reason: 'Driver assigned after a partial booking run.',
+      risk: classifyRisk({
+        op: 'update',
+        tableAlias: 'trip_steps',
+        patch: { driver_ref: chosen.ref },
+      }),
+    });
+  }
+
+  const fromPrior = (await bookerOutputFromToolCalls(prior, context)) ?? {
+    actions: [],
+    heldCount: 0,
+    refusedCount: 0,
+    escalations: [],
+  };
+  return {
+    output: {
+      actions: [...fromPrior.actions, driverAction],
+      heldCount: fromPrior.heldCount + 1,
+      refusedCount: fromPrior.refusedCount,
+      escalations: fromPrior.escalations,
+      completedDeterministically: ['assign_driver'],
+    },
+    log,
+    completed: ['assign_driver'],
+  };
+}
+
+/** Fills in only driver and/or guide when the LLM finished holds and vehicle. */
+export async function completePartialBookings(
+  input: AgentRunInput,
+  context: AgentContext,
+  prior: readonly ToolCallRecord[],
+): Promise<{ output: BookerOutput; log: string[]; completed: string[] } | null> {
+  const guide = await completeMissingGuideBookings(input, context, prior);
+  const driver = await completeMissingDriverBookings(input, context, prior);
+  if (guide === null && driver === null) return null;
+  if (guide !== null && driver !== null) {
+    const driverActions = driver.output.actions.filter((action) => action.kind === 'driver');
+    return {
+      output: {
+        ...guide.output,
+        actions: [...guide.output.actions, ...driverActions],
+        heldCount: guide.output.heldCount + driverActions.length,
+        completedDeterministically: [...guide.completed, ...driver.completed],
+      },
+      log: [...guide.log, ...driver.log],
+      completed: [...guide.completed, ...driver.completed],
+    };
+  }
+  return guide ?? driver;
 }
 
 /** Completes only missing guide holds after a partial LLM booking sequence. */
@@ -880,6 +1079,10 @@ export function createBooker(options: { llm: LlmRunner }): BookerAgent {
     name: 'booker',
     promptSource,
     tools: bookerTools,
+    toolLoop: {
+      isPhaseComplete: (records, context) => bookingToolPhaseComplete(records, context),
+      idleNudge: (records, context) => bookingIdleNudge(records, context),
+    },
     fallback: async (input, context) => {
       const booked = await bookDeterministically(input, context);
       return {
@@ -909,7 +1112,7 @@ export function createBooker(options: { llm: LlmRunner }): BookerAgent {
       }
       if (result.output !== null) return result;
 
-      const partial = await completeMissingGuideBookings(input, context, result.toolCalls);
+      const partial = await completePartialBookings(input, context, result.toolCalls);
       if (partial !== null) {
         return {
           ...result,

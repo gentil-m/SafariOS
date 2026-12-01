@@ -28,6 +28,7 @@ import { kigaliDate } from '@safarios/agents';
 import {
   type AccommodationRow,
   type ActivityRow,
+  classifyRisk,
   type Itinerary,
   type ItineraryStep,
   newStepRef,
@@ -50,6 +51,8 @@ export interface MaterialiseInput {
 
 export interface MaterialiseResult {
   readonly created: number;
+  /** Step rows updated to match a revised itinerary. */
+  readonly synced: number;
   readonly skipped: boolean;
   readonly reason: string | null;
 }
@@ -75,10 +78,10 @@ export async function materialisePlan(input: MaterialiseInput): Promise<Material
     input.logger.log('warn', 'the planned itinerary could not be parsed; no steps written', {
       tripRef: input.tripRef,
     });
-    return { created: 0, skipped: true, reason: 'the planned itinerary is not a valid Itinerary' };
+    return { created: 0, synced: 0, skipped: true, reason: 'the planned itinerary is not a valid Itinerary' };
   }
   if (itinerary.days.length === 0) {
-    return { created: 0, skipped: true, reason: 'the planned itinerary has no day' };
+    return { created: 0, synced: 0, skipped: true, reason: 'the planned itinerary has no day' };
   }
 
   const existing = await input.replica.rows('trip_steps', { filter: { trip_ref: input.tripRef } });
@@ -114,6 +117,7 @@ export async function materialisePlan(input: MaterialiseInput): Promise<Material
   );
 
   let created = 0;
+  let synced = 0;
   if (!stepsExist) {
     for (const day of itinerary.days) {
       for (const [index, step] of day.steps.entries()) {
@@ -134,6 +138,18 @@ export async function materialisePlan(input: MaterialiseInput): Promise<Material
         if (!appended.deduplicated) created += 1;
       }
     }
+  } else {
+    synced = await syncExistingStepsFromItinerary({
+      tripRef: input.tripRef,
+      itinerary,
+      existing,
+      trajetByRef,
+      activityByRef,
+      accommodationByRef,
+      writer: input.writer,
+      logger: input.logger,
+      nowIso: input.nowIso,
+    });
   }
 
   // The trip row carries the itinerary the tourist app renders and Finance prices. Written here
@@ -162,14 +178,101 @@ export async function materialisePlan(input: MaterialiseInput): Promise<Material
   input.logger.log('info', 'materialised the planned itinerary', {
     tripRef: input.tripRef,
     steps: created,
+    syncedSteps: synced,
     template: itinerary.templateName,
     replacedItinerary: stepsExist,
   });
   return {
     created,
-    skipped: stepsExist,
-    reason: stepsExist ? 'the step rows were kept; the itinerary was replaced' : null,
+    synced,
+    skipped: stepsExist && synced === 0,
+    reason:
+      stepsExist && synced === 0
+        ? 'the step rows could not be synced; the itinerary was replaced'
+        : stepsExist
+          ? 'the step rows were synced to the revised itinerary'
+          : null,
   };
+}
+
+/** Aligns existing `trip_steps` rows with a revised itinerary (same day/seq positions). */
+export async function syncExistingStepsFromItinerary(input: {
+  readonly tripRef: string;
+  readonly itinerary: Itinerary;
+  readonly existing: readonly Record<string, unknown>[];
+  readonly trajetByRef: ReadonlyMap<string, TrajetRow>;
+  readonly activityByRef: ReadonlyMap<string, ActivityRow>;
+  readonly accommodationByRef: ReadonlyMap<string, AccommodationRow>;
+  readonly writer: WorkpegWriter;
+  readonly logger: Logger;
+  readonly nowIso: string;
+}): Promise<number> {
+  const planned: { readonly day: number; readonly seq: number; readonly step: ItineraryStep }[] =
+    [];
+  for (const day of input.itinerary.days) {
+    for (const [index, step] of day.steps.entries()) {
+      planned.push({ day: day.day, seq: index + 1, step });
+    }
+  }
+  const sortedExisting = input.existing
+    .map((row) => row as unknown as TripStepRow)
+    .filter((row) => row.trip_ref === input.tripRef)
+    .sort((a, b) => a.day - b.day || a.seq - b.seq);
+
+  if (sortedExisting.length !== planned.length) {
+    input.logger.log('warn', 'revision step count differs from existing rows; partial sync only', {
+      tripRef: input.tripRef,
+      existing: sortedExisting.length,
+      planned: planned.length,
+    });
+  }
+
+  let synced = 0;
+  const pairs = Math.min(sortedExisting.length, planned.length);
+  for (let index = 0; index < pairs; index += 1) {
+    const row = sortedExisting[index];
+    const plan = planned[index];
+    if (row === undefined || plan === undefined) continue;
+    const desired = toStepRow({
+      step: plan.step,
+      tripRef: input.tripRef,
+      day: plan.day,
+      seq: plan.seq,
+      nowIso: input.nowIso,
+      trajetByRef: input.trajetByRef,
+      activityByRef: input.activityByRef,
+      accommodationByRef: input.accommodationByRef,
+    });
+    const patch: Record<string, unknown> = { updated_at: input.nowIso };
+    if (row.kind !== desired.kind) patch['kind'] = desired.kind;
+    if (desired.kind === 'night' && row.accommodation_ref !== desired.accommodation_ref) {
+      patch['accommodation_ref'] = desired.accommodation_ref;
+      patch['rooms'] = desired.rooms;
+    }
+    if (desired.kind === 'activity' && row.activity_ref !== desired.activity_ref) {
+      patch['activity_ref'] = desired.activity_ref;
+      patch['start_at'] = desired.start_at;
+      patch['end_at'] = desired.end_at;
+    }
+    if (desired.kind === 'transfer') {
+      if (row.trajet_ref !== desired.trajet_ref) patch['trajet_ref'] = desired.trajet_ref;
+      if (row.start_at !== desired.start_at) patch['start_at'] = desired.start_at;
+      if (row.end_at !== desired.end_at) patch['end_at'] = desired.end_at;
+    }
+    if (Object.keys(patch).length <= 1) continue;
+    await input.writer.appendOrder({
+      runId: `materialise:${input.tripRef}`,
+      agent: 'planner',
+      op: 'update',
+      tableAlias: 'trip_steps',
+      targetRef: row.ref,
+      patch,
+      reason: 'Revision: align trip step with the updated itinerary.',
+      risk: classifyRisk({ op: 'update', tableAlias: 'trip_steps', patch }),
+    });
+    synced += 1;
+  }
+  return synced;
 }
 
 /** One itinerary step → one `trip_steps` row. No number is computed here. */

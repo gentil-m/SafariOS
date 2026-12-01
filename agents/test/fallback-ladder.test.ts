@@ -62,14 +62,14 @@ describe('the ladder: timeout → retry → fallback model → deterministic', (
       expect(output.blockedBecause).toBeNull();
       expect(output.totalCents).not.toBeNull();
       expect(output.totalCents as number).toBeLessThanOrEqual(400_000);
-      expect(result.text).toContain('Gorillas + Lake Kivu');
+      expect(result.text).toMatch(/Lake Kivu|gorilla trek was removed/i);
       // The fallback logged itself, so the operator sees it in the action log.
       expect(result.toolCalls.at(-1)?.tool).toBe('deterministic_fallback');
       const fallbackOutput = result.toolCalls.at(-1)?.output as { steps: readonly string[] };
       expect(
         fallbackOutput.steps.some(
           (line) =>
-            line.includes('Gorillas + Lake Kivu') &&
+            (line.includes('Lake Kivu') || line.includes('Gorillas + Lake Kivu')) &&
             (line.includes('adapted template') || line.includes('kept template')),
         ),
       ).toBe(true);

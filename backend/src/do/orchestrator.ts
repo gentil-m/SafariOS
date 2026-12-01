@@ -695,7 +695,7 @@ export class OrchestratorDO implements DurableObject {
         logger: this.logger,
         nowIso: nowIso(),
       });
-      if (result.created > 0) {
+      if (result.created > 0 || result.synced > 0) {
         await this.publish(
           makeEvent({
             id: newRawRef('evt'),

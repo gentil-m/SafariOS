@@ -218,7 +218,7 @@ describe('the deterministic planner on a revision', () => {
     );
 
     // The trip is kept …
-    expect(withPrevious.output.templateName).toBe('Gorillas + Lake Kivu');
+    expect(withPrevious.output.templateName).toBe('Lake Kivu');
     expect(withPrevious.output.itinerary.days).toHaveLength(6);
     expect(withPrevious.output.itinerary.pax).toBe(2);
     // … and it never costs more than the trip the tourist already had, nor more than the same
@@ -269,7 +269,7 @@ describe('the Planner agent on a revision, when the model ignores the conversati
     // The model produced a valid 3-day itinerary; the request says six days, so it is rejected and
     // the deterministic path — which reads the folded conversation — decides.
     expect(result.usedFallback).toBe(true);
-    expect(output.templateName).toBe('Gorillas + Lake Kivu');
+    expect(output.templateName).toBe('Lake Kivu');
     expect(output.itinerary.days).toHaveLength(6);
     expect(output.itinerary.pax).toBe(2);
     // The model's prose (with its own claim about the trip) is dropped, not shown.

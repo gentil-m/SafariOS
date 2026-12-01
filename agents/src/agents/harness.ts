@@ -103,6 +103,17 @@ export function promptBody(source: string): string {
 }
 
 /** The static half of an agent definition. */
+export interface ToolLoopHooks {
+  readonly isPhaseComplete?: (
+    records: readonly ToolCallRecord[],
+    context: AgentContext,
+  ) => boolean | Promise<boolean>;
+  readonly idleNudge?: (
+    records: readonly ToolCallRecord[],
+    context: AgentContext,
+  ) => string | null;
+}
+
 export interface AgentDefinition<TOutput> {
   readonly name: AgentName;
   /** Raw `prompt.md` content. */
@@ -111,6 +122,7 @@ export interface AgentDefinition<TOutput> {
   readonly fallback: AgentFallback<TOutput>;
   /** Optional guard: rejects a model answer that cannot be used (→ fallback). */
   readonly acceptText?: (text: string) => boolean;
+  readonly toolLoop?: ToolLoopHooks;
 }
 
 /** The LLM client port an agent needs (satisfied by `BedrockClient`). */
@@ -124,6 +136,8 @@ export interface LlmRunner {
     readonly onToolCall?: (record: ToolCallRecord) => void | Promise<void>;
     readonly onLlmTurn?: (turn: LlmTurn | LlmTurnFailure) => void | Promise<void>;
     readonly now: () => number;
+    readonly isToolPhaseComplete?: (records: readonly ToolCallRecord[]) => boolean | Promise<boolean>;
+    readonly idleNudge?: (records: readonly ToolCallRecord[]) => string | null;
   }): Promise<{
     readonly status: 'ok' | 'failed';
     readonly text: string;
@@ -223,6 +237,17 @@ export function createAgent<TOutput>(options: {
         messages,
         tools,
         now: () => context.clock.nowMs(),
+        ...(definition.toolLoop?.isPhaseComplete === undefined
+          ? {}
+          : {
+              isToolPhaseComplete: (records) =>
+                definition.toolLoop?.isPhaseComplete?.(records, context) ?? false,
+            }),
+        ...(definition.toolLoop?.idleNudge === undefined
+          ? {}
+          : {
+              idleNudge: (records) => definition.toolLoop?.idleNudge?.(records, context) ?? null,
+            }),
         onToolCall: (record) => {
           context.logger.log(
             record.status === 'ok' ? 'info' : 'warn',

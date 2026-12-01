@@ -492,6 +492,18 @@ export class BedrockClient {
             failure,
           };
         }
+        const phaseDone = request.isToolPhaseComplete
+          ? await request.isToolPhaseComplete(records)
+          : toolPhaseComplete;
+        if (!wantsWrapUp && !phaseDone) {
+          const nudge = request.idleNudge?.(records) ?? null;
+          if (nudge !== null && iterations < this.config.maxIterations) {
+            transcript.push({ role: 'assistant', content: assistant.content });
+            transcript.push({ role: 'user', content: nudge });
+            iterations += 1;
+            continue;
+          }
+        }
         transcript.push({ role: 'assistant', content: assistant.content });
         return {
           status: 'ok',
@@ -549,7 +561,9 @@ export class BedrockClient {
           tool_call_id: call.id,
         });
       }
-      if (terminalBatchSucceeded(request.agent, batch)) {
+      if (request.isToolPhaseComplete) {
+        toolPhaseComplete = await request.isToolPhaseComplete(records);
+      } else if (terminalBatchSucceeded(request.agent, batch)) {
         toolPhaseComplete = true;
       }
       iterations += 1;
