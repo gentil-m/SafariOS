@@ -67,7 +67,9 @@ interface ConverseRequestBody {
         readonly inputSchema: { readonly json: Readonly<Record<string, unknown>> };
       };
     }[];
-    readonly toolChoice?: { readonly any: Record<string, never> };
+    readonly toolChoice?:
+      | { readonly any: Record<string, never> }
+      | { readonly auto: Record<string, never> };
   };
 }
 
@@ -244,7 +246,7 @@ function terminalBatchSucceeded(agent: string, batch: readonly ToolCallRecord[])
 export function transcriptUsesConverseTools(messages: readonly ConverseMessage[]): boolean {
   for (const message of messages) {
     for (const block of message.content) {
-      if (block.toolUse !== undefined || block.toolResult !== undefined) return true;
+      if ('toolUse' in block || 'toolResult' in block) return true;
     }
   }
   return false;

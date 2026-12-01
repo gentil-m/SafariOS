@@ -21,8 +21,8 @@ import type { FinanceOutput } from '../src/agents/finance';
 import type { PlannerOutput } from '../src/agents/planner';
 import { readBedrockConfig } from '../src/config';
 import { parseTemplates } from '../src/domain/templates';
-import type { ToolCallRecord } from '../src/llm/openrouter';
 import { BedrockClient } from '../src/llm/bedrock';
+import type { ToolCallRecord } from '../src/llm/openrouter';
 import { createAgents } from '../src/orchestrator/runner';
 import type { AgentContext } from '../src/ports';
 import {
@@ -86,7 +86,11 @@ function parseEnvFile(path: string): Record<string, string> {
 function loadSmokeEnv(): Record<string, string> {
   const backendDev = parseEnvFile(resolve(repoRoot, 'backend/.dev.vars'));
   const rootEnv = parseEnvFile(resolve(repoRoot, '.env'));
-  return { ...backendDev, ...rootEnv, ...process.env };
+  const fromProcess: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined) fromProcess[key] = value;
+  }
+  return { ...backendDev, ...rootEnv, ...fromProcess };
 }
 
 function readSeed(name: string): unknown {
@@ -131,9 +135,10 @@ async function main(): Promise<number> {
   const replica = createMemReplica(seed);
   const templates = parseTemplates(readSeed('templates'));
 
+  const tripRef = 'trp_01M3TC5HZ80000000000000001';
   const context: AgentContext = {
     runId: `run_${String(Date.now()).padStart(20, '0')}`,
-    tripRef: 'trp_01M3TC5HZ80000000000000001',
+    tripRef,
     replica,
     writer: createMemWriter({ mirrorTo: replica }),
     events: createRecordingEventBus(),
@@ -151,7 +156,7 @@ async function main(): Promise<number> {
   const planned = await agents.planner.run(
     {
       text: REQUEST,
-      facts: { today, trip_ref: context.tripRef },
+      facts: { today, trip_ref: tripRef },
     },
     context,
   );
@@ -171,12 +176,14 @@ async function main(): Promise<number> {
   const plannerOutput = planned.output as PlannerOutput | null;
   console.log(`\n${planned.text}\n`);
   if (plannerOutput !== null && plannerOutput.blockedBecause === null) {
-    persistItineraryOnTrip(replica, context.tripRef, plannerOutput);
+    persistItineraryOnTrip(replica, tripRef, plannerOutput);
     console.log(
       `Itinerary: ${plannerOutput.templateName ?? 'none'} ${plannerOutput.itinerary.startDate} → ${plannerOutput.itinerary.endDate}`,
     );
   } else {
-    console.error(`smoke: planner produced no usable itinerary (${plannerOutput?.blockedBecause ?? 'null'})`);
+    console.error(
+      `smoke: planner produced no usable itinerary (${plannerOutput?.blockedBecause ?? 'null'})`,
+    );
     logToolCalls('planner', planned.toolCalls);
     return 1;
   }
@@ -185,7 +192,7 @@ async function main(): Promise<number> {
   const financeStep = await agents.finance.run(
     {
       text: 'Price this itinerary and explain it.',
-      facts: { step_kind: 'quote', trip_ref: context.tripRef },
+      facts: { step_kind: 'quote', trip_ref: tripRef },
     },
     context,
   );

@@ -312,7 +312,10 @@ describe('terminalToolSucceeded', () => {
         agent: 'planner',
         tool: 'validate_itinerary',
         input: {},
-        output: { ok: true, output: { valid: false, violations: [{ code: 'permit_unavailable' }] } },
+        output: {
+          ok: true,
+          output: { valid: false, violations: [{ code: 'permit_unavailable' }] },
+        },
         status: 'ok',
         duration_ms: 1,
         ts: '2026-01-01T00:00:00.000Z',
@@ -335,8 +338,7 @@ describe('terminalToolSucceeded', () => {
 
 describe('parseEmbeddedToolCalls', () => {
   it('parses a faux OpenAI-style tool array in prose', () => {
-    const text =
-      'Sure, here you go:\n[{"name":"echo","arguments":{"text":"hi"}}]';
+    const text = 'Sure, here you go:\n[{"name":"echo","arguments":{"text":"hi"}}]';
     const calls = parseEmbeddedToolCalls(text, new Set(['echo']));
     expect(calls).toHaveLength(1);
     expect(calls[0]?.function.name).toBe('echo');
