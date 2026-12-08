@@ -31,6 +31,7 @@ describe('AppShell — connection banner', () => {
 
     // The shell renders its page, and the offline wording is nowhere to be found.
     expect(await screen.findByText('stub page')).toBeInTheDocument();
+    expect(screen.getAllByRole('link', { name: 'Settings' }).length).toBeGreaterThan(0);
     await waitFor(() => {
       expect(screen.queryByText('We cannot reach Safari OS right now')).not.toBeInTheDocument();
     });

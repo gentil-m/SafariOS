@@ -63,7 +63,7 @@ export function MyTripPage() {
     return (
       <EmptyState title="No trip on this device yet">
         <p>Describe your trip and it will appear here — today’s programme, contacts and alerts.</p>
-        <Link className="font-semibold text-brand underline" to="/chat">
+        <Link className="font-semibold text-brand underline" to="/trip">
           Describe my trip →
         </Link>
       </EmptyState>

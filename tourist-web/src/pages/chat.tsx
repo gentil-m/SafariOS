@@ -1,9 +1,6 @@
-/**
- * Chat is the place conversation. Trip quotes and adjustments live on Quote and My trip.
- * The lateral agent panel stays in the app shell.
- */
+/** AI chat only — message composer and thread, no place field (`/chat`). */
 import { DiscoverPanel } from '../components/discover/discover-panel';
 
 export function ChatPage() {
-  return <DiscoverPanel />;
+  return <DiscoverPanel mode="chat" />;
 }

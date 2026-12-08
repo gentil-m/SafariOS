@@ -14,7 +14,7 @@ import userEvent from '@testing-library/user-event';
 import { Route, Routes } from 'react-router';
 import { describe, expect, it } from 'vitest';
 import { AppShell } from '../components/app-shell';
-import { ChatPage } from '../pages/chat';
+import { TripPage } from '../pages/trip';
 import { HomePage } from '../pages/home';
 import { MyTripPage } from '../pages/my-trip';
 import { PayPage } from '../pages/pay';
@@ -158,10 +158,10 @@ function DemoApp() {
     <Routes>
       <Route element={<AppShell />}>
         <Route index element={<HomePage />} />
-        <Route path="chat" element={<ChatPage />} />
+        <Route path="trip" element={<TripPage />} />
         <Route path="quote" element={<QuotePage />} />
         <Route path="pay" element={<PayPage />} />
-        <Route path="trip" element={<MyTripPage />} />
+        <Route path="live" element={<MyTripPage />} />
       </Route>
     </Routes>
   );

@@ -359,6 +359,139 @@ html[data-theme='light'] .page-backdrop::after {
   }
 }
 
+/* Trip planner (`/trip`) and AI chat (`/chat`) — compact compose UI */
+.discover-panel__thread {
+  min-height: min(48dvh, 28rem);
+  max-height: min(68dvh, 42rem);
+}
+
+.discover-starters {
+  margin: 0;
+}
+
+.discover-starters__title {
+  margin: 0 0 0.35rem;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--token-ink);
+}
+
+.discover-starters__list {
+  margin: 0;
+  padding: 0 0 0 1.1rem;
+  list-style: disc;
+}
+
+.discover-starters__item {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 400;
+  line-height: 1.45;
+  text-align: left;
+  color: var(--token-ink-soft);
+  cursor: pointer;
+}
+
+.discover-starters__item:hover {
+  color: var(--token-ink);
+}
+
+.discover-compose {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.discover-place-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem 0.5rem;
+}
+
+.discover-place-line__label {
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: var(--token-ink);
+  white-space: nowrap;
+}
+
+.discover-place-line__input {
+  flex: 1 1 8rem;
+  min-width: 0;
+  padding: 0.1rem 0;
+  border: 0;
+  border-bottom: 1px solid var(--token-line);
+  border-radius: 0;
+  background: transparent;
+  font-size: 0.875rem;
+  color: var(--token-ink);
+}
+
+.discover-place-line__input:focus {
+  outline: none;
+  border-bottom-color: var(--token-gilt);
+}
+
+.discover-place-line__input::placeholder {
+  color: var(--token-ink-faint);
+}
+
+.discover-composer__label {
+  display: block;
+  margin-bottom: 0.25rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--token-ink);
+}
+
+.discover-composer__box {
+  position: relative;
+}
+
+.discover-composer__textarea {
+  width: 100%;
+  padding-right: 2.75rem !important;
+}
+
+.discover-composer__send {
+  position: absolute;
+  right: 0.45rem;
+  bottom: 0.45rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border: 1px solid var(--token-line);
+  border-radius: 999px;
+  background: var(--token-surface-muted);
+  color: var(--token-ink);
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.discover-composer__send:hover:not(:disabled) {
+  border-color: var(--token-gilt);
+  background: var(--token-gilt-soft);
+}
+
+.discover-composer__send:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.discover-composer__send:focus-visible {
+  outline: 2px solid var(--token-brand);
+  outline-offset: 2px;
+}
+
 /*
  * 12-column bento grid (aligned breakpoints — see design-system/safari-os-web/MASTER.md).
  */

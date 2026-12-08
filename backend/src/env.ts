@@ -91,6 +91,8 @@ export interface Env {
   /* Telegram bot (optional; the webhook stays dark until both are set) ------- */
   TELEGRAM_BOT_TOKEN?: string;
   TELEGRAM_WEBHOOK_SECRET?: string;
+  /** Public @username, without secrets. Used to build the Settings deep link. */
+  TELEGRAM_BOT_USERNAME?: string;
 }
 
 export type DataMode = 'local-seed' | 'workpeg';
@@ -136,6 +138,8 @@ export interface Config {
 export interface TelegramConfig {
   readonly botToken: string;
   readonly webhookSecret: string;
+  /** Without the leading @. Null until getMe or TELEGRAM_BOT_USERNAME fills it. */
+  readonly botUsername: string | null;
 }
 
 export interface FlutterwaveConfig {
@@ -268,7 +272,9 @@ export function readTelegramConfig(env: Env): TelegramConfig | null {
   const botToken = nonEmpty(env.TELEGRAM_BOT_TOKEN);
   const webhookSecret = nonEmpty(env.TELEGRAM_WEBHOOK_SECRET);
   if (botToken === null || webhookSecret === null) return null;
-  return { botToken, webhookSecret };
+  const rawUsername = nonEmpty(env.TELEGRAM_BOT_USERNAME);
+  const botUsername = rawUsername === null ? null : rawUsername.replace(/^@/, '');
+  return { botToken, webhookSecret, botUsername };
 }
 
 /** Parses `WORKPEG_INBOUND_KEYS`; malformed JSON yields an empty map (nothing is sent). */

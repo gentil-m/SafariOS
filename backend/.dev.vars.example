@@ -55,3 +55,4 @@ GOOGLE_TOKEN_ENCRYPTION_KEY=<chaine-aleatoire-32-caracteres-minimum>
 # Ils sont déclarés dans wrangler pour que `.dev.vars` soit chargé. Sans les deux, la route reste en 404.
 # TELEGRAM_BOT_TOKEN=
 # TELEGRAM_WEBHOOK_SECRET=
+# TELEGRAM_BOT_USERNAME=

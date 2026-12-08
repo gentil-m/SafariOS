@@ -271,7 +271,7 @@ export function buildIncidentOpenedEvent(summary: string): EventEnvelope {
 
 export interface MockRoute {
   /** `GET`/`POST`. */
-  method: 'GET' | 'POST';
+  method: 'GET' | 'POST' | 'PATCH';
   /** Matched with `pathname.endsWith(path)`; the query string is ignored. */
   path: string;
   /** Body to answer with, or a function called per request. */

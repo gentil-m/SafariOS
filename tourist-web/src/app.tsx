@@ -9,6 +9,7 @@ import { PrivacyPage } from './pages/privacy';
 import { TermsPage } from './pages/terms';
 import { AuthGoogleCallbackPage } from './pages/auth-google-callback';
 import { ChatPage } from './pages/chat';
+import { TripPage } from './pages/trip';
 import { DashboardPage } from './pages/dashboard';
 import { LoginPage } from './pages/login';
 import { MyTripPage } from './pages/my-trip';
@@ -20,6 +21,7 @@ import { OnboardingGooglePage } from './pages/onboarding/google';
 import { OnboardingProfilePage } from './pages/onboarding/profile';
 import { PayPage } from './pages/pay';
 import { QuotePage } from './pages/quote';
+import { SettingsPage } from './pages/settings';
 
 export function AppRoutes() {
   return (
@@ -41,10 +43,12 @@ export function AppRoutes() {
       <Route element={<AppShell />}>
         <Route element={<ProtectedRoute />}>
           <Route index element={<DashboardPage />} />
+          <Route path="trip" element={<TripPage />} />
           <Route path="chat" element={<ChatPage />} />
           <Route path="quote" element={<QuotePage />} />
           <Route path="pay" element={<PayPage />} />
-          <Route path="trip" element={<MyTripPage />} />
+          <Route path="live" element={<MyTripPage />} />
+          <Route path="settings" element={<SettingsPage />} />
           <Route path="*" element={<NotFoundPage />} />
         </Route>
       </Route>

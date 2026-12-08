@@ -22,7 +22,7 @@ export function InvalidLink({ reason }: { reason?: string }) {
         us and we will pick the trip up by hand.
       </p>
       <div className="flex flex-wrap gap-2 pt-1">
-        <Button onClick={() => window.location.assign('/chat')}>Start a new request</Button>
+        <Button onClick={() => window.location.assign('/trip')}>Start a new request</Button>
         <Button variant="secondary" onClick={clear}>
           Forget this trip on this device
         </Button>

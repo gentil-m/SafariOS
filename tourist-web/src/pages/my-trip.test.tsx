@@ -58,7 +58,7 @@ describe('MyTripPage', () => {
   it('shows today’s programme, contacts and a calm "nothing to report" state', async () => {
     installFetchMock(routesWith({ status: 'confirmed' }));
 
-    renderWithProviders(<MyTripPage />, { route: '/trip' });
+    renderWithProviders(<MyTripPage />, { route: '/live' });
 
     expect(await screen.findByText('Today’s programme')).toBeInTheDocument();
     // The step appears twice on purpose: in "today" and in the whole-trip list below it.
@@ -77,7 +77,7 @@ describe('MyTripPage', () => {
   it('surfaces an open incident as an alert at the top of the page', async () => {
     installFetchMock(routesWith({ status: 'confirmed', incidents: [delayIncident] }));
 
-    renderWithProviders(<MyTripPage />, { route: '/trip' });
+    renderWithProviders(<MyTripPage />, { route: '/live' });
 
     expect(await screen.findByText('Flight delay — we are on it')).toBeInTheDocument();
     expect(screen.getByText(/Pick-up moved to 15:20/)).toBeInTheDocument();
@@ -114,7 +114,7 @@ describe('MyTripPage', () => {
       },
     ]);
 
-    renderWithProviders(<MyTripPage />, { route: '/trip' });
+    renderWithProviders(<MyTripPage />, { route: '/live' });
 
     // No reload, no user action: the alert appears because polling invalidated the trip query.
     expect(await screen.findByText('Flight delay — we are on it')).toBeInTheDocument();
@@ -131,7 +131,7 @@ describe('MyTripPage', () => {
       routesWith({ status: 'in_progress', incidents: [{ ...delayIncident, status: 'resolved' }] }),
     );
 
-    renderWithProviders(<MyTripPage />, { route: '/trip' });
+    renderWithProviders(<MyTripPage />, { route: '/live' });
 
     await screen.findByText('Today’s programme');
     expect(screen.queryByText('Flight delay — we are on it')).not.toBeInTheDocument();
@@ -148,7 +148,7 @@ describe('MyTripPage', () => {
       },
     ]);
     const user = userEvent.setup();
-    renderWithProviders(<MyTripPage />, { route: '/trip' });
+    renderWithProviders(<MyTripPage />, { route: '/live' });
 
     await user.type(await screen.findByLabelText('Your question'), 'What time is the pick-up?');
     await user.click(screen.getByRole('button', { name: 'Ask' }));
@@ -178,7 +178,7 @@ describe('MyTripPage', () => {
       }),
     );
 
-    renderWithProviders(<MyTripPage />, { route: '/trip' });
+    renderWithProviders(<MyTripPage />, { route: '/live' });
 
     expect(await screen.findByText('Booked for you')).toBeInTheDocument();
     expect(screen.getByText('Volcano View Lodge (demo) · 1 room')).toBeInTheDocument();
@@ -207,7 +207,7 @@ describe('MyTripPage', () => {
       },
     ]);
 
-    renderWithProviders(<MyTripPage />, { route: '/trip' });
+    renderWithProviders(<MyTripPage />, { route: '/live' });
 
     // Degraded, not dead: the alert asks for a reload and the itinerary below still renders.
     expect(await screen.findByText('Today’s programme is not available')).toBeInTheDocument();
@@ -237,7 +237,7 @@ describe('MyTripPage', () => {
       },
     ]);
 
-    renderWithProviders(<MyTripPage />, { route: '/trip' });
+    renderWithProviders(<MyTripPage />, { route: '/live' });
 
     await waitFor(() => {
       expect(screen.getByText('This link is not valid')).toBeInTheDocument();

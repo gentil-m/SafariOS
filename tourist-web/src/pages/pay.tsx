@@ -135,7 +135,7 @@ export function PayPage() {
     return (
       <EmptyState title="No trip on this device yet">
         <p>Describe your trip first — the deposit comes after you have accepted a quote.</p>
-        <Link className="font-semibold text-brand underline" to="/chat">
+        <Link className="font-semibold text-brand underline" to="/trip">
           Describe my trip →
         </Link>
       </EmptyState>
@@ -210,7 +210,7 @@ export function PayPage() {
             {TRIP_STATUS_LABELS[tripStatus ?? ''] ?? tripStatus} · {String(trip.data.pax)}{' '}
             traveller(s)
           </p>
-          <Button onClick={() => navigate('/trip')}>Open my trip</Button>
+          <Button onClick={() => navigate('/live')}>Open my trip</Button>
         </Card>
       </div>
     );
@@ -505,7 +505,7 @@ function PaymentPending({
         <Button variant="secondary" onClick={onRetry}>
           Start a different payment
         </Button>
-        <Link to="/trip" className="text-sm font-semibold text-brand underline">
+        <Link to="/live" className="text-sm font-semibold text-brand underline">
           Go to my trip
         </Link>
       </div>

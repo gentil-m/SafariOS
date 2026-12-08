@@ -14,14 +14,6 @@ import { backdropForPath } from '../lib/page-backdrops';
 import { PageBackdrop } from './page-backdrop';
 import { Banner } from './ui';
 
-function tabGridClass(count: number): string {
-  if (count <= 2) return 'grid-cols-2';
-  if (count === 3) return 'grid-cols-3';
-  if (count === 4) return 'grid-cols-4';
-  if (count === 5) return 'grid-cols-5';
-  return 'grid-cols-6';
-}
-
 function AccountLinks() {
   const { user, logout } = useAuth();
   if (user === null) {
@@ -72,7 +64,7 @@ export function AppShell() {
   const reachable = useConnection();
   const location = useLocation();
   const items = navItemsForSession(session !== null);
-  const groups = ['command', 'trip', 'finance', 'live'] as const;
+  const groups = ['command', 'trip', 'finance', 'live', 'account'] as const;
 
   const backdrop = backdropForPath(location.pathname);
 
@@ -149,7 +141,9 @@ export function AppShell() {
                   <span className="text-xs font-semibold text-ink-soft lg:hidden">Safari OS</span>
                 </div>
               </div>
-              <StatusStrip />
+              {location.pathname === '/chat' || location.pathname === '/trip' ? null : (
+                <StatusStrip />
+              )}
             </div>
           </GlassChrome>
 
@@ -183,9 +177,9 @@ export function AppShell() {
             aria-label="Main"
             className="fixed inset-x-3 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-30 rounded-[2px] border lg:hidden"
           >
-            <ul className={`grid ${tabGridClass(items.length)}`}>
+            <ul className="flex overflow-x-auto">
               {items.map((item) => (
-                <li key={item.to}>
+                <li key={item.to} className="min-w-[4.5rem] flex-1">
                   <NavLink
                     to={item.to}
                     end={item.to === '/'}

@@ -368,6 +368,11 @@ export class TripService {
     name: string;
     sender: string;
     text: string;
+    email?: string | null;
+    phone?: string | null;
+    country?: string | null;
+    preferences?: string | null;
+    notes?: string | null;
   }): Promise<{ tripRef: string; customerRef: string }> {
     const now = nowIso();
     const tripRef = newTripRef();
@@ -377,11 +382,11 @@ export class TripService {
       updated_at: now,
       source: 'tourist',
       name: input.name,
-      email: null,
-      phone: null,
-      country: null,
-      preferences: null,
-      notes: null,
+      email: input.email ?? null,
+      phone: input.phone ?? null,
+      country: input.country ?? null,
+      preferences: input.preferences ?? null,
+      notes: input.notes ?? null,
       first_source: 'telegram',
     });
     await this.appendRow<TripRow>('trips', {

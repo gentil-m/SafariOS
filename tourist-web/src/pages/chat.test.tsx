@@ -1,7 +1,4 @@
-/**
- * `/chat` is the place conversation. The quote, the trip form and the adjustment composer
- * are not on this page.
- */
+/** `/chat` — AI-only thread (no place field or trip starters). */
 import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
@@ -27,20 +24,17 @@ const discoverReply = {
 };
 
 describe('ChatPage', () => {
-  it('shows a place field above the message and no trip quote', () => {
+  it('has only the message composer (no place field)', () => {
     installFetchMock([]);
     renderWithProviders(<ChatPage />, { route: '/chat' });
 
-    const place = screen.getByPlaceholderText('Kigali');
-    const message = screen.getByPlaceholderText('je veux aller à Kigali');
-    expect(place.compareDocumentPosition(message) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.queryByLabelText('Your trip')).not.toBeInTheDocument();
-    expect(screen.queryByLabelText('Ask for a change')).not.toBeInTheDocument();
-    expect(screen.queryByText(/Quote v/)).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('Kigali')).not.toBeInTheDocument();
+    expect(screen.queryByText('Start with a place and a wish')).not.toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/compagnon/i)).toBeInTheDocument();
     resetFetchMock();
   });
 
-  it('sends the place and answers in the transcript', async () => {
+  it('sends a message and answers in the transcript', async () => {
     installFetchMock([
       {
         method: 'POST',
@@ -59,11 +53,11 @@ describe('ChatPage', () => {
     const user = userEvent.setup();
     renderWithProviders(<ChatPage />, { withSession: false, route: '/chat' });
 
-    await user.type(screen.getByPlaceholderText('Kigali'), 'Kigali');
+    await user.type(screen.getByPlaceholderText(/compagnon/i), 'Bonjour Kigali');
     await user.click(screen.getByRole('button', { name: 'Send' }));
 
     expect(await screen.findByText('Kigali est la capitale du Rwanda.')).toBeInTheDocument();
-    expect(screen.getByText('Kigali')).toBeInTheDocument();
+    expect(screen.getByText('Bonjour Kigali')).toBeInTheDocument();
     resetFetchMock();
   });
 

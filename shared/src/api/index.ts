@@ -11,6 +11,10 @@
  *  - `PUT  /api/auth/onboarding/companion`  onboardingCompanionBodySchema → authUserSchema
  *  - `POST /api/auth/onboarding/finish`     onboardingLegalBodySchema → authUserSchema
  *  - `POST /api/auth/logout`                → logoutResponseSchema
+ *  - `GET  /api/auth/settings`              → clientSettingsSchema
+ *  - `PATCH /api/auth/settings`             clientSettingsPatchSchema → clientSettingsSchema
+ *  - `POST /api/auth/telegram/link`         → telegramLinkResponseSchema
+ *  - `POST /api/auth/telegram/unlink`       → telegramUnlinkResponseSchema
  *  - `POST /api/discover`                   discoverRequestSchema → discoverResponseSchema
  *  - `POST /api/trips/request`              tripRequestBodySchema → tripRequestResponseSchema
  *  - `GET  /api/trips/:ref`                 → tripViewSchema
@@ -36,6 +40,7 @@
  *  - `GET  /ws`                             realtimeQuerySchema → (events.ts envelope stream)
  */
 export * from './auth';
+export * from './settings';
 export * from './onboarding';
 export * from './common';
 export * from './discover';

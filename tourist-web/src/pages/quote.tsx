@@ -42,7 +42,7 @@ export function QuotePage() {
           Start by describing the trip you want — the quote appears here as soon as the planner has
           priced it.
         </p>
-        <Link className="font-semibold text-brand underline" to="/chat">
+        <Link className="font-semibold text-brand underline" to="/trip">
           Describe my trip →
         </Link>
       </EmptyState>
@@ -205,7 +205,7 @@ function QuotePanel({
           <Link to="/chat" className="font-semibold text-brand underline">
             Ask for a change
           </Link>
-          <Link to="/trip" className="font-semibold text-brand underline">
+          <Link to="/live" className="font-semibold text-brand underline">
             My trip
           </Link>
         </div>
