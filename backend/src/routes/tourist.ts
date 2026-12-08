@@ -14,6 +14,8 @@ import {
   assistantQuestionBodySchema,
   type CreatePaymentResponse,
   createPaymentBodySchema,
+  discoverRequestSchema,
+  discoverResponseSchema,
   flutterwaveWebhookSchema,
   type TripRequestBody,
   todayProgrammeSchema,
@@ -32,6 +34,36 @@ import { answerQuestion } from '../services/trips/assistant';
 import { validationHook } from './validation';
 
 export const touristRoutes = new Hono<AppEnv>();
+
+const discoverHits = new Map<string, number[]>();
+
+function allowDiscover(ip: string): boolean {
+  const now = Date.now();
+  const recent = (discoverHits.get(ip) ?? []).filter((at) => now - at < 60_000);
+  if (recent.length >= 10) {
+    discoverHits.set(ip, recent);
+    return false;
+  }
+  recent.push(now);
+  discoverHits.set(ip, recent);
+  return true;
+}
+
+/* ------------------------------------------------------------------------- */
+/* POST /api/discover                                                        */
+/* ------------------------------------------------------------------------- */
+
+touristRoutes.post(
+  '/discover',
+  zValidator('json', discoverRequestSchema, validationHook),
+  async (c) => {
+    const ip = c.req.header('cf-connecting-ip') ?? 'local';
+    if (!allowDiscover(ip)) throw ApiError.rateLimited('Too many place lookups. Wait a minute.');
+    const body = c.req.valid('json');
+    const outcome = await c.var.services.discover.discover(body);
+    return c.json(discoverResponseSchema.parse(outcome));
+  },
+);
 
 /* ------------------------------------------------------------------------- */
 /* POST /api/trips/request                                                   */

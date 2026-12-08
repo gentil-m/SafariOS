@@ -5,13 +5,13 @@
  * configuration arrives as bindings; the host maps them onto `BedrockConfig` (production) or
  * `OpenRouterConfig` (legacy tests) and passes them in.
  *
- * Production uses Amazon Bedrock Converse with **Mistral models only** (`BEDROCK_MODEL_ID`).
+ * Production uses Amazon Bedrock Converse (`BEDROCK_MODEL_ID`): xAI Grok (default) or Mistral.
  */
 
 /** Per-LLM-call timeout: 45 s (prompt.md §4). */
 export const LLM_TIMEOUT_MS = 45_000;
 /** Maximum tool-calling iterations of one agent run (prompt.md §4). */
-export const MAX_TOOL_ITERATIONS = 6;
+export const MAX_TOOL_ITERATIONS = 8;
 /** Retries after a timeout, before switching to the fallback model (prompt.md §4). */
 export const LLM_TIMEOUT_RETRIES = 1;
 /** Upper bound on a `Retry-After` wait: the demo must never stall for minutes. */
@@ -20,16 +20,22 @@ export const RETRY_AFTER_MAX_MS = 2_000;
 /** Default OpenRouter gateway root; `POST {baseUrl}/chat/completions`. */
 export const DEFAULT_OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1';
 
-/** Default Bedrock region — Paris is the closest EU region with Mistral Large (measured for Kigali). */
-export const DEFAULT_AWS_REGION = 'eu-west-3';
+/**
+ * Default Bedrock region for xAI Grok cross-Region inference profiles on `bedrock-runtime`
+ * (`global.xai.grok-*`, `us.xai.grok-*`).
+ */
+export const DEFAULT_AWS_REGION = 'us-east-1';
+
+/** Default fallback profile when the primary model is throttled (optional `BEDROCK_MODEL_ID_FALLBACK`). */
+export const DEFAULT_BEDROCK_FALLBACK_MODEL_ID = 'global.xai.grok-4.3';
 
 /**
- * Default primary model: Mistral Large (`mistral.mistral-large-2402-v1:0`), Converse + client-side
- * tool use on `bedrock-runtime` (32K context, 4K max output — see model card).
- * @see https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-mistral-ai-mistral-large.html
- * @see https://docs.aws.amazon.com/bedrock/latest/userguide/tool-use.html
+ * Default primary model: xAI Grok 4.7 via global inference profile — Converse + tool use.
+ * @see https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-xai-grok-4-7.html
  */
-export const DEFAULT_BEDROCK_MODEL_ID = 'mistral.mistral-large-2402-v1:0';
+export const DEFAULT_BEDROCK_MODEL_ID = 'global.xai.grok-4.7';
+
+export type BedrockReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh';
 
 export interface BedrockConfig {
   readonly region: string;
@@ -44,17 +50,48 @@ export interface BedrockConfig {
   readonly maxLlmCallsPerRun: number;
   readonly retryAfterMaxMs: number;
   readonly temperature: number;
+  /** xAI Grok on Converse: `additionalModelRequestFields.reasoning_effort`. `null` = omit (Mistral). */
+  readonly reasoningEffort: BedrockReasoningEffort | null;
+  readonly maxOutputTokens: number;
 }
 
 export type BedrockConfigReadResult =
   | { readonly ok: true; readonly config: BedrockConfig }
   | ConfigReadFailure;
 
-/** `true` when `modelId` is an on-demand Mistral id or an EU (etc.) cross-region inference profile for Mistral. */
+/** `true` when `modelId` is an on-demand Mistral id or a regional Mistral inference profile. */
 export function isMistralBedrockModelId(modelId: string): boolean {
   const id = modelId.trim().toLowerCase();
   if (id.startsWith('mistral.')) return true;
   return /^[a-z]{2}\./.test(id) && id.includes('mistral');
+}
+
+/** `true` when `modelId` is an xAI Grok inference profile or on-demand id supported on Bedrock. */
+export function isGrokBedrockModelId(modelId: string): boolean {
+  const id = modelId.trim().toLowerCase();
+  return id.includes('.xai.grok') || id.startsWith('xai.grok');
+}
+
+/** Production-allowed Bedrock model ids (Grok or Mistral). */
+export function isAllowedBedrockModelId(modelId: string): boolean {
+  return isGrokBedrockModelId(modelId) || isMistralBedrockModelId(modelId);
+}
+
+function parseReasoningEffort(raw: string | null): BedrockReasoningEffort | null {
+  if (raw === null) return null;
+  const normalised = raw.trim().toLowerCase();
+  if (normalised === 'low' || normalised === 'medium' || normalised === 'high' || normalised === 'xhigh') {
+    return normalised;
+  }
+  return null;
+}
+
+function defaultMaxOutputTokens(modelId: string): number {
+  return isMistralBedrockModelId(modelId) ? 4_096 : 8_192;
+}
+
+function defaultReasoningEffort(modelId: string): BedrockReasoningEffort | null {
+  return isGrokBedrockModelId(modelId) ? 'high' : null;
 }
 
 export interface ReadBedrockOptions {
@@ -65,7 +102,7 @@ export interface ReadBedrockOptions {
 }
 
 /**
- * Maps an environment-like record onto `BedrockConfig`. Requires a Mistral model id and either a
+ * Maps an environment-like record onto `BedrockConfig`. Requires a supported model id and either a
  * Bedrock API key bearer token or IAM access keys for SigV4.
  */
 export function readBedrockConfig(
@@ -76,18 +113,18 @@ export function readBedrockConfig(
   const model = readString(source, 'BEDROCK_MODEL_ID') ?? DEFAULT_BEDROCK_MODEL_ID;
   const fallbackRaw = readString(source, 'BEDROCK_MODEL_ID_FALLBACK');
 
-  if (!isMistralBedrockModelId(model)) {
+  if (!isAllowedBedrockModelId(model)) {
     return {
       ok: false,
       missing: ['BEDROCK_MODEL_ID'],
-      message: `BEDROCK_MODEL_ID must be a Mistral on-demand id (mistral.*) or a regional Mistral inference profile; got "${model}".`,
+      message: `BEDROCK_MODEL_ID must be an xAI Grok profile (e.g. global.xai.grok-4.7) or a Mistral on-demand / inference id; got "${model}".`,
     };
   }
-  if (fallbackRaw !== null && !isMistralBedrockModelId(fallbackRaw)) {
+  if (fallbackRaw !== null && !isAllowedBedrockModelId(fallbackRaw)) {
     return {
       ok: false,
       missing: ['BEDROCK_MODEL_ID_FALLBACK'],
-      message: `BEDROCK_MODEL_ID_FALLBACK must be a Mistral model id when set; got "${fallbackRaw}".`,
+      message: `BEDROCK_MODEL_ID_FALLBACK must be a supported Grok or Mistral model id when set; got "${fallbackRaw}".`,
     };
   }
 
@@ -108,6 +145,15 @@ export function readBedrockConfig(
   }
 
   const fallbackModel = fallbackRaw === null || fallbackRaw === model ? null : fallbackRaw;
+  const maxOutputRaw = readString(source, 'BEDROCK_MAX_OUTPUT_TOKENS');
+  const maxOutputParsed =
+    maxOutputRaw === null ? null : Number.parseInt(maxOutputRaw, 10);
+  const maxOutputTokens =
+    maxOutputParsed !== null && Number.isInteger(maxOutputParsed) && maxOutputParsed > 0
+      ? maxOutputParsed
+      : defaultMaxOutputTokens(model);
+  const reasoningRaw = parseReasoningEffort(readString(source, 'BEDROCK_REASONING_EFFORT'));
+  const reasoningEffort = reasoningRaw ?? defaultReasoningEffort(model);
 
   return {
     ok: true,
@@ -124,6 +170,8 @@ export function readBedrockConfig(
       maxLlmCallsPerRun: options.maxLlmCallsPerRun ?? MAX_TOOL_ITERATIONS + 2,
       retryAfterMaxMs: RETRY_AFTER_MAX_MS,
       temperature: options.temperature ?? 0.2,
+      reasoningEffort,
+      maxOutputTokens,
     },
   };
 }

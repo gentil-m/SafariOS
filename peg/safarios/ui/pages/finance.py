@@ -375,7 +375,7 @@ class FinancePage(App):
         try:
             await workpeg.add_row(self.tables.get("payments", ""),
                                   {"data": data, "position": clock.now()})
-            await self.settle_invoice(invoice)
+            await self.settle_invoice(self.pay_invoice, self.as_cents(self.pay_amount))
             toast("Payment recorded", kind="success")
             self.pay_open = False
             await self.load()
@@ -383,19 +383,32 @@ class FinancePage(App):
             self.pay_error = e.message
         self.pay_saving = False
 
-    async def settle_invoice(self, invoice):
-        """Move the invoice to `paid` when the payments now cover it.
+    async def paid_of_invoice(self, invoice_ref):
+        uuid = self.tables.get("payments", "")
+        if uuid == "":
+            return 0
+        rows = await workpeg.get_rows(uuid, limit=LIMIT)
+        total = 0
+        for row in rows:
+            if row["data"].get("invoice_ref", "") != invoice_ref:
+                pass
+            elif row["data"].get("status", "") == "succeeded":
+                total = total + row["data"].get("amount_usd", 0)
+        return total
 
-        Read-modify-write on the invoice row: copy every column, change the
-        status, send it all back.
-        """
+    async def settle_invoice(self, invoice_ref, extra_cents):
+        """Mark the invoice paid only after re-reading it and totalling payments."""
+        inv_uuid = self.tables.get("invoices", "")
+        if inv_uuid == "":
+            return
+        inv_rows = await workpeg.get_rows(inv_uuid, limit=LIMIT)
+        invoice = next((r for r in inv_rows
+                        if r["data"].get("ref", "") == invoice_ref), None)
         if invoice is None:
             return
-        paid = self.paid_of(self.pay_invoice) + self.as_cents(self.pay_amount)
+        paid = await self.paid_of_invoice(invoice_ref) + extra_cents
         amount = invoice["data"].get("amount_usd", 0)
         if paid < amount:
-            return
-        if self.tables.get("invoices", "") == "":
             return
         data = {}
         for key in invoice["data"]:
@@ -403,11 +416,9 @@ class FinancePage(App):
         data["status"] = "paid"
         data["updated_at"] = self.now_iso()
         try:
-            await workpeg.update_row(self.tables.get("invoices", ""),
-                                     invoice["id"], {"data": data})
-        except Exception as e:
-            toast("The invoice status could not be updated: " + e.message,
-                  kind="warning")
+            await workpeg.update_row(inv_uuid, invoice["id"], {"data": data})
+        except Exception:
+            toast("The invoice status could not be updated.", kind="warning")
 
     def payment_button(self):
         if self.pay_saving:

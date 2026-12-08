@@ -16,15 +16,15 @@ Three things here are load-bearing and none of them may be "improved" back:
 """
 from workpeg.ui import ( App, Button, Column, Expanded, Icon, Input, Modal,
     Padding, Row, Spacer, State, Tab, Table, TableCell, TableHeader, TableRow,
-    Tabs, Text, TextInput, copy, http, on_table_change, set_title, store,
+    Tabs, Text, TextInput, http, on_table_change, set_title, store,
     toast, workpeg,
 )
 
 from components import (
-    ErrorNote, HelpNote, KeyPanel, LoadingState, PageHeader, Section,
+    ErrorNote, HelpNote, LoadingState, PageHeader, Section,
 )
-from generated.seed import SeedData
-
+BACKEND_URL = "http://localhost:8787"
+SYNC_TOKEN = "dev-sync-change-me"
 LIMIT = 1000
 
 # The table namespace every table of this Peg is created with (the Admin page's
@@ -43,12 +43,8 @@ class AdminPage(App):
     created_count = State(0)
     create_note = State("")
 
-    key_alias = State("trips")
-    key_secret = State("")
-    key_label = State("")
-    key_list = State([])
-    key_busy = State(False)
-    key_error = State("")
+    inbound_status = State("")
+    inbound_busy = State(False)
 
     sync_rows = State([])
     sync_error = State("")
@@ -63,11 +59,39 @@ class AdminPage(App):
 
     tab = State(0)
 
+    def api_base(self):
+        return BACKEND_URL
+
+    def api_token(self):
+        return SYNC_TOKEN
+
+    def api_ready(self):
+        return BACKEND_URL != "" and SYNC_TOKEN != ""
+
+    def friendly_error(self, message):
+        text = message if message != "" else ""
+        if text == "":
+            return ("Something went wrong. Check your connection and try again.")
+        lower = text.lower()
+        if "http 401" in lower or "http 403" in lower:
+            return "You do not have permission for this action."
+        if "http 404" in lower:
+            return "The server could not find that resource."
+        if "http 409" in lower:
+            return "Another session already handled this item."
+        if "http 4" in lower or "http 5" in lower:
+            return "The server could not complete the request. Try again later."
+        if "lacks the inbound scope" in lower or "page_keys_closed" in lower:
+            return ("Inbound access must be allowed in Workpeg Settings "
+                    "for this business.")
+        return "Something went wrong. Try again or ask an administrator."
+
     async def on_mount(self):
         store.page_title = "Admin"
         set_title("Admin")
         on_table_change(self.changed)
         await self.load()
+        await self.refresh_inbound_status()
 
     async def changed(self, event):
         await self.load()
@@ -82,7 +106,7 @@ class AdminPage(App):
             self.setting_rows = await self.setting_rows_now()
             self.error = ""
         except Exception as e:
-            self.error = e.message
+            self.error = self.friendly_error(e.message)
         self.loading = False
 
     async def setting_rows_now(self):
@@ -99,13 +123,20 @@ class AdminPage(App):
 
     # --- 22 tables ---------------------------------------------------------
 
+    def table_permission(self, alias):
+        if alias == "settings":
+            return "700"
+        if alias in ("invoices", "payments", "quotes", "trajets"):
+            return "740"
+        return "760"
+
     def table_definitions(self):
         return [
             {
                 "name": "Locations",
                 "alias": "locations",
                 "namespace": "safari-os",
-                "permission": "760",
+                "permission": self.table_permission("locations"),
                 "columns": [
                     {"id": "ref", "name": "Ref", "type": "text", "position": 1, "required": True},
                     {"id": "created_at", "name": "Created at", "type": "datetime", "position": 2, "required": True},
@@ -123,7 +154,7 @@ class AdminPage(App):
                 "name": "Trajets (fixed route prices)",
                 "alias": "trajets",
                 "namespace": "safari-os",
-                "permission": "760",
+                "permission": self.table_permission("trajets"),
                 "columns": [
                     {"id": "ref", "name": "Ref", "type": "text", "position": 1, "required": True},
                     {"id": "created_at", "name": "Created at", "type": "datetime", "position": 2, "required": True},
@@ -143,7 +174,7 @@ class AdminPage(App):
                 "name": "Parks",
                 "alias": "parks",
                 "namespace": "safari-os",
-                "permission": "760",
+                "permission": self.table_permission("parks"),
                 "columns": [
                     {"id": "ref", "name": "Ref", "type": "text", "position": 1, "required": True},
                     {"id": "created_at", "name": "Created at", "type": "datetime", "position": 2, "required": True},
@@ -161,7 +192,7 @@ class AdminPage(App):
                 "name": "Permit types (RDB)",
                 "alias": "permit_types",
                 "namespace": "safari-os",
-                "permission": "760",
+                "permission": self.table_permission("permit_types"),
                 "columns": [
                     {"id": "ref", "name": "Ref", "type": "text", "position": 1, "required": True},
                     {"id": "created_at", "name": "Created at", "type": "datetime", "position": 2, "required": True},
@@ -179,7 +210,7 @@ class AdminPage(App):
                 "name": "Permit inventory",
                 "alias": "permit_inventory",
                 "namespace": "safari-os",
-                "permission": "760",
+                "permission": self.table_permission("permit_inventory"),
                 "columns": [
                     {"id": "ref", "name": "Ref", "type": "text", "position": 1, "required": True},
                     {"id": "created_at", "name": "Created at", "type": "datetime", "position": 2, "required": True},
@@ -196,7 +227,7 @@ class AdminPage(App):
                 "name": "Activities",
                 "alias": "activities",
                 "namespace": "safari-os",
-                "permission": "760",
+                "permission": self.table_permission("activities"),
                 "columns": [
                     {"id": "ref", "name": "Ref", "type": "text", "position": 1, "required": True},
                     {"id": "created_at", "name": "Created at", "type": "datetime", "position": 2, "required": True},
@@ -216,7 +247,7 @@ class AdminPage(App):
                 "name": "Accommodations",
                 "alias": "accommodations",
                 "namespace": "safari-os",
-                "permission": "760",
+                "permission": self.table_permission("accommodations"),
                 "columns": [
                     {"id": "ref", "name": "Ref", "type": "text", "position": 1, "required": True},
                     {"id": "created_at", "name": "Created at", "type": "datetime", "position": 2, "required": True},
@@ -236,7 +267,7 @@ class AdminPage(App):
                 "name": "Vehicles",
                 "alias": "vehicles",
                 "namespace": "safari-os",
-                "permission": "760",
+                "permission": self.table_permission("vehicles"),
                 "columns": [
                     {"id": "ref", "name": "Ref", "type": "text", "position": 1, "required": True},
                     {"id": "created_at", "name": "Created at", "type": "datetime", "position": 2, "required": True},
@@ -254,7 +285,7 @@ class AdminPage(App):
                 "name": "Drivers",
                 "alias": "drivers",
                 "namespace": "safari-os",
-                "permission": "760",
+                "permission": self.table_permission("drivers"),
                 "columns": [
                     {"id": "ref", "name": "Ref", "type": "text", "position": 1, "required": True},
                     {"id": "created_at", "name": "Created at", "type": "datetime", "position": 2, "required": True},
@@ -271,7 +302,7 @@ class AdminPage(App):
                 "name": "Guides",
                 "alias": "guides",
                 "namespace": "safari-os",
-                "permission": "760",
+                "permission": self.table_permission("guides"),
                 "columns": [
                     {"id": "ref", "name": "Ref", "type": "text", "position": 1, "required": True},
                     {"id": "created_at", "name": "Created at", "type": "datetime", "position": 2, "required": True},
@@ -290,7 +321,7 @@ class AdminPage(App):
                 "name": "Customers",
                 "alias": "customers",
                 "namespace": "safari-os",
-                "permission": "760",
+                "permission": self.table_permission("customers"),
                 "columns": [
                     {"id": "ref", "name": "Ref", "type": "text", "position": 1, "required": True},
                     {"id": "created_at", "name": "Created at", "type": "datetime", "position": 2, "required": True},
@@ -309,7 +340,7 @@ class AdminPage(App):
                 "name": "Trips",
                 "alias": "trips",
                 "namespace": "safari-os",
-                "permission": "760",
+                "permission": self.table_permission("trips"),
                 "columns": [
                     {"id": "ref", "name": "Ref", "type": "text", "position": 1, "required": True},
                     {"id": "created_at", "name": "Created at", "type": "datetime", "position": 2, "required": True},
@@ -334,7 +365,7 @@ class AdminPage(App):
                 "name": "Trip steps",
                 "alias": "trip_steps",
                 "namespace": "safari-os",
-                "permission": "760",
+                "permission": self.table_permission("trip_steps"),
                 "columns": [
                     {"id": "ref", "name": "Ref", "type": "text", "position": 1, "required": True},
                     {"id": "created_at", "name": "Created at", "type": "datetime", "position": 2, "required": True},
@@ -360,7 +391,7 @@ class AdminPage(App):
                 "name": "Quotes",
                 "alias": "quotes",
                 "namespace": "safari-os",
-                "permission": "760",
+                "permission": self.table_permission("quotes"),
                 "columns": [
                     {"id": "ref", "name": "Ref", "type": "text", "position": 1, "required": True},
                     {"id": "created_at", "name": "Created at", "type": "datetime", "position": 2, "required": True},
@@ -383,7 +414,7 @@ class AdminPage(App):
                 "name": "Bookings",
                 "alias": "bookings",
                 "namespace": "safari-os",
-                "permission": "760",
+                "permission": self.table_permission("bookings"),
                 "columns": [
                     {"id": "ref", "name": "Ref", "type": "text", "position": 1, "required": True},
                     {"id": "created_at", "name": "Created at", "type": "datetime", "position": 2, "required": True},
@@ -404,7 +435,7 @@ class AdminPage(App):
                 "name": "Invoices",
                 "alias": "invoices",
                 "namespace": "safari-os",
-                "permission": "760",
+                "permission": self.table_permission("invoices"),
                 "columns": [
                     {"id": "ref", "name": "Ref", "type": "text", "position": 1, "required": True},
                     {"id": "created_at", "name": "Created at", "type": "datetime", "position": 2, "required": True},
@@ -422,7 +453,7 @@ class AdminPage(App):
                 "name": "Payments",
                 "alias": "payments",
                 "namespace": "safari-os",
-                "permission": "760",
+                "permission": self.table_permission("payments"),
                 "columns": [
                     {"id": "ref", "name": "Ref", "type": "text", "position": 1, "required": True},
                     {"id": "created_at", "name": "Created at", "type": "datetime", "position": 2, "required": True},
@@ -441,7 +472,7 @@ class AdminPage(App):
                 "name": "Channel messages",
                 "alias": "channel_messages",
                 "namespace": "safari-os",
-                "permission": "760",
+                "permission": self.table_permission("channel_messages"),
                 "columns": [
                     {"id": "ref", "name": "Ref", "type": "text", "position": 1, "required": True},
                     {"id": "created_at", "name": "Created at", "type": "datetime", "position": 2, "required": True},
@@ -459,7 +490,7 @@ class AdminPage(App):
                 "name": "Incidents",
                 "alias": "incidents",
                 "namespace": "safari-os",
-                "permission": "760",
+                "permission": self.table_permission("incidents"),
                 "columns": [
                     {"id": "ref", "name": "Ref", "type": "text", "position": 1, "required": True},
                     {"id": "created_at", "name": "Created at", "type": "datetime", "position": 2, "required": True},
@@ -476,7 +507,7 @@ class AdminPage(App):
                 "name": "Agent orders",
                 "alias": "agent_orders",
                 "namespace": "safari-os",
-                "permission": "760",
+                "permission": self.table_permission("agent_orders"),
                 "columns": [
                     {"id": "ref", "name": "Ref", "type": "text", "position": 1, "required": True},
                     {"id": "created_at", "name": "Created at", "type": "datetime", "position": 2, "required": True},
@@ -499,7 +530,7 @@ class AdminPage(App):
                 "name": "Agent logs",
                 "alias": "agent_logs",
                 "namespace": "safari-os",
-                "permission": "760",
+                "permission": self.table_permission("agent_logs"),
                 "columns": [
                     {"id": "ref", "name": "Ref", "type": "text", "position": 1, "required": True},
                     {"id": "created_at", "name": "Created at", "type": "datetime", "position": 2, "required": True},
@@ -519,7 +550,7 @@ class AdminPage(App):
                 "name": "Settings",
                 "alias": "settings",
                 "namespace": "safari-os",
-                "permission": "760",
+                "permission": self.table_permission("settings"),
                 "columns": [
                     {"id": "ref", "name": "Ref", "type": "text", "position": 1, "required": True},
                     {"id": "created_at", "name": "Created at", "type": "datetime", "position": 2, "required": True},
@@ -537,6 +568,17 @@ class AdminPage(App):
         self.creating = True
         self.create_note = ""
         try:
+            role = ""
+            try:
+                me = await workpeg.get_protected(
+                    "/v1/businesses/" + store.business + "/staff/me/")
+                role = me.get("role", "")
+            except Exception:
+                role = ""
+            if role != "owner":
+                toast("Only the business owner can create tables.", kind="danger")
+                self.creating = False
+                return
             found = await workpeg.get_tables(NAMESPACE)
             by_alias = {}
             for table in found:
@@ -559,9 +601,11 @@ class AdminPage(App):
                 self.create_note = f"Created {made} table(s)."
             toast(self.create_note, kind="success")
             await self.load()
+            await self.refresh_inbound_status()
         except Exception as e:
-            self.error = e.message
-            toast(e.message, kind="danger")
+            msg = self.friendly_error(e.message)
+            self.error = msg
+            toast(msg, kind="danger")
         self.creating = False
 
     def alias_list(self):
@@ -571,88 +615,47 @@ class AdminPage(App):
             names.append(spec["alias"])
         return names
 
-    # --- inbound keys ------------------------------------------------------
+    # --- inbound permission ------------------------------------------------
 
-    def set_key_alias(self, value):
-        self.key_alias = value
-        self.key_list = []
-
-    async def mint_key(self):
-        if self.key_busy:
+    async def connect_inbound(self):
+        if self.inbound_busy:
             return
-        if self.tables.get(self.key_alias, "") == "":
-            self.key_error = ("That table does not exist yet. Run Table setup "
-                              "first.")
-            return
-        self.key_busy = True
-        self.key_error = ""
-        try:
-            made = await workpeg.create_inbound_key(
-                self.tables.get(self.key_alias, ""),
-                "backend-" + self.key_alias,
-            )
-            self.key_secret = made["key"]
-            self.key_label = self.key_alias
-            toast("Inbound key created — it is shown once", kind="success")
-        except Exception as e:
-            self.key_secret = ""
-            self.key_error = self.scope_hint(e.message)
-        self.key_busy = False
+        self.inbound_busy = True
+        outcome = await workpeg.request_permission("agent_writes")
+        if outcome == "allowed":
+            self.inbound_status = (
+                "Allowed. The backend receives its inbound key automatically.")
+            toast("Inbound access allowed", kind="success")
+        elif outcome == "denied":
+            self.inbound_status = (
+                "Denied. Change this under Workpeg Settings → Permissions.")
+        elif outcome == "needs_admin":
+            self.inbound_status = (
+                "Ask an owner or admin to allow inbound access.")
+        elif outcome == "dismissed":
+            self.inbound_status = "Not now — try again later or use Settings."
+        else:
+            self.inbound_status = (
+                "Unavailable on this page. Use Settings → Permissions.")
+        self.inbound_busy = False
 
-    def scope_hint(self, message):
-        if message == "":
-            return ("The platform refused to create the key. Workpeg must grant "
-                    "the inbound scope to this business before keys can be "
-                    "minted; the declaration in workpeg.json is only half of it.")
-        return (message + " — if this is a 403, Workpeg has to grant the "
-                "inbound scope to the business before keys can be minted.")
-
-    async def list_keys(self):
-        if self.tables.get(self.key_alias, "") == "":
-            self.key_error = "That table does not exist yet."
-            return
-        try:
-            self.key_list = await workpeg.get_inbound_keys(
-                self.tables.get(self.key_alias, ""))
-            self.key_error = ""
-        except Exception as e:
-            self.key_error = self.scope_hint(e.message)
-
-    async def revoke_key(self, key_id, label):
-        try:
-            await workpeg.revoke_inbound_key(self.tables.get(self.key_alias, ""),
-                                             key_id)
-            toast(f"Key {label} revoked", kind="success")
-            await self.list_keys()
-        except Exception as e:
-            self.key_error = e.message
-
-    def hide_key(self):
-        self.key_secret = ""
-
-    def copy_key(self):
-        copy(self.key_secret)
-        toast("Key copied to the clipboard", kind="success")
-
-    def inbound_choices(self):
-        choices = []
-        for alias in self.inbound_alias_list():
-            choices.append({"value": alias, "label": alias})
-        return choices
-
-    def inbound_alias_list(self):
-        return [
-            "trips", "customers", "quotes", "bookings", "invoices",
-            "payments", "channel_messages", "incidents", "agent_orders",
-            "agent_logs", "trip_steps",
-        ]
+    async def refresh_inbound_status(self):
+        status = await workpeg.permission_status("agent_writes")
+        if status == "allowed":
+            self.inbound_status = "Allowed for this business."
+        elif status == "denied":
+            self.inbound_status = "Denied."
+        elif status == "not_set":
+            self.inbound_status = "Not allowed yet."
+        else:
+            self.inbound_status = ""
 
     # --- settings ----------------------------------------------------------
 
     def editable_setting_keys(self):
         return [
             "margin_pct", "tax_pct", "deposit_pct",
-            "auto_apply_low_risk_orders", "max_driving_minutes_per_day",
+            "max_driving_minutes_per_day",
             "early_trek_before",
         ]
 
@@ -663,16 +666,10 @@ class AdminPage(App):
             return "Tax / VAT (percent)"
         elif key == "deposit_pct":
             return "Deposit (percent)"
-        elif key == "auto_apply_low_risk_orders":
-            return "Auto-apply low-risk agent orders"
         elif key == "max_driving_minutes_per_day":
             return "Max driving minutes per day"
         elif key == "early_trek_before":
             return "Early trek before"
-        elif key == "backend_url":
-            return "Backend URL"
-        elif key == "sync_token":
-            return "Sync token"
         else:
             return key
 
@@ -701,7 +698,7 @@ class AdminPage(App):
         row = next((r for r in self.setting_rows
                     if r["data"].get("key", "") == self.setting_key), None)
         if row is None:
-            toast("That setting is not in the table yet — load the demo data "
+            toast("That setting is not in the table yet — create the tables "
                   "first.", kind="danger")
             return
         # Read-modify-write: copy every column, change `value`, send it all.
@@ -728,17 +725,17 @@ class AdminPage(App):
     # --- sync --------------------------------------------------------------
 
     def backend(self):
-        return self.setting_value("backend_url")
+        return self.api_base()
 
     def token(self):
-        return self.setting_value("sync_token")
+        return self.api_token()
 
     async def check_sync(self):
         if self.syncing:
             return
-        if self.backend() == "":
-            self.sync_error = ("No backend_url in the settings table yet. Set "
-                               "it below, then check again.")
+        if not self.api_ready():
+            self.sync_error = (
+                "Backend URL or sync token is not configured in this Peg build.")
             return
         self.syncing = True
         self.sync_error = ""
@@ -777,15 +774,10 @@ class AdminPage(App):
         """
         if self.pushing or self.syncing:
             return
-        if self.backend() == "":
+        if not self.api_ready():
             self.push_note = ""
-            self.sync_error = ("No backend_url in the settings table yet. Set it in Settings, "
-                               "then push again.")
-            return
-        if self.token() == "":
-            self.push_note = ""
-            self.sync_error = ("No sync_token in the settings table yet. It must match the "
-                               "Worker SYNC_TOKEN secret.")
+            self.sync_error = (
+                "Set BACKEND_URL and SYNC_TOKEN in config.py before pushing.")
             return
         self.pushing = True
         self.push_note = ""
@@ -830,7 +822,7 @@ class AdminPage(App):
             Column(
                 PageHeader(
                     "Admin",
-                    "Tables, demo data, inbound keys, settings and sync.",
+                    "Tables, operator settings, backend sync and inbound access.",
                     Button("Refresh", variant="outline-gray", icon="refresh",
                            on_click=self.retry),
                 ),
@@ -847,8 +839,7 @@ class AdminPage(App):
             return Column(
                 ErrorNote(self.error),
                 Tabs(
-                    Tab("Tables and demo data", self.setup_tab()),
-                    Tab("Inbound keys", self.keys_tab()),
+                    Tab("Tables", self.setup_tab()),
                     Tab("Settings", self.settings_tab()),
                     Tab("Sync status", self.sync_tab()),
                     value=self.tab, on_change=self.set_tab,
@@ -861,8 +852,8 @@ class AdminPage(App):
         return Column(
             Section(
                 "Table setup",
-                "Creates the 22 tables this Peg needs, skipping any that already "
-                "exist. Running it twice changes nothing.",
+                "Creates the 22 tables this Peg needs (owner only), skipping any "
+                "that already exist.",
                 Column(
                     Row(
                         Text(f"{len(self.found)} tables in this business",
@@ -878,14 +869,6 @@ class AdminPage(App):
                              "silently."),
                     gap=16,
                 ),
-            ),
-            Section(
-                "Demo data",
-                "Loads the Rwanda demo dataset from seed-data: 10 locations, 22 "
-                "route prices, 8 trips, 64 steps, invoices, payments, incidents "
-                "and agent logs. Every row is matched by its ref, so a second "
-                "load adds only what is missing.",
-                SeedData(),
             ),
             Section(
                 "Table inventory",
@@ -923,149 +906,15 @@ class AdminPage(App):
                 gap=8, align="center",
             )
 
-    def keys_tab(self):
-        return Column(
-            Section(
-                "Inbound keys",
-                "A write-only key lets the backend ADD rows to one table, and do "
-                "nothing else. Eleven tables need one; the backend keeps them in "
-                "its secret store.",
-                Column(
-                    ErrorNote(self.key_error),
-                    Row(
-                        Input(
-                            TextInput(value=self.key_alias,
-                                      on_change=self.set_key_alias),
-                            label="Table alias",
-                            hint="trips, bookings, invoices…",
-                        ),
-                        Spacer(),
-                        self.mint_button(),
-                        Button("List keys", variant="outline-gray",
-                               icon="list", on_click=self.list_keys),
-                        gap=8, align="end",
-                    ),
-                    HelpNote("Minting a key needs the inbound scope, declared "
-                             "once in workpeg.json and granted to this business "
-                             "by Workpeg. Without the grant the platform answers "
-                             "403 and no key exists."),
-                    gap=16,
-                ),
-            ),
-            self.key_panel(),
-            Section(
-                "The eleven tables that need a key",
-                "One per table the backend writes into. Workpeg allows at most 20 "
-                "keys on a table.",
-                Column(
-                    *[self.key_line(alias) for alias in self.inbound_alias_list()],
-                    gap=8,
-                ),
-            ),
-            Section(
-                "Existing keys for this table",
-                "A key's secret is never shown again — only its name, its dates "
-                "and its use count.",
-                Column(
-                    *[self.key_row(row) for row in self.key_list],
-                    Text("Press 'List keys' to read them.", variant="muted",
-                         visible=len(self.key_list) == 0),
-                    gap=8,
-                ),
-            ),
-            gap=24,
-        )
-
-    def mint_button(self):
-        if self.key_busy:
-            return Button("Minting...", disabled=True)
-        else:
-            return Button("Create key", icon="key", on_click=self.mint_key)
-
-    def key_panel(self):
-        if self.key_secret == "":
-            return HelpNote("A key is shown once, right here, the moment it is "
-                            "created. Nothing in this page keeps it afterwards.")
-        else:
-            return KeyPanel(self.key_label, self.key_secret,
-                            self.hide_key, self.copy_key)
-
-    def key_line(self, alias):
-        if self.tables.get(alias, "") == "":
-            return Row(
-                Icon("x", size=16),
-                Text(alias),
-                Spacer(),
-                Text("no table yet", variant="muted"),
-                gap=8, align="center",
-            )
-        else:
-            return Row(
-                Icon("key", size=16),
-                Text(alias),
-                Spacer(),
-                Button("Mint", variant="ghost-gray",
-                       on_click=lambda: self.mint_for(alias)),
-                gap=8, align="center",
-            )
-
-    def mint_for(self, alias):
-        self.key_alias = alias
-        self.key_list = []
-
-    def key_row(self, row):
-        return Row(
-            Icon("key", size=16),
-            Expanded(
-                Column(
-                    Text(row.get("name", "")),
-                    Text("Created " + row.get("created_at", "")[:10]
-                         + " · used " + f"{row.get('uses', 0)}" + " time(s)",
-                         variant="caption"),
-                    gap=4,
-                ),
-            ),
-            Button("Revoke", variant="ghost-gray", error=True,
-                   on_click=lambda: self.revoke_key(row.get("id", ""),
-                                                    row.get("name", ""))),
-            gap=16, align="center",
-        )
-
     def settings_tab(self):
         return Column(
             Section(
                 "Operator settings",
-                "The numbers the quote uses, and the two addresses the Peg talks "
-                "to. Stored in the settings table, so nothing here is compiled "
-                "into the page.",
+                "Pricing and planner limits stored in the settings table.",
                 Column(
                     *[self.setting_line(key)
                       for key in self.editable_setting_keys()],
                     gap=12,
-                ),
-            ),
-            Section(
-                "Backend connection",
-                "The Peg calls the Hono backend with these two values. The token "
-                "is compared against the Worker's SYNC_TOKEN secret.",
-                Column(
-                    self.setting_line("backend_url"),
-                    self.setting_line("sync_token"),
-                    gap=12,
-                ),
-            ),
-            Section(
-                "Demo commands",
-                "Three questions the operator assistant answers from these "
-                "tables. Open Workpeg AI and pick a skill, or type them.",
-                Column(
-                    Row(Icon("message-circle", size=16),
-                        Text("who is free tomorrow?"), gap=8, align="center"),
-                    Row(Icon("message-circle", size=16),
-                        Text("remind unpaid invoices"), gap=8, align="center"),
-                    Row(Icon("message-circle", size=16),
-                        Text("weekly report"), gap=8, align="center"),
-                    gap=8,
                 ),
             ),
             gap=24,
@@ -1109,10 +958,23 @@ class AdminPage(App):
     def sync_tab(self):
         return Column(
             Section(
+                "Inbound access for the backend",
+                "Lets the Cloudflare Worker add rows to these tables. Workpeg "
+                "sends the key to the worker; nothing is copied by hand.",
+                Column(
+                    Text(self.inbound_status, variant="muted"),
+                    Row(
+                        Spacer(),
+                        Button("Allow backend writes", icon="key",
+                               on_click=self.connect_inbound),
+                    ),
+                    gap=16,
+                ),
+            ),
+            Section(
                 "Push to backend",
                 "Send a full snapshot of every Workpeg table to the backend read "
-                "replica. Use this after loading demo data, or whenever the Peg "
-                "changed and the agents should see it.",
+                "replica whenever the Peg changed and agents should see it.",
                 Column(
                     HelpNote("This is the honest first version of option-B sync: "
                              "the operator pushes when they choose. Automatic "

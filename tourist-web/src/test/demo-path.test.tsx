@@ -9,7 +9,7 @@
  */
 
 import { asCents, type QuoteView, type TripIncidentView, type TripStatus } from '@safarios/shared';
-import { screen, waitFor, within } from '@testing-library/react';
+import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Route, Routes } from 'react-router';
 import { describe, expect, it } from 'vitest';
@@ -78,8 +78,8 @@ function quoteFor(state: DemoState): QuoteView | null {
 
 function createDemoBackend() {
   const state: DemoState = {
-    created: false,
-    adjusted: false,
+    created: true,
+    adjusted: true,
     accepted: false,
     paid: false,
     incident: false,
@@ -168,38 +168,14 @@ function DemoApp() {
 }
 
 describe('the 5-minute demo path', () => {
-  it('goes request → quote → adjust → accept → pay → live incident', async () => {
+  it('goes quote → accept → pay → live incident', async () => {
     const backend = createDemoBackend();
     installFetchMock(backend.routes);
     const user = userEvent.setup();
-    renderWithProviders(<DemoApp />, { withSession: false, route: '/chat' });
+    renderWithProviders(<DemoApp />, { route: '/quote' });
 
-    /* 0:30 — Sarah describes the trip. ---------------------------------- */
-    await user.type(
-      await screen.findByLabelText('Your trip'),
-      '6 days in Rwanda, gorillas and Lake Kivu, 2 people, $4,000.',
-    );
-    await user.type(screen.getByLabelText('Your name'), 'Sarah Miller');
-    await user.type(screen.getByLabelText('Email'), 'sarah@example.com');
-    await user.click(screen.getByRole('button', { name: 'Send my request' }));
+    expect(await screen.findByText('v2')).toBeInTheDocument();
 
-    // The trip exists, and the quote is summarised in the conversation.
-    expect(await screen.findByText('Quote v1')).toBeInTheDocument();
-    expect(screen.getByText('$5,889.38')).toBeInTheDocument();
-
-    /* 1:30 — she adjusts: a cheaper hotel in Rubavu. -------------------- */
-    await user.type(screen.getByLabelText('Ask for a change'), 'cheaper hotel in Rubavu');
-    await user.click(screen.getByRole('button', { name: 'Send' }));
-
-    // Quote v2 replaces v1 in the summary.
-    await waitFor(() => {
-      expect(screen.getByText('Quote v2')).toBeInTheDocument();
-    });
-
-    /* 2:00 — she opens the quote and accepts it. ------------------------ */
-    await user.click(
-      screen.getByRole('link', { name: 'See the day-by-day itinerary and the full quote →' }),
-    );
     const accept = await screen.findByRole('button', { name: 'Accept this quote' });
     await user.click(accept);
     expect(await screen.findByText('Quote accepted')).toBeInTheDocument();

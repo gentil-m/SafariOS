@@ -7,19 +7,26 @@ React 19 · Vite · TypeScript (strict) · React Router · TanStack Query · Tai
 
 ## Run it
 
-```bash
-# from the repo root
-pnpm install
-pnpm --filter @safarios/tourist-web dev        # http://localhost:5173
-```
-
-The app needs the backend (`backend/`, a Hono Worker). By default it talks to
-`http://localhost:8787`; see `.env.example`.
+From the repo root (npm workspaces):
 
 ```bash
-cp tourist-web/.env.example tourist-web/.env.local   # if you need a different backend
-pnpm --filter @safarios/backend dev                  # in another terminal
+npm install
+npm run dev          # API (wrangler :8787) + web (:5173) together
 ```
+
+Or run them in two terminals:
+
+```bash
+npm run dev:api      # backend — wrangler dev, default http://127.0.0.1:8787
+npm run dev:web      # tourist app — http://localhost:5173
+```
+
+(`pnpm` works too: `pnpm --filter @safarios/backend dev` and `pnpm --filter @safarios/tourist-web dev`.)
+
+**Do not set `VITE_API_BASE_URL` for normal local dev.** Leave `.env.local` empty (see
+`.env.example`): the browser calls same-origin `/api` and `/ws` on port 5173, and Vite proxies them
+to the Worker. Pointing the bundle at `http://localhost:8787` skips the proxy and spams
+`ERR_CONNECTION_REFUSED` when wrangler is not running.
 
 Without a backend the app still renders: every page shows a "we cannot reach Safari OS" banner and
 keeps whatever it already had, instead of flashing empty.

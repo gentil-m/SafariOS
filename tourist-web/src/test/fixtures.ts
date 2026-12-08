@@ -14,6 +14,8 @@ import {
   agentLogsResponseSchema,
   asCents,
   assistantAnswerResponseSchema,
+  type AuthUser,
+  authUserSchema,
   createPaymentResponseSchema,
   type EventEnvelope,
   type QuoteView,
@@ -36,6 +38,22 @@ export const INVOICE_REF = 'inv_01M3TC5HZ80000000000000001';
 export const INCIDENT_REF = 'inc_01M3TC5HZ80000000000000001';
 /** 32+ chars, as `tripTokenSchema` requires. */
 export const TRIP_TOKEN = 'tok_0123456789abcdef0123456789abcdef';
+/** Bearer token used in tests that seed an account session. */
+export const AUTH_TEST_TOKEN = 'jwt-test-token';
+
+export function buildAuthUser(overrides: Partial<AuthUser> = {}): AuthUser {
+  return authUserSchema.parse({
+    accountRef: 'cus_test',
+    email: 'sarah@example.com',
+    fullName: 'Sarah Miller',
+    country: 'RW',
+    phone: null,
+    preferredLanguage: 'en',
+    emailVerified: false,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    ...overrides,
+  });
+}
 
 /* ------------------------------------------------------------------------- */
 /* Fixtures                                                                  */
@@ -244,7 +262,9 @@ export interface MockRoute {
   /** Matched with `pathname.endsWith(path)`; the query string is ignored. */
   path: string;
   /** Body to answer with, or a function called per request. */
-  respond: (body: unknown) => { status?: number; json: unknown };
+  respond: (
+    body: unknown,
+  ) => { status?: number; json: unknown } | Promise<{ status?: number; json: unknown }>;
 }
 
 interface RecordedCall {
@@ -298,7 +318,7 @@ export function installFetchMock(routes: readonly MockRoute[]): FetchMock {
     if (route === undefined) {
       throw new Error(`Unmocked request: ${method} ${url.pathname}`);
     }
-    const result = route.respond(body);
+    const result = await route.respond(body);
     return new Response(JSON.stringify(result.json), {
       status: result.status ?? 200,
       headers: { 'content-type': 'application/json' },

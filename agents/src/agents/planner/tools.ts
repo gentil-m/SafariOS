@@ -51,6 +51,7 @@ import { type AgentTemplate, rankTemplates, scoreTemplate } from '../../domain/t
 import { fail, succeed } from '../../errors';
 import type { AgentContext } from '../../ports';
 import { defineTool, type ToolSpec } from '../../tools/define';
+import { searchRouteServicesTool } from '../route-services-tool';
 
 /* ------------------------------------------------------------------------- */
 /* Schemas                                                                   */
@@ -906,10 +907,11 @@ export const plannerTools: readonly ToolSpec[] = [
   defineTool({
     name: 'search_accommodations',
     description:
-      'Hotels in an area, by comfort tier, with room availability for the given nights. Prices are the partner cost per room per night in US cents.',
+      'Hotels in an area, by comfort tier, with room availability for the given nights. Prices are the partner cost per room per night in US cents. These are the hotels an itinerary may reference.',
     schema: searchAccommodationsInput,
     handler: searchAccommodationsHandler,
   }),
+  searchRouteServicesTool,
   defineTool({
     name: 'get_trajet',
     description:

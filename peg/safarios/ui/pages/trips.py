@@ -16,9 +16,9 @@ from workpeg.ui import ( App, Button, Column, Container, Divider, Expanded,
     set_title, store, workpeg,
 )
 
-from components import ( BudgetValue, DateText, EmptyState, ErrorState,
-    FieldLine, HelpNote, LoadingState, PageHeader, RowEditor, StatusTag,
-    TimeText,
+from components import ( BudgetValue, DateText, EmptyState, ErrorNote,
+    ErrorState, FieldLine, HelpNote, LoadingState, PageHeader, RowEditor,
+    StatusTag, TimeText,
 )
 # How many rows this page reads. Every read of data people create is windowed.
 LIMIT = 500

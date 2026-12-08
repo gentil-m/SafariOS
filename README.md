@@ -5,6 +5,17 @@ Plateforme de gestion de voyages au Rwanda de A à Z, pilotée par des agents IA
 ## Le plan
 **[PLAN.md](PLAN.md)** : le plan vivant (décisions, questions ouvertes, parcours étape par étape). C'est le fichier qu'on modifie.
 
+## Développement local
+
+```bash
+npm install
+npm run dev          # API (wrangler, :8787) + app touriste (Vite, :5173)
+```
+
+Ou deux terminaux : `npm run dev:api` puis `npm run dev:web`. Ne pas fixer `VITE_API_BASE_URL` sur
+`:8787` dans `tourist-web/.env.local` — Vite proxyfie `/api` et `/ws` vers le Worker. Voir
+`tourist-web/README.md`.
+
 ## Documents de référence
 - [Vision et plan initial](docs/01-vision-et-plan.md)
 - [Workpeg et règlement](docs/02-workpeg.md)

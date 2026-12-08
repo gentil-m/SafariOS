@@ -1,8 +1,16 @@
 {
   "namespace": "safari-os",
-  "sdk": "0.167.0",
+  "sdk": "0.175.0",
   "summary": "Operator workspace for a Rwanda tour operator: trips, resources, partners, route pricing, finance, customers and agent activity.",
-  "scopes": ["inbound"],
+  "permissions": [
+    {
+      "name": "agent_writes",
+      "kind": "inbound",
+      "purpose": "Adds agent records and order rows as the backend runs trip automation.",
+      "ask": "settings",
+      "inbound": { "table": "*" }
+    }
+  ],
   "search": {
     "label": "{title}",
     "link": "/trips/{ref}",
@@ -34,7 +42,7 @@
     {
       "name": "get_trip",
       "title": "Open one trip",
-      "description": "Reads one trip file by its ref: status, dates, traveller count, channel, original request text and the current quote ref.",
+      "description": "Reads one trip file by its ref: status, dates, traveller count, channel and the current quote ref.",
       "risk": "read",
       "via": {
         "table": "trips",
@@ -49,7 +57,6 @@
           "end_date": "end_date",
           "pax": "pax",
           "budget_usd": "budget_usd",
-          "request_text": "request_text",
           "current_quote_ref": "current_quote_ref",
           "flight_number": "flight_number",
           "arrival_at": "arrival_at"
@@ -218,7 +225,7 @@
     {
       "name": "list_customers",
       "title": "List customers",
-      "description": "Lists the customer files with email, phone, country and the channel that brought them in.",
+      "description": "Lists the customer files with country and the channel that brought them in.",
       "risk": "read",
       "via": {
         "table": "customers",
@@ -226,8 +233,6 @@
         "fields": {
           "ref": "ref",
           "name": "name",
-          "email": "email",
-          "phone": "phone",
           "country": "country",
           "first_source": "first_source"
         },
@@ -246,8 +251,6 @@
         "fields": {
           "ref": "ref",
           "name": "name",
-          "email": "email",
-          "phone": "phone",
           "country": "country",
           "preferences": "preferences",
           "notes": "notes",
@@ -459,9 +462,7 @@
           "tier": "tier",
           "price_per_night_usd": "price_per_night_usd",
           "rooms_total": "rooms_total",
-          "commission_pct": "commission_pct",
-          "contact_email": "contact_email",
-          "contact_phone": "contact_phone"
+          "commission_pct": "commission_pct"
         },
         "filters": ["tier"]
       },

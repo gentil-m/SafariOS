@@ -2,9 +2,16 @@
   "name": "safarios",
   "version": "0.0.0",
   "private": true,
-  "description": "Safari OS \u2014 AI-managed trips and operator management system (Workpeg Kigali Tourism Hackathon 2026)",
+  "description": "Safari OS — AI-managed trips and operator management system (Workpeg Kigali Tourism Hackathon 2026)",
   "license": "UNLICENSED",
-  "packageManager": "pnpm@12.8.1",
+  "workspaces": [
+    "shared",
+    "seed-data",
+    "backend",
+    "agents",
+    "tourist-web",
+    "scripts"
+  ],
   "engines": {
     "node": ">=24"
   },
@@ -12,14 +19,22 @@
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "format": "biome format --write .",
-    "typecheck": "pnpm -r typecheck",
-    "test": "pnpm -r test",
-    "gen": "tsx seed-data/src/gen-peg.ts"
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "gen": "tsx seed-data/src/gen-peg.ts",
+    "dev": "concurrently -n api,web -c blue,green \"npm run dev:api\" \"npm run dev:web\"",
+    "dev:api": "npm run dev -w @safarios/backend",
+    "dev:web": "npm run dev -w @safarios/tourist-web"
   },
   "devDependencies": {
-    "@biomejs/biome": "catalog:",
-    "tsx": "catalog:",
-    "typescript": "catalog:",
-    "vitest": "catalog:"
+    "@biomejs/biome": "2.6.8",
+    "concurrently": "9.2.1",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3",
+    "vitest": "5.1.0"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "workerd@1.20261116.1": true
   }
 }

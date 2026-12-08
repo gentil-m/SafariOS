@@ -151,7 +151,7 @@ export interface AgentRunner {
 }
 
 /** Maximum tool-call iterations per run (prompt.md §4). */
-export const MAX_TOOL_ITERATIONS = 6;
+export const MAX_TOOL_ITERATIONS = 8;
 /** Timeout of a single LLM call, in milliseconds. */
 export const LLM_TIMEOUT_MS = 45_000;
 /** Retries after the first LLM timeout (one retry, then the deterministic fallback). */

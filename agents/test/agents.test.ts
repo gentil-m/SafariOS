@@ -41,7 +41,7 @@ function demoContext(tripRef: string | null = null): {
 }
 
 describe('planner agent — the good path', () => {
-  it('exposes exactly the nine Planner tools', () => {
+  it('exposes exactly the ten Planner tools', () => {
     const planner = createPlanner({ llm: failingLlmRunner() });
     expect(planner.name).toBe('planner');
     expect(planner.toolNames).toEqual([
@@ -50,6 +50,7 @@ describe('planner agent — the good path', () => {
       'search_locations',
       'search_activities',
       'search_accommodations',
+      'search_route_services',
       'get_trajet',
       'check_permit_availability',
       'revise_itinerary',
@@ -59,7 +60,7 @@ describe('planner agent — the good path', () => {
 
   it('reports the prompt version from prompt.md', () => {
     const planner = createPlanner({ llm: failingLlmRunner() });
-    expect(planner.promptVersion).toBe('planner@4');
+    expect(planner.promptVersion).toBe('planner@6');
   });
 
   it('takes the structured output from validate_itinerary, not from the prose', async () => {

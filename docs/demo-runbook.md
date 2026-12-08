@@ -208,17 +208,13 @@ log de `wrangler dev`, il dit lequel.
 
 ### 2.2 Processus 2 — l'app touriste
 
-⚠️ **Il n'y a pas de `tourist-web/.env.local` dans le dépôt** (mesuré). Sans lui, `API_BASE_URL` vaut
-la chaîne vide et l'app appelle **sa propre origine** (`localhost:5173`), où il n'y a pas d'API :
-l'écran de demande échoue avec une erreur réseau. À créer une fois :
+En dev, **ne pas** mettre `VITE_API_BASE_URL=http://localhost:8787` dans `.env.local` : le navigateur
+contournerait le proxy Vite. Laisser `VITE_*` vides ; `vite` sur **5173** proxyfie `/api`, `/health` et
+`/ws` vers le Worker (**8787**). Démarrer l'API avant l'app (ou `npm run dev` à la racine).
 
 ```bash
 cd /home/gentil-lenoir/WEB/SafariOS
-cat > tourist-web/.env.local <<'EOF'
-VITE_API_BASE_URL=http://localhost:8787
-VITE_WS_URL=ws://localhost:8787
-EOF
-pnpm --filter @safarios/tourist-web dev
+npm run dev:web
 # → http://localhost:5173
 ```
 
@@ -232,9 +228,9 @@ pnpm --filter @safarios/tourist-web exec vite --port 5174 --strictPort --host 12
 Si vous changez de port, ajouter `http://localhost:5174` à `ALLOWED_ORIGINS` du Worker (ou
 redémarrer avec la valeur déjà présente dans `wrangler.jsonc`).
 
-Valeurs publiques uniquement : tout `VITE_*` est compilé dans le bundle du navigateur. Le fichier
-`tourist-web/.env.local` n'est **pas** versionné ; créer le sien localement avec au minimum
-`VITE_API_BASE_URL` pointant vers le Worker (ex. `http://localhost:8787`).
+Valeurs publiques uniquement : tout `VITE_*` est compilé dans le bundle. Référence :
+`tourist-web/.env.example`. En local, le proxy Vite suffit ; ne définir `VITE_API_BASE_URL` que pour
+`vite preview` ou un hôte statique qui n'a pas de proxy.
 
 ### 2.3 Processus 3 — le Peg
 
@@ -602,8 +598,11 @@ approbation Workpeg. **À faire :** rien sur scène — passer en `local-seed` e
 
 ### 6.10 L'app touriste ne répond pas du tout (erreur réseau)
 
-`tourist-web/.env.local` est absent, donc l'app appelle `localhost:5173` au lieu de `8787`. Cf. §2.2.
-**Prévention :** vérifier ce fichier dans la checklist.
+La cause la plus fréquente : **wrangler n'est pas lancé** (`npm run dev:api` depuis la racine), ou
+`tourist-web/.env.local` force `VITE_API_BASE_URL=http://localhost:8787` et contourne le proxy Vite.
+**À faire :** lancer l'API, laisser `VITE_*` vides en local (le proxy `:5173` → `:8787`), ou
+`npm run dev` pour les deux. Cf. §2.2.
+**Prévention :** ne pas copier les URLs `:8787` dans `.env.local` pour le dev quotidien.
 
 ---
 

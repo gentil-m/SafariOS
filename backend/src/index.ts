@@ -2,6 +2,7 @@
  * Safari OS backend — Hono app on Cloudflare Workers (prompt.md §4, §11, §18).
  *
  * Structure:
+ *   /api/auth/* tourist accounts (register, login, email verify)
  *   /api/*      tourist + operator + simulators + logs (public, trip-token or sync-token auth)
  *   /sync/*     Peg → backend (X-Sync-Token)
  *   /ws         realtime upgrade, forwarded to the RealtimeHub Durable Object
@@ -19,10 +20,12 @@ import { constantTimeEqualsVariable } from './lib/crypto';
 import { ApiError, errorResponse } from './lib/errors';
 import { INTERNAL_ORIGIN } from './lib/http';
 import { corsHeaders, readTripToken } from './middleware/auth';
+import { authRoutes } from './routes/auth';
 import { operatorRoutes } from './routes/operator';
 import { healthRoutes, logRoutes, simulatorRoutes } from './routes/sim';
 import { syncRoutes } from './routes/sync';
 import { touristRoutes } from './routes/tourist';
+import { workpegRoutes } from './routes/workpeg';
 import { buildServices } from './services/index';
 
 export { OrchestratorDO } from './do/orchestrator';
@@ -37,7 +40,7 @@ const app = new Hono<AppEnv>();
 
 app.use('*', async (c, next) => {
   c.set('requestId', crypto.randomUUID());
-  c.set('services', buildServices(c.env));
+  c.set('services', await buildServices(c.env));
   await next();
 });
 
@@ -48,6 +51,10 @@ app.use('*', async (c, next) => {
     return new Response(null, { status: 204, headers });
   }
   await next();
+  // A 101 Switching Protocols response owns the WebSocket. workerd freezes its
+  // headers; writing CORS onto them throws "Can't modify immutable headers" and
+  // the upgrade becomes a 500. Browsers do not require CORS on a WebSocket handshake.
+  if (c.res.status === 101) return;
   for (const [name, value] of Object.entries(headers)) c.res.headers.set(name, value);
   return;
 });
@@ -69,6 +76,7 @@ app.route('/health', healthRoutes);
 /* Tourist + operator + simulators + logs                                    */
 /* ------------------------------------------------------------------------- */
 
+app.route('/api/auth', authRoutes);
 app.route('/api', touristRoutes);
 app.route('/api/operator', operatorRoutes);
 app.route('/api/sim', simulatorRoutes);
@@ -79,6 +87,7 @@ app.route('/api', logRoutes);
 /* ------------------------------------------------------------------------- */
 
 app.route('/sync', syncRoutes);
+app.route('/api/v1/workpeg', workpegRoutes);
 
 /* ------------------------------------------------------------------------- */
 /* Realtime upgrade                                                          */

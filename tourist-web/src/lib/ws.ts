@@ -23,6 +23,7 @@ import {
 } from '@safarios/shared';
 import { listAgentLogs } from './api';
 import { websocketBaseUrl } from './config';
+import { isReachable, subscribeConnection } from './connection';
 
 export type RealtimeStatus = 'connecting' | 'connected' | 'polling' | 'closed';
 
@@ -59,6 +60,7 @@ export interface TripRealtimeOptions extends TripRealtimeHandlers {
 const HELLO_EVENT_ID = 'hello';
 const MAX_SEEN_IDS = 500;
 const POLL_LIMIT = 50;
+const POLL_MAX_BACKOFF_MS = 30_000;
 
 /**
  * Small FIFO of event ids already delivered, so a reconnect that replays a frame does not make
@@ -105,7 +107,27 @@ export function createTripRealtime(options: TripRealtimeOptions): TripRealtime {
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let attempt = 0;
   let since: string | null = null;
+  let pollFailures = 0;
+  let unreachableUnsub: (() => void) | null = null;
   const seen = createSeenIds();
+
+  function detachAndCloseSocket(ws: WebSocket): void {
+    if (ws.readyState === WebSocket.CONNECTING) {
+      // React Strict Mode unmounts before `open` — avoid noisy "closed before established".
+      ws.addEventListener(
+        'open',
+        () => {
+          ws.close();
+        },
+        { once: true },
+      );
+      return;
+    }
+    if (ws.readyState === WebSocket.CLOSING || ws.readyState === WebSocket.CLOSED) {
+      return;
+    }
+    ws.close();
+  }
 
   function setStatus(next: RealtimeStatus): void {
     if (status === next) return;
@@ -125,10 +147,14 @@ export function createTripRealtime(options: TripRealtimeOptions): TripRealtime {
   function schedulePoll(): void {
     if (closed) return;
     stopPolling();
+    const backoff =
+      pollFailures === 0
+        ? pollIntervalMs
+        : Math.min(pollIntervalMs * 2 ** Math.min(pollFailures, 4), POLL_MAX_BACKOFF_MS);
     pollTimer = setTimeout(() => {
       pollTimer = null;
       void pollOnce();
-    }, pollIntervalMs);
+    }, backoff);
   }
 
   async function pollOnce(): Promise<void> {
@@ -141,10 +167,11 @@ export function createTripRealtime(options: TripRealtimeOptions): TripRealtime {
       });
       if (closed) return;
       if (response.nextSince !== null) since = response.nextSince;
+      pollFailures = 0;
       onPolledLogs(logsOf(response));
     } catch {
-      // A poll failure is not worth reporting: the next tick retries, and the banner about the
-      // backend being unreachable comes from the page queries, which are the real signal.
+      pollFailures += 1;
+      // Backend down (e.g. wrangler not started): back off instead of hammering :8787.
     }
     schedulePoll();
   }
@@ -164,13 +191,41 @@ export function createTripRealtime(options: TripRealtimeOptions): TripRealtime {
     }
   }
 
+  function clearUnreachableWatch(): void {
+    if (unreachableUnsub !== null) {
+      unreachableUnsub();
+      unreachableUnsub = null;
+    }
+  }
+
+  /** Avoid hammering WebSocket when fetch already proved the Worker is down. */
+  function waitForReachableThenConnect(): void {
+    clearReconnect();
+    if (closed || unreachableUnsub !== null) return;
+    unreachableUnsub = subscribeConnection((reachable) => {
+      if (!reachable || closed) return;
+      clearUnreachableWatch();
+      attempt = 0;
+      connect();
+    });
+  }
+
   function scheduleReconnect(): void {
     if (closed) return;
+    if (!isReachable()) {
+      waitForReachableThenConnect();
+      return;
+    }
     const delay = Math.min(reconnectBaseMs * 2 ** attempt, reconnectMaxMs);
     attempt += 1;
     clearReconnect();
+    clearUnreachableWatch();
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null;
+      if (!isReachable()) {
+        waitForReachableThenConnect();
+        return;
+      }
       connect();
     }, delay);
   }
@@ -235,7 +290,9 @@ export function createTripRealtime(options: TripRealtimeOptions): TripRealtime {
 
     next.addEventListener('close', () => {
       if (socket === next) socket = null;
-      if (closed) return;
+      if (closed) {
+        return;
+      }
       // The first failure switches to polling immediately: the demo prefers stale-by-2 s over
       // a blank screen, and keeps trying to upgrade back to the socket in the background.
       startPolling();
@@ -255,12 +312,12 @@ export function createTripRealtime(options: TripRealtimeOptions): TripRealtime {
     close: () => {
       closed = true;
       clearReconnect();
+      clearUnreachableWatch();
       stopPolling();
       if (socket !== null) {
-        // Remove the close handler first: a deliberate teardown must not trigger a reconnect.
         const closing = socket;
         socket = null;
-        closing.close();
+        detachAndCloseSocket(closing);
       }
       setStatus('closed');
     },

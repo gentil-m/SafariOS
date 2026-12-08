@@ -11,7 +11,8 @@
 import {
   DEFAULT_AWS_REGION,
   DEFAULT_BEDROCK_MODEL_ID,
-  isMistralBedrockModelId,
+  readBedrockConfig,
+  type BedrockReasoningEffort,
 } from '@safarios/agents';
 
 /** Raw bindings, exactly as declared in `wrangler.jsonc`. */
@@ -32,6 +33,10 @@ export interface Env {
   /** Comma-separated list of allowed browser origins. */
   ALLOWED_ORIGINS?: string;
   WORKPEG_INBOUND_URL?: string;
+  /** Signing secret for Workpeg permission webhooks (platform-provided once). */
+  WORKPEG_PERMISSION_SECRET?: string;
+  /** Stores inbound keys from permission.granted and delivery idempotency. */
+  WORKPEG_KV?: KVNamespace;
   /** Public origin of this Worker, used for Flutterwave redirects. */
   PUBLIC_BASE_URL?: string;
 
@@ -40,9 +45,11 @@ export interface Env {
   AGENT_RUNNER?: string;
   /** AWS Region for Bedrock `bedrock-runtime` (e.g. `eu-west-3`). */
   AWS_REGION?: string;
-  /** Primary Mistral model id on Bedrock (Converse). */
+  /** Primary Bedrock model id (Converse), e.g. `global.xai.grok-4.7`. */
   BEDROCK_MODEL_ID?: string;
   BEDROCK_MODEL_ID_FALLBACK?: string;
+  BEDROCK_REASONING_EFFORT?: string;
+  BEDROCK_MAX_OUTPUT_TOKENS?: string;
   /** Per-run token budget: the runner logs a warning (with numbers) when a run exceeds it. */
   AGENT_TOKEN_BUDGET?: string;
   /** `debug` | `info` | `warn` | `error`. */
@@ -62,6 +69,18 @@ export interface Env {
   FLW_PUBLIC_KEY?: string;
   FLW_SECRET_KEY?: string;
   FLW_WEBHOOK_HASH?: string;
+
+  /* Tourist auth (D1 + JWT + SMTP) ---------------------------------------- */
+  AUTH_DB: D1Database;
+  AUTH_JWT_SECRET?: string;
+  /** Tourist web origin for links in emails (e.g. http://localhost:5173). */
+  PUBLIC_APP_ORIGIN?: string;
+  MAIL_HOST?: string;
+  MAIL_PORT?: string;
+  MAIL_USERNAME?: string;
+  MAIL_PASSWORD?: string;
+  MAIL_FROM_ADDRESS?: string;
+  MAIL_FROM_NAME?: string;
 }
 
 export type DataMode = 'local-seed' | 'workpeg';
@@ -77,6 +96,8 @@ export interface LlmConfig {
   readonly secretAccessKey: string | null;
   readonly sessionToken: string | null;
   readonly tokenBudget: number;
+  readonly reasoningEffort: BedrockReasoningEffort | null;
+  readonly maxOutputTokens: number;
 }
 
 export type AgentRunnerName = 'real' | 'stub';
@@ -113,7 +134,7 @@ export { DEFAULT_AWS_REGION, DEFAULT_BEDROCK_MODEL_ID };
 /**
  * Default per-run token budget.
  *
- * **Measured, not guessed:** one real demo run against Bedrock Mistral Large — Sarah's request through
+ * **Measured, not guessed:** one real demo run against Bedrock (Mistral Large, later Grok 4.7) — Sarah's request through
  * Planner + Finance, 13 LLM calls, the model comparing three comfort tiers before validating —
  * consumed **106 904 tokens** (102 647 prompt + 4 257 completion). The first version of this
  * constant was 20 000, which warned on every single real run and was therefore useless.
@@ -122,7 +143,7 @@ export { DEFAULT_AWS_REGION, DEFAULT_BEDROCK_MODEL_ID };
  * (a tool loop that never converges costs multiples of this). It is a warning, never a hard stop:
  * stopping mid-run would trade a cost problem for a broken demo.
  */
-export const DEFAULT_AGENT_TOKEN_BUDGET = 150_000;
+export const DEFAULT_AGENT_TOKEN_BUDGET = 250_000;
 
 function parseBoolean(value: string | undefined, fallback: boolean): boolean {
   const normalised = value?.trim().toLowerCase();
@@ -165,40 +186,33 @@ function parseTokenBudget(value: string | undefined): number {
 }
 
 /**
- * Decodes Bedrock LLM bindings. No credentials or no Mistral model id ⇒ `null` (deterministic path).
+ * Decodes Bedrock LLM bindings. No credentials or unsupported model id ⇒ `null` (deterministic path).
  */
 function readLlmConfig(env: Env): LlmConfig | null {
-  const model = nonEmpty(env.BEDROCK_MODEL_ID) ?? DEFAULT_BEDROCK_MODEL_ID;
-  const region = nonEmpty(env.AWS_REGION) ?? DEFAULT_AWS_REGION;
+  const read = readBedrockConfig({
+    AWS_REGION: env.AWS_REGION,
+    BEDROCK_MODEL_ID: env.BEDROCK_MODEL_ID,
+    BEDROCK_MODEL_ID_FALLBACK: env.BEDROCK_MODEL_ID_FALLBACK,
+    BEDROCK_REASONING_EFFORT: env.BEDROCK_REASONING_EFFORT,
+    BEDROCK_MAX_OUTPUT_TOKENS: env.BEDROCK_MAX_OUTPUT_TOKENS,
+    AWS_BEARER_TOKEN_BEDROCK: env.AWS_BEARER_TOKEN_BEDROCK,
+    AWS_ACCESS_KEY_ID: env.AWS_ACCESS_KEY_ID,
+    AWS_SECRET_ACCESS_KEY: env.AWS_SECRET_ACCESS_KEY,
+    AWS_SESSION_TOKEN: env.AWS_SESSION_TOKEN,
+  });
+  if (!read.ok) return null;
 
-  if (!isMistralBedrockModelId(model)) {
-    return null;
-  }
-
-  const bearerToken = nonEmpty(env.AWS_BEARER_TOKEN_BEDROCK);
-  const accessKeyId = nonEmpty(env.AWS_ACCESS_KEY_ID);
-  const secretAccessKey = nonEmpty(env.AWS_SECRET_ACCESS_KEY);
-  const hasSigV4 = accessKeyId !== null && secretAccessKey !== null;
-  if (bearerToken === null && !hasSigV4) {
-    return null;
-  }
-
-  const explicitFallback = nonEmpty(env.BEDROCK_MODEL_ID_FALLBACK);
-  const fallbackModel =
-    explicitFallback === null ||
-    explicitFallback === model ||
-    !isMistralBedrockModelId(explicitFallback)
-      ? null
-      : explicitFallback;
-
+  const bedrock = read.config;
   return {
-    region,
-    model,
-    fallbackModel,
-    bearerToken,
-    accessKeyId: hasSigV4 ? accessKeyId : null,
-    secretAccessKey: hasSigV4 ? secretAccessKey : null,
-    sessionToken: nonEmpty(env.AWS_SESSION_TOKEN),
+    region: bedrock.region,
+    model: bedrock.model,
+    fallbackModel: bedrock.fallbackModel,
+    bearerToken: bedrock.bearerToken,
+    accessKeyId: bedrock.accessKeyId,
+    secretAccessKey: bedrock.secretAccessKey,
+    sessionToken: bedrock.sessionToken,
+    reasoningEffort: bedrock.reasoningEffort,
+    maxOutputTokens: bedrock.maxOutputTokens,
     tokenBudget: parseTokenBudget(env.AGENT_TOKEN_BUDGET),
   };
 }

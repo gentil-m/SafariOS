@@ -100,10 +100,14 @@ export {
   type AgentRuntimeConfig,
   type BedrockConfig,
   type BedrockConfigReadResult,
+  type BedrockReasoningEffort,
   type ConfigReadResult,
   DEFAULT_AWS_REGION,
+  DEFAULT_BEDROCK_FALLBACK_MODEL_ID,
   DEFAULT_BEDROCK_MODEL_ID,
   DEFAULT_OPENROUTER_BASE_URL,
+  isAllowedBedrockModelId,
+  isGrokBedrockModelId,
   isMistralBedrockModelId,
   LLM_TIMEOUT_MS,
   LLM_TIMEOUT_RETRIES,
@@ -246,6 +250,7 @@ export {
   type ToolDefinition,
   type ToolLoopOutcome,
   type ToolLoopRequest,
+  toJsonSchema,
   type WireMessage,
 } from './llm/openrouter';
 /* Orchestrator ----------------------------------------------------------- */

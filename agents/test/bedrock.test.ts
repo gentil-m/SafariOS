@@ -7,6 +7,8 @@ import { z } from 'zod';
 import {
   DEFAULT_AWS_REGION,
   DEFAULT_BEDROCK_MODEL_ID,
+  isAllowedBedrockModelId,
+  isGrokBedrockModelId,
   isMistralBedrockModelId,
   LLM_TIMEOUT_MS,
   MAX_TOOL_ITERATIONS,
@@ -50,17 +52,41 @@ describe('isMistralBedrockModelId', () => {
   });
 });
 
+describe('isGrokBedrockModelId', () => {
+  it('accepts global and us inference profiles', () => {
+    expect(isGrokBedrockModelId('global.xai.grok-4.7')).toBe(true);
+    expect(isGrokBedrockModelId('us.xai.grok-4.7')).toBe(true);
+  });
+  it('rejects mistral ids', () => {
+    expect(isGrokBedrockModelId('mistral.mistral-large-2402-v1:0')).toBe(false);
+  });
+});
+
+describe('isAllowedBedrockModelId', () => {
+  it('accepts grok and mistral', () => {
+    expect(isAllowedBedrockModelId('global.xai.grok-4.7')).toBe(true);
+    expect(isAllowedBedrockModelId('mistral.mistral-large-2402-v1:0')).toBe(true);
+  });
+});
+
 describe('readBedrockConfig', () => {
   it('fails without credentials', () => {
     const read = readBedrockConfig({ BEDROCK_MODEL_ID: DEFAULT_BEDROCK_MODEL_ID });
     expect(read.ok).toBe(false);
   });
-  it('rejects a non-mistral model id', () => {
+  it('rejects an unsupported model id', () => {
     const read = readBedrockConfig({
       ...BASE_ENV,
       BEDROCK_MODEL_ID: 'amazon.nova-lite-v1:0',
     });
     expect(read.ok).toBe(false);
+  });
+  it('defaults grok reasoning effort and output budget', () => {
+    const read = config();
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    expect(read.config.reasoningEffort).toBe('high');
+    expect(read.config.maxOutputTokens).toBe(8192);
   });
   it('maps env to BedrockConfig with bearer auth', () => {
     const read = config();
@@ -445,6 +471,20 @@ describe('terminalToolsForAgent', () => {
   it('names planner and finance terminal tools', () => {
     expect(terminalToolsForAgent('planner')).toContain('validate_itinerary');
     expect(terminalToolsForAgent('finance')).toContain('create_quote_draft');
+  });
+
+  it('does not treat search_route_services as terminal (mid-run lookup)', () => {
+    expect(terminalToolsForAgent('planner')).not.toContain('search_route_services');
+    expect(terminalToolsForAgent('travel_assistant')).not.toContain('search_route_services');
+  });
+
+  it('lists travel_assistant read tools that end the forced-tool phase', () => {
+    expect(terminalToolsForAgent('travel_assistant')).toEqual([
+      'get_trip',
+      'get_today_schedule',
+      'get_contacts',
+      'get_tourist_notes',
+    ]);
   });
 });
 

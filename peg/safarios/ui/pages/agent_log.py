@@ -1,7 +1,7 @@
 """Agent log: what the agents are doing right now.
 
 ONE channel per page (prompt.md R5, §11): this page polls
-`GET {backend_url}/api/agent-logs?since=` every two seconds. It never opens a
+`GET {backend_url}/api/agent-logs?since=` every twenty seconds. It never opens a
 WebSocket and an SSE stream at once, and it does not touch a Workpeg host.
 
 The log it shows is the backend's — ReplicaDO is the only source for the live
@@ -17,6 +17,8 @@ from workpeg.ui import ( App, Button, Column, Container, Expanded, Icon,
 from components import ( EmptyState, ErrorNote, LoadingState, LogStatusTag,
     PageHeader, StatusTag, WhenText,
 )
+BACKEND_URL = "http://localhost:8787"
+SYNC_TOKEN = "dev-sync-change-me"
 
 # The table namespace every table of this Peg is created with (Admin page).
 # Scoping the read to it keeps another Peg's table of the same alias out.
@@ -24,18 +26,38 @@ NAMESPACE = "safari-os"
 
 # How many rows this page reads. Every read of data people create is windowed.
 LIMIT = 500
-POLL_MS = 2000
+POLL_MS = 20000
 
 
 class AgentLogPage(App):
     tables = State({})
-    settings = State({})
     logs = State([])
     since = State("")
     loading = State(True)
     error = State("")
     status = State("idle")
     polls = State(0)
+
+    def api_base(self):
+        return BACKEND_URL
+
+    def api_token(self):
+        return SYNC_TOKEN
+
+    def friendly_error(self, message):
+        text = message if message != "" else ""
+        if text == "":
+            return ("Something went wrong. Check your connection and try again.")
+        lower = text.lower()
+        if "http 401" in lower or "http 403" in lower:
+            return "You do not have permission for this action."
+        if "http 404" in lower:
+            return "The server could not find that resource."
+        if "http 409" in lower:
+            return "Another session already handled this item."
+        if "http 4" in lower or "http 5" in lower:
+            return "The server could not complete the request. Try again later."
+        return "Something went wrong. Try again or ask an administrator."
 
     async def on_mount(self):
         store.page_title = "Agent log"
@@ -52,26 +74,16 @@ class AgentLogPage(App):
             for table in found:
                 by_alias[table.get("alias", "")] = table["uuid"]
             self.tables = by_alias
-            self.settings = await self.setting_map()
         except Exception as e:
-            self.error = e.message
+            self.error = self.friendly_error(e.message)
         self.loading = False
         await self.poll()
 
-    async def setting_map(self):
-        if self.tables.get("settings", "") == "":
-            return {}
-        rows = await workpeg.get_rows(self.tables.get("settings", ""), limit=LIMIT)
-        values = {}
-        for row in rows:
-            values[row["data"].get("key", "")] = row["data"].get("value", "")
-        return values
-
     def backend(self):
-        return self.settings.get("backend_url", "")
+        return self.api_base()
 
     def token(self):
-        return self.settings.get("sync_token", "")
+        return self.api_token()
 
     async def poll(self):
         if self.backend() == "":

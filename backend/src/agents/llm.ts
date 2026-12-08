@@ -66,6 +66,18 @@ export const MISTRAL_LARGE_2402_PRICES: TokenPrices = {
   outputPerMillion: 24.0,
 };
 
+/** Global inference profile `global.xai.grok-4.7` (USD per 1M tokens, display only). */
+export const GROK_47_GLOBAL_PRICES: TokenPrices = {
+  inputPerMillion: 2.0,
+  outputPerMillion: 12.0,
+};
+
+export function tokenPricesForModel(modelId: string): TokenPrices {
+  const id = modelId.trim().toLowerCase();
+  if (id.includes('grok')) return GROK_47_GLOBAL_PRICES;
+  return MISTRAL_LARGE_2402_PRICES;
+}
+
 export interface BudgetedLlm {
   readonly llm: LlmRunner;
   /** Usage of one run, or `null` when the run has not called the model. */
@@ -91,7 +103,9 @@ export function createBudgetedLlm(input: {
   readonly fetchImpl?: FetchLike | undefined;
 }): BudgetedLlm {
   const usages = new Map<string, RunUsage>();
-  const prices = input.prices ?? MISTRAL_LARGE_2402_PRICES;
+  const prices =
+    input.prices ??
+  (input.config === null ? MISTRAL_LARGE_2402_PRICES : tokenPricesForModel(input.config.model));
 
   const record = (runId: string, turn: LlmTurn | LlmTurnFailure): void => {
     const usage = usages.get(runId) ?? {
@@ -217,6 +231,8 @@ export function bedrockConfigOf(config: LlmConfig): BedrockConfig {
     maxLlmCallsPerRun: MAX_TOOL_ITERATIONS + 4,
     retryAfterMaxMs: RETRY_AFTER_MAX_MS,
     temperature: 0.2,
+    reasoningEffort: config.reasoningEffort,
+    maxOutputTokens: config.maxOutputTokens,
   };
 }
 

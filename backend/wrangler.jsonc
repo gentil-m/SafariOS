@@ -13,12 +13,28 @@
     "PAYMENT_PROVIDER": "simulator",
     "ALLOWED_ORIGINS": "http://localhost:5173,http://localhost:5174,http://localhost:8788",
     "WORKPEG_INBOUND_URL": "https://api.workpeg.com/v1/inbound/rows/",
-    "AWS_REGION": "eu-west-3",
-    "BEDROCK_MODEL_ID": "mistral.mistral-large-2402-v1:0",
+    "AWS_REGION": "us-east-1",
+    "BEDROCK_MODEL_ID": "global.xai.grok-4.7",
     "AGENT_RUNNER": "real",
     "ORDER_APPLIER": "local",
-    "AGENT_LOG_LEVEL": "info"
+    "AGENT_LOG_LEVEL": "info",
+    "PUBLIC_APP_ORIGIN": "http://localhost:5173"
   },
+  // Tourist accounts (D1). Apply locally with:
+  //   wrangler d1 migrations apply AUTH_DB --local
+  // Replace database_id with the id from `wrangler d1 create safarios-auth` before a remote deploy.
+  // Optional secrets (`.dev.vars` or `wrangler secret put` — never commit real values):
+  // AUTH_JWT_SECRET (32+ characters, required to sign sessions),
+  // MAIL_HOST, MAIL_PORT, MAIL_USERNAME, MAIL_PASSWORD, MAIL_FROM_ADDRESS, MAIL_FROM_NAME.
+  // Register still succeeds when mail is unset.
+  "d1_databases": [
+    {
+      "binding": "AUTH_DB",
+      "database_name": "safarios-auth",
+      "database_id": "00000000-0000-0000-0000-000000000001",
+      "migrations_dir": "migrations"
+    }
+  ],
   "secrets": {
     "required": [
       "WORKPEG_INBOUND_KEYS",
@@ -36,6 +52,12 @@
       { "name": "ORCHESTRATOR", "class_name": "OrchestratorDO" }
     ]
   },
+  "kv_namespaces": [
+    {
+      "binding": "WORKPEG_KV",
+      "preview_id": "safarios-workpeg-kv-preview"
+    }
+  ],
   "migrations": [
     {
       "tag": "v1",

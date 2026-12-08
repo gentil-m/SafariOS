@@ -3,7 +3,7 @@
  * The live-LLM demo smoke run (brief §E) — **not part of CI**.
  *
  * It boots the real Worker with `wrangler dev`, points it at the model configured in `.env`
- * (Amazon Bedrock / Mistral) and replays the five-minute demo against the real agent pipeline: planner,
+ * (Amazon Bedrock / Grok) and replays the five-minute demo against the real agent pipeline: planner,
  * finance, booker, trip monitor, every tool, every deterministic fallback. Nothing is mocked.
  *
  * Usage:
@@ -41,9 +41,12 @@ const ARGS = new Set(process.argv.slice(2));
 const FULL = ARGS.has('--full');
 const KEEP = ARGS.has('--keep');
 
-/** On-demand Bedrock prices for `mistral.mistral-large-2402-v1:0`, USD per million tokens. Display only. */
-const PRICE_INPUT_PER_MILLION = 8.0;
-const PRICE_OUTPUT_PER_MILLION = 24.0;
+/** Bedrock prices for the configured model (USD per million tokens). Display only. */
+function smokePrices(modelId: string): { input: number; output: number } {
+  const id = modelId.trim().toLowerCase();
+  if (id.includes('grok')) return { input: 2.0, output: 12.0 };
+  return { input: 8.0, output: 24.0 };
+}
 
 interface UsageReport {
   readonly totals: {
@@ -126,8 +129,8 @@ const secretAccessKey =
 const model =
   process.env['BEDROCK_MODEL_ID'] ??
   dotEnv['BEDROCK_MODEL_ID'] ??
-  'mistral.mistral-large-2402-v1:0';
-const region = process.env['AWS_REGION'] ?? dotEnv['AWS_REGION'] ?? 'eu-west-3';
+  'global.xai.grok-4.7';
+const region = process.env['AWS_REGION'] ?? dotEnv['AWS_REGION'] ?? 'us-east-1';
 /**
  * The per-run token budget the Worker was told to use.
  *
@@ -136,9 +139,10 @@ const region = process.env['AWS_REGION'] ?? dotEnv['AWS_REGION'] ?? 'eu-west-3';
  * calibrated on measured runs (see the comment there) — the first version of both was 20 000, which
  * fired on every real run and told the reader nothing.
  */
-const budget = Number(process.env['AGENT_TOKEN_BUDGET'] ?? '150000');
+const budget = Number(process.env['AGENT_TOKEN_BUDGET'] ?? '250000');
+const priceRates = smokePrices(model);
 /** Display-only Bedrock spend ceiling for the quote half of the demo (full path may be higher). */
-const SMOKE_MAX_COST_USD = Number(process.env['SMOKE_MAX_COST_USD'] ?? '1.30');
+const SMOKE_MAX_COST_USD = Number(process.env['SMOKE_MAX_COST_USD'] ?? '2.50');
 
 const hasAuth =
   bearerToken.trim() !== '' || (accessKeyId.trim() !== '' && secretAccessKey.trim() !== '');
@@ -151,7 +155,7 @@ if (!hasAuth) {
 if (model.trim() === '') {
   fail(
     'no BEDROCK_MODEL_ID.',
-    'Set BEDROCK_MODEL_ID in .env (default: mistral.mistral-large-2402-v1:0).',
+    'Set BEDROCK_MODEL_ID in .env (default: global.xai.grok-4.7).',
   );
 }
 
@@ -412,8 +416,8 @@ function usd(cents: number): string {
 
 function costUsd(promptTokens: number, completionTokens: number): number {
   return (
-    (promptTokens / 1_000_000) * PRICE_INPUT_PER_MILLION +
-    (completionTokens / 1_000_000) * PRICE_OUTPUT_PER_MILLION
+    (promptTokens / 1_000_000) * priceRates.input +
+    (completionTokens / 1_000_000) * priceRates.output
   );
 }
 

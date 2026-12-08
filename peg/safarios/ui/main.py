@@ -24,7 +24,6 @@ from pages.finance import FinancePage
 from pages.customers import CustomersPage
 from pages.agent_log import AgentLogPage
 from pages.agent_orders import AgentOrdersPage
-from pages.simulator import SimulatorPage
 from pages.admin import AdminPage
 from pages.not_found import NotFoundPage
 
@@ -97,7 +96,6 @@ class Main(Router):
             Route("/customers", CustomersPage),
             Route("/agent-log", AgentLogPage),
             Route("/agent-orders", AgentOrdersPage),
-            Route("/simulator", SimulatorPage),
             Route("/admin", AdminPage),
         ]),
     ]

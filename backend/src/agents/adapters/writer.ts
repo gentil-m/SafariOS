@@ -193,6 +193,7 @@ export function createOutboundWriter(options: {
   env: Env;
   config: Config;
   replica: ReplicaClient;
+  inboundKeys: ReadonlyMap<string, string>;
   logger?: Logger;
   /** Injected for tests: the inbound client's transport, so no test needs the network. */
   fetchImpl?: typeof fetch;
@@ -201,7 +202,7 @@ export function createOutboundWriter(options: {
     ...(options.config.workpegInboundUrl === ''
       ? {}
       : { inboundUrl: options.config.workpegInboundUrl }),
-    keys: readInboundKeys(options.env),
+    keys: options.inboundKeys,
     ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
   });
   return new WorkpegWriterAdapter({

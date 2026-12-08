@@ -9,32 +9,60 @@ import type { AppServices } from '../app-env';
 import { OrchestratorClient } from '../do/orchestrator';
 import { type Env, readConfig, readInboundKeys } from '../env';
 import { PaymentService } from '../payments/service';
+import { loadInboundKeys } from '../workpeg/inbound-keys';
 import { AgentLogService } from './agent-logs';
+import { AuthService } from './auth/service';
+import { DiscoverService } from './discover/service';
 import { EventPublisher } from './events';
+import { readMailConfig } from './mail';
 import { OperatorService } from './operator';
 import { ReplicaClient } from './replica-client';
 import { SimulatorService } from './simulator';
 import { SyncService } from './sync';
 import { TripService } from './trips/service';
 
-export function buildServices(env: Env): AppServices {
+const DEFAULT_PUBLIC_APP_ORIGIN = 'http://localhost:5173';
+
+function publicAppOrigin(env: Env): string {
+  const value = env.PUBLIC_APP_ORIGIN?.trim();
+  return value === undefined || value === '' ? DEFAULT_PUBLIC_APP_ORIGIN : value;
+}
+
+function jwtSecret(env: Env): string | null {
+  const value = env.AUTH_JWT_SECRET?.trim();
+  return value === undefined || value === '' ? null : value;
+}
+
+export async function buildServices(env: Env): Promise<AppServices> {
   const config = readConfig(env);
   const replica = new ReplicaClient(env.REPLICA);
   const events = new EventPublisher(env.HUB);
   const orchestrator = new OrchestratorClient(env.ORCHESTRATOR);
-  // Reading the inbound keys here validates the secret's shape once per request.
+  const inboundKeys = await loadInboundKeys(env);
   void readInboundKeys(env);
+
+  const writer =
+    config.dataMode === 'workpeg'
+      ? (await import('../agents/adapters/writer')).createOutboundWriter({
+          env,
+          config,
+          replica,
+          inboundKeys,
+        })
+      : null;
 
   return {
     config,
     replica,
     events,
     orchestrator,
-    trips: new TripService({ replica, events, config, env }),
+    trips: new TripService({ replica, events, config, env, writer }),
+    discover: new DiscoverService(config),
     sync: new SyncService({ replica, events, orchestrator }),
     operator: new OperatorService({ replica }),
     simulators: new SimulatorService({ replica, events, orchestrator }),
     agentLogs: new AgentLogService({ replica, namespace: env.REPLICA }),
     payments: new PaymentService({ replica, events, config, orchestrator }),
+    auth: new AuthService(env.AUTH_DB, jwtSecret(env), readMailConfig(env), publicAppOrigin(env)),
   };
 }

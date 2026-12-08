@@ -20,6 +20,7 @@ import {
   requestTrip,
   sendTripMessage,
 } from '../lib/api';
+import { saveAuthSession } from '../lib/auth-session';
 import {
   apiErrorBody,
   buildAcceptQuoteResponse,
@@ -265,6 +266,34 @@ describe('listAgentLogs', () => {
     const [call] = mock.callsTo('/api/agent-logs');
     expect(call?.search).toContain('tripRef=trp_');
     expect(call?.search).toContain('since=');
+    resetFetchMock();
+  });
+
+  it('sends a stored account token as Authorization Bearer', async () => {
+    saveAuthSession({
+      token: 'jwt-test-token',
+      user: {
+        accountRef: 'cus_test',
+        email: 'sarah@example.com',
+        fullName: 'Sarah Miller',
+        country: 'RW',
+        phone: null,
+        preferredLanguage: 'en',
+        emailVerified: false,
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+    });
+    const mock = installFetchMock([
+      {
+        method: 'GET',
+        path: '/api/agent-logs',
+        respond: () => ({ json: buildAgentLogsResponse() }),
+      },
+    ]);
+
+    await listAgentLogs({ limit: 50 });
+    const [call] = mock.callsTo('/api/agent-logs');
+    expect(call?.headers['authorization']).toBe('Bearer jwt-test-token');
     resetFetchMock();
   });
 });

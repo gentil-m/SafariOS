@@ -11,11 +11,13 @@ import { type RenderResult, render } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { MemoryRouter } from 'react-router';
 import { vi } from 'vitest';
+import { AuthProvider } from '../lib/auth-context';
+import { saveAuthSession } from '../lib/auth-session';
 import { resetConnectionState } from '../lib/connection';
 import { RealtimeProvider } from '../lib/realtime-context';
 import { saveTripSession } from '../lib/session';
 import { TripSessionProvider } from '../lib/trip-session-context';
-import { TRIP_REF, TRIP_TOKEN } from './fixtures';
+import { AUTH_TEST_TOKEN, buildAuthUser, TRIP_REF, TRIP_TOKEN } from './fixtures';
 
 /** A `WebSocket` that always refuses to connect, so the polling fallback is the live transport. */
 class UnavailableWebSocket {
@@ -64,11 +66,20 @@ export function seedTripSession(): void {
   saveTripSession({ tripRef: TRIP_REF, tripToken: TRIP_TOKEN });
 }
 
+/** Seeds a tourist account in `localStorage` before the tree mounts. */
+export function seedAuthSession(): void {
+  saveAuthSession({ token: AUTH_TEST_TOKEN, user: buildAuthUser() });
+}
+
 interface RenderOptions {
   /** Router entry; defaults to the page under test. */
   route?: string;
   /** Pre-seed a trip session (default true: most pages only make sense with one). */
   withSession?: boolean;
+  /** Pre-seed an account session (default false: auth guards are not on every test page). */
+  withAuth?: boolean;
+  /** When false, omit `MemoryRouter` (use when `ui` already includes `RouterProvider`). */
+  withMemoryRouter?: boolean;
 }
 
 /**
@@ -78,10 +89,11 @@ interface RenderOptions {
  * refetching in the background after the assertions.
  */
 export function renderWithProviders(ui: ReactNode, options: RenderOptions = {}): RenderResult {
-  const { route = '/', withSession = true } = options;
+  const { route = '/', withSession = true, withAuth = false, withMemoryRouter = true } = options;
   resetConnectionState();
   stubUnavailableWebSocket();
   if (withSession) seedTripSession();
+  if (withAuth) seedAuthSession();
 
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -90,13 +102,17 @@ export function renderWithProviders(ui: ReactNode, options: RenderOptions = {}):
     },
   });
 
+  const tree = (
+    <AuthProvider>
+      <TripSessionProvider>
+        <RealtimeProvider>{ui}</RealtimeProvider>
+      </TripSessionProvider>
+    </AuthProvider>
+  );
+
   return render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={[route]}>
-        <TripSessionProvider>
-          <RealtimeProvider>{ui}</RealtimeProvider>
-        </TripSessionProvider>
-      </MemoryRouter>
+      {withMemoryRouter ? <MemoryRouter initialEntries={[route]}>{tree}</MemoryRouter> : tree}
     </QueryClientProvider>,
   );
 }

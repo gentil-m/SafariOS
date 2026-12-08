@@ -71,6 +71,7 @@ describe('the six toolsets', () => {
       'search_locations',
       'search_activities',
       'search_accommodations',
+      'search_route_services',
       'get_trajet',
       'check_permit_availability',
       'revise_itinerary',
@@ -119,13 +120,14 @@ describe('the six toolsets', () => {
       'get_today_schedule',
       'get_contacts',
       'get_tourist_notes',
+      'search_route_services',
     ]);
 
     // A duplicate name inside one agent would make the model's choice ambiguous.
     for (const names of Object.values(byAgent)) {
       expect(new Set(names).size).toBe(names.length);
     }
-    expect(ALL_TOOLS.length).toBe(43);
+    expect(ALL_TOOLS.length).toBe(45);
   });
 
   it('every tool has a description and a JSON Schema with an object type', () => {

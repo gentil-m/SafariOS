@@ -1,9 +1,10 @@
 /**
  * Runtime configuration (prompt.md §12: `VITE_*` values are public by definition).
  *
- * Both values are optional so `pnpm dev` works with no `.env.local`: an empty API base falls
- * back to the page's own origin, which is what a same-origin deployment (Workers static assets
- * or Pages custom domain) needs anyway.
+ * Both values are optional so `vite dev` works with no `.env.local`: an empty API base falls
+ * back to the page's own origin. In local dev that is `http://localhost:5173`, and Vite proxies
+ * `/api`, `/health` and `/ws` to wrangler on :8787. Production static assets on the same host as
+ * the Worker use the same empty-base pattern.
  */
 
 /** Trailing slashes are trimmed so every path can be written as `/api/...`. */

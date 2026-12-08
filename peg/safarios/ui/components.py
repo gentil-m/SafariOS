@@ -13,9 +13,9 @@ Money rule (ADR 001): every `*_usd` column stores an INTEGER NUMBER OF US CENTS.
 and `NewRecord` are the only places that multiply back.
 """
 from workpeg.ui import (
-    Component, State, Center, Column, Row, Container, Divider, Expanded, Icon,
-    Input, Spacer, Spinner, Tag, Text, TextInput, TextArea, Select, Switch,
-    Button, SizedBox, clock, toast, workpeg, dates,
+    Component, State, Center, Column, Row, Container, Divider, Expanded,
+    Icon, Input, Spacer, Spinner, Tag, Text, TextInput, TextArea, Select,
+    Switch, Button, SizedBox, clock, toast, workpeg, dates,
 )
 
 

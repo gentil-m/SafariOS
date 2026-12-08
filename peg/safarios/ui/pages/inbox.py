@@ -1,14 +1,8 @@
-"""The Inbox: every customer message, on every channel, plus the two demo
-buttons that simulate a WhatsApp or an email arriving.
+"""Inbox: customer messages on every channel.
 
-Reads `channel_messages` and `trips`. Writes `channel_messages.processed` and
-`trip_ref` through RowEditor. The "message received" button calls the backend
-simulator `POST {backend_url}/api/sim/channel-message`; `backend_url` and
-`sync_token` come from the `settings` table, never from code, because a compiled
-Peg page is public JavaScript (prompt.md §7).
-
-Every network call is guarded: with the backend down the page still renders and
-says why the button did nothing.
+Reads `channel_messages` and `trips`. Writes `trip_ref` and `processed` through
+RowEditor. The test tab posts to `POST {BACKEND_URL}/api/sim/channel-message`
+using `BACKEND_URL` / `SYNC_TOKEN` compiled with the page (see config.py).
 """
 from workpeg.ui import ( App, Button, Column, Expanded, Input, Modal, Padding,
     Row, Select, Spacer, State, Tab, Table, TableCell, TableHeader, TableRow,
@@ -19,6 +13,10 @@ from workpeg.ui import ( App, Button, Column, Expanded, Input, Modal, Padding,
 from components import ( EmptyState, ErrorNote, LoadingState, PageHeader,
     RowEditor, Section, StatusTag, WhenText,
 )
+# Must match config.py (same file constants are required by the Peg compiler).
+BACKEND_URL = "http://localhost:8787"
+SYNC_TOKEN = "dev-sync-change-me"
+
 LIMIT = 500
 
 # The table namespace every table of this Peg is created with (Admin page).
@@ -28,7 +26,6 @@ NAMESPACE = "safari-os"
 
 class InboxPage(App):
     tables = State({})
-    settings = State({})
     messages = State([])
     trips = State([])
     loading = State(True)
@@ -48,14 +45,44 @@ class InboxPage(App):
     edit_draft = State({})
     edit_label = State("")
 
+    def api_base(self):
+        return BACKEND_URL
+
+    def api_token(self):
+        return SYNC_TOKEN
+
+    def api_ready(self):
+        return BACKEND_URL != "" and SYNC_TOKEN != ""
+
+    def api_label(self):
+        if BACKEND_URL == "":
+            return "not configured"
+        return BACKEND_URL
+
+    def friendly_error(self, message):
+        text = message if message != "" else ""
+        if text == "":
+            return ("Something went wrong. Check your connection and try again.")
+        lower = text.lower()
+        if "http 401" in lower or "http 403" in lower:
+            return "You do not have permission for this action."
+        if "http 404" in lower:
+            return "The server could not find that resource."
+        if "http 409" in lower:
+            return "Another session already handled this item."
+        if "http 4" in lower or "http 5" in lower:
+            return "The server could not complete the request. Try again later."
+        return "Something went wrong. Try again or ask an administrator."
+
     async def on_mount(self):
         store.page_title = "Inbox"
         set_title("Inbox")
-        on_table_change(self.changed)
         await self.load()
 
     async def changed(self, event):
-        await self.load()
+        alias = event.get("alias", "")
+        if alias == "channel_messages" or alias == "":
+            await self.refresh_messages()
 
     async def load(self):
         try:
@@ -64,12 +91,14 @@ class InboxPage(App):
             for table in found:
                 by_alias[table.get("alias", "")] = table["uuid"]
             self.tables = by_alias
-            self.settings = await self.setting_map()
+            msg_uuid = by_alias.get("channel_messages", "")
+            if msg_uuid != "":
+                on_table_change(self.changed, table=msg_uuid)
             self.messages = await self.fetch("channel_messages")
             self.trips = await self.fetch("trips")
             self.error = ""
         except Exception as e:
-            self.error = e.message
+            self.error = self.friendly_error(e.message)
         self.loading = False
 
     async def fetch(self, alias):
@@ -77,29 +106,28 @@ class InboxPage(App):
             return []
         return await workpeg.get_rows(self.tables.get(alias, ""), limit=LIMIT)
 
-    async def setting_map(self):
-        if self.tables.get("settings", "") == "":
-            return {}
-        rows = await workpeg.get_rows(self.tables.get("settings", ""), limit=LIMIT)
-        values = {}
-        for row in rows:
-            values[row["data"].get("key", "")] = row["data"].get("value", "")
-        return values
-
     async def retry(self):
         self.loading = True
         await self.load()
 
+    async def refresh_messages(self):
+        try:
+            self.messages = await self.fetch("channel_messages")
+            self.trips = await self.fetch("trips")
+            self.error = ""
+        except Exception as e:
+            self.error = self.friendly_error(e.message)
+
     # --- backend -----------------------------------------------------------
 
     def backend(self):
-        return self.settings.get("backend_url", "")
+        return self.api_base()
 
     def token(self):
-        return self.settings.get("sync_token", "")
+        return self.api_token()
 
     def backend_ready(self):
-        return self.backend() != ""
+        return self.api_ready()
 
     def set_channel(self, value):
         self.channel = value
@@ -114,9 +142,8 @@ class InboxPage(App):
         if self.sending:
             return
         if not self.backend_ready():
-            self.send_error = ("No backend_url in the settings table. Open "
-                               "Admin, set the backend URL and the sync token, "
-                               "then come back.")
+            self.send_error = (
+                "The backend is not configured in this Peg build yet.")
             return
         if self.sender == "" or self.message_body == "":
             self.send_error = "A sender and a message body are both required."
@@ -141,8 +168,8 @@ class InboxPage(App):
     def readable(self, message):
         if message == "":
             return ("The backend did not answer. Check that it is running and "
-                    "that its URL is right in Admin.")
-        return message
+                    "that BACKEND_URL in config.py matches the Worker.")
+        return self.friendly_error(message)
 
     def go_admin(self):
         navigate(biz_url("/admin"))
@@ -326,8 +353,7 @@ class InboxPage(App):
                     Spacer(),
                     self.send_button(),
                 ),
-                Text("Backend: " + (self.backend() or "not configured"),
-                     variant="caption"),
+                Text("Backend: " + self.api_label(), variant="caption"),
                 gap=16,
             ),
         )
@@ -336,7 +362,7 @@ class InboxPage(App):
         if self.sending:
             return Button("Sending...", disabled=True)
         elif not self.backend_ready():
-            return Button("Set the backend URL first",
+            return Button("Configure config.py first",
                           variant="outline-gray", on_click=self.go_admin)
         else:
             return Button("Message received", icon="send",

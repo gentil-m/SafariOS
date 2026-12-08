@@ -12,10 +12,8 @@ changes become real:
    read-modify-write helper, and `POST {backend_url}/sync/order-result` tells the
    backend what happened.
 
-`settings.auto_apply_low_risk_orders = "true"` is the decided demo behaviour (17
-Nov): a low-risk order is applied by the open operator page without a click, and
-the operator watches the decision land and can undo it. High-risk orders always
-wait for a person, whatever the setting says.
+Every order needs an explicit operator approval; only allowlisted columns are
+written (allowlist on this page).
 """
 from workpeg.ui import ( App, Button, Column, Container, Expanded, Icon, Modal,
     Padding, Row, Spacer, State, Table, TableCell, TableHeader, TableRow, Text,
@@ -26,6 +24,8 @@ from workpeg.ui import ( App, Button, Column, Container, Expanded, Icon, Modal,
 from components import ( EmptyState, ErrorNote, FieldLine, LoadingState,
     PageHeader, Section, StatusTag, WhenText,
 )
+BACKEND_URL = "http://localhost:8787"
+SYNC_TOKEN = "dev-sync-change-me"
 LIMIT = 500
 
 # The table namespace every table of this Peg is created with (Admin page).
@@ -35,30 +35,203 @@ NAMESPACE = "safari-os"
 
 class AgentOrdersPage(App):
     tables = State({})
-    settings = State({})
     orders = State([])
-    trips = State([])
-    steps = State([])
-    vehicles = State([])
-    invoices = State([])
     loading = State(True)
     error = State("")
     busy = State(False)
     note = State("")
-    auto_done = State([])
     handled = State([])
 
     detail_open = State(False)
     detail_ref = State("")
 
+    def api_base(self):
+        return BACKEND_URL
+
+    def api_token(self):
+        return SYNC_TOKEN
+
+    def api_ready(self):
+        return BACKEND_URL != "" and SYNC_TOKEN != ""
+
+    def friendly_error(self, message):
+        text = message if message != "" else ""
+        if text == "":
+            return ("Something went wrong. Check your connection and try again.")
+        lower = text.lower()
+        if "http 401" in lower or "http 403" in lower:
+            return "You do not have permission for this action."
+        if "http 404" in lower:
+            return "The server could not find that resource."
+        if "http 409" in lower:
+            return "Another session already handled this item."
+        if "http 4" in lower or "http 5" in lower:
+            return "The server could not complete the request. Try again later."
+        if "lacks the inbound scope" in lower or "page_keys_closed" in lower:
+            return ("Inbound access must be allowed in Workpeg Settings "
+                    "for this business.")
+        return "Something went wrong. Try again or ask an administrator."
+
+    def safe_sync_detail(self, status):
+        if status == "applied":
+            return ""
+        if status == "rejected":
+            return "rejected_by_operator"
+        if status == "failed":
+            return "apply_failed"
+        return "unknown"
+
+    def patch_looks_like_money(self, key):
+        if key.endswith("_usd"):
+            return True
+        if key.endswith("prix"):
+            return True
+        if key.endswith("amount"):
+            return True
+        if key.endswith("total"):
+            return True
+        if key.endswith("margin"):
+            return True
+        if key.endswith("tax"):
+            return True
+        if key.endswith("deposit"):
+            return True
+        if key.endswith("commission"):
+            return True
+        return False
+
+    def field_allowed_on_table(self, table_alias, key):
+        if table_alias == "trip_steps":
+            if key == "vehicle_ref":
+                return True
+            if key == "driver_ref":
+                return True
+            if key == "guide_ref":
+                return True
+            if key == "start_at":
+                return True
+            if key == "end_at":
+                return True
+            if key == "rooms":
+                return True
+            if key == "activity_ref":
+                return True
+            if key == "accommodation_ref":
+                return True
+            if key == "trajet_ref":
+                return True
+            return False
+        if table_alias == "bookings":
+            if key == "vehicle_ref":
+                return True
+            if key == "driver_ref":
+                return True
+            if key == "guide_ref":
+                return True
+            if key == "resource_ref":
+                return True
+            if key == "date_from":
+                return True
+            if key == "date_to":
+                return True
+            if key == "qty":
+                return True
+            return False
+        if table_alias == "incidents":
+            if key == "explanation":
+                return True
+            if key == "resolution":
+                return True
+            return False
+        if table_alias == "channel_messages":
+            if key == "status":
+                return True
+            if key == "trip_ref":
+                return True
+            return False
+        return False
+
+    def table_allows_agent_patch(self, table_alias):
+        if table_alias == "settings":
+            return False
+        if table_alias == "invoices":
+            return False
+        if table_alias == "payments":
+            return False
+        if table_alias == "quotes":
+            return False
+        if table_alias == "trajets":
+            return False
+        if table_alias == "customers":
+            return False
+        if table_alias == "trips":
+            return False
+        if table_alias == "trip_steps":
+            return True
+        if table_alias == "bookings":
+            return True
+        if table_alias == "incidents":
+            return True
+        if table_alias == "channel_messages":
+            return True
+        return False
+
+    def order_patch_error(self, table_alias, patch):
+        if not self.table_allows_agent_patch(table_alias):
+            if table_alias == "settings" or table_alias == "invoices":
+                return "This table cannot be changed through agent orders."
+            if table_alias == "payments" or table_alias == "quotes":
+                return "This table cannot be changed through agent orders."
+            if table_alias == "trajets" or table_alias == "customers":
+                return "This table cannot be changed through agent orders."
+            if table_alias == "trips":
+                return "This table cannot be changed through agent orders."
+            return "This table is not approved for agent updates."
+        has_field = False
+        for key in patch:
+            if key == "ref" or key == "created_at" or key == "updated_at":
+                pass
+            elif key == "source":
+                pass
+            elif key == "status":
+                return "Status cannot be changed through agent orders."
+            elif self.patch_looks_like_money(key):
+                return "Money columns cannot be changed through agent orders."
+            elif not self.field_allowed_on_table(table_alias, key):
+                return "Field " + key + " is not allowed on " + table_alias + "."
+            else:
+                has_field = True
+        if not has_field:
+            return "The patch has no allowed fields."
+        return ""
+
+    def build_order_patch(self, table_alias, patch):
+        filtered = {}
+        for key in patch:
+            value = patch[key]
+            if key == "ref" or key == "created_at" or key == "updated_at":
+                pass
+            elif key == "source":
+                pass
+            elif key == "status":
+                pass
+            elif self.patch_looks_like_money(key):
+                pass
+            elif not self.field_allowed_on_table(table_alias, key):
+                pass
+            else:
+                filtered[key] = value
+        return filtered
+
     async def on_mount(self):
         store.page_title = "Agent orders"
         set_title("Agent orders")
-        on_table_change(self.changed)
         await self.load()
 
     async def changed(self, event):
-        await self.load()
+        alias = event.get("alias", "")
+        if alias == "agent_orders" or alias == "":
+            await self.refresh_orders()
 
     async def load(self):
         try:
@@ -67,51 +240,33 @@ class AgentOrdersPage(App):
             for table in found:
                 by_alias[table.get("alias", "")] = table["uuid"]
             self.tables = by_alias
-            self.settings = await self.setting_map()
+            orders_uuid = by_alias.get("agent_orders", "")
+            if orders_uuid != "":
+                on_table_change(self.changed, table=orders_uuid)
             self.orders = await self.fetch("agent_orders")
-            self.trips = await self.fetch("trips")
-            self.steps = await self.fetch("trip_steps")
-            self.vehicles = await self.fetch("vehicles")
-            self.invoices = await self.fetch("invoices")
             self.error = ""
         except Exception as e:
-            self.error = e.message
+            self.error = self.friendly_error(e.message)
         self.loading = False
-        await self.auto_apply()
 
     async def fetch(self, alias):
         if self.tables.get(alias, "") == "":
             return []
         return await workpeg.get_rows(self.tables.get(alias, ""), limit=LIMIT)
 
-    async def setting_map(self):
-        if self.tables.get("settings", "") == "":
-            return {}
-        rows = await workpeg.get_rows(self.tables.get("settings", ""), limit=LIMIT)
-        values = {}
-        for row in rows:
-            values[row["data"].get("key", "")] = row["data"].get("value", "")
-        return values
-
     async def retry(self):
         self.loading = True
         await self.load()
 
     async def refresh(self):
-        """Re-read the tables without running auto-apply again.
+        await self.refresh_orders()
 
-        Called after a decision, so the list shows what the server now holds and
-        the page does not treat a just-applied order as new work.
-        """
+    async def refresh_orders(self):
         try:
             self.orders = await self.fetch("agent_orders")
-            self.trips = await self.fetch("trips")
-            self.steps = await self.fetch("trip_steps")
-            self.vehicles = await self.fetch("vehicles")
-            self.invoices = await self.fetch("invoices")
             self.error = ""
         except Exception as e:
-            self.error = e.message
+            self.error = self.friendly_error(e.message)
 
     def go_admin(self):
         navigate(biz_url("/admin"))
@@ -119,22 +274,19 @@ class AgentOrdersPage(App):
     # --- backend -----------------------------------------------------------
 
     def backend(self):
-        return self.settings.get("backend_url", "")
+        return self.api_base()
 
     def token(self):
-        return self.settings.get("sync_token", "")
+        return self.api_token()
 
     def backend_ready(self):
-        return self.backend() != ""
-
-    def auto_enabled(self):
-        return self.settings.get("auto_apply_low_risk_orders", "") == "true"
+        return self.api_ready()
 
     def readable(self, message):
         if message == "":
             return ("The backend did not answer. The order was not claimed, so "
                     "nothing was changed — check that the backend is running.")
-        return message
+        return self.friendly_error(message)
 
     async def push_delta(self, alias, row_data):
         """Tell the replica about one row the Peg just wrote (POST /sync/delta)."""
@@ -198,76 +350,12 @@ class AgentOrdersPage(App):
     def target_label(self, order):
         alias = self.target_table(order)
         ref = order["data"].get("target_ref", "")
-        if alias == "trips":
-            return self.trip_title(ref)
-        elif alias == "trip_steps":
-            return "Step " + ref
-        elif alias == "vehicles":
-            return "Vehicle " + self.vehicle_plate(ref)
-        elif alias == "invoices":
-            return "Invoice " + self.invoice_number(ref)
-        else:
-            return alias + " " + ref
-
-    def trip_title(self, ref):
-        found = next((t for t in self.trips
-                      if t["data"].get("ref", "") == ref), None)
-        if found is None:
-            return ref
-        return found["data"].get("title", ref)
-
-    def vehicle_plate(self, ref):
-        found = next((v for v in self.vehicles
-                      if v["data"].get("ref", "") == ref), None)
-        if found is None:
-            return ref
-        return found["data"].get("plate", ref)
-
-    def invoice_number(self, ref):
-        found = next((i for i in self.invoices
-                      if i["data"].get("ref", "") == ref), None)
-        if found is None:
-            return ref
-        return found["data"].get("number", ref)
-
-    def rows_of_alias(self, alias):
-        if alias == "trips":
-            return self.trips
-        elif alias == "trip_steps":
-            return self.steps
-        elif alias == "vehicles":
-            return self.vehicles
-        elif alias == "invoices":
-            return self.invoices
-        else:
-            return []
+        return alias + " · " + ref
 
     def table_uuid(self, alias):
         return self.tables.get(alias, "")
 
     # --- applying ----------------------------------------------------------
-
-    async def auto_apply(self):
-        """Apply every pending low-risk order, once each, when the setting says so.
-
-        `handled` holds the refs this page has already acted on, so a re-read
-        never retries one and the loop below cannot chase its own tail: each
-        pass marks the order in the table, and a marked order is no longer
-        pending. High-risk orders are never touched here whatever the setting
-        says — they always wait for a click.
-        """
-        if not self.auto_enabled():
-            return
-        if self.busy:
-            return
-        for order in self.pending():
-            ref = order["data"].get("ref", "")
-            if order["data"].get("risk", "high") != "low":
-                pass
-            elif ref in self.handled:
-                pass
-            else:
-                await self.apply_order(order, True)
 
     async def approve(self, ref):
         order = self.order_by_ref(ref)
@@ -313,12 +401,20 @@ class AgentOrdersPage(App):
             self.busy = False
             await self.refresh()
             return
-        patch = self.patch_of(order)
-        if len(patch) == 0:
-            await self.fail(order, "patch_json is not a JSON object")
+        patch_raw = self.patch_of(order)
+        if len(patch_raw) == 0:
+            await self.fail(order, "patch_invalid")
             self.busy = False
             await self.refresh()
             return
+        patch_err = self.order_patch_error(alias, patch_raw)
+        if patch_err != "":
+            await self.fail(order, "patch_rejected")
+            self.busy = False
+            self.note = patch_err
+            await self.refresh()
+            return
+        patch = self.build_order_patch(alias, patch_raw)
         uuid = self.table_uuid(alias)
         if uuid == "":
             await self.fail(order, "table " + alias + " does not exist")
@@ -330,7 +426,7 @@ class AgentOrdersPage(App):
             target = next((r for r in rows
                            if r["data"].get("ref", "") == target_ref), None)
             if target is None:
-                await self.fail(order, "no row with that ref")
+                await self.fail(order, "target_missing")
                 self.busy = False
                 await self.refresh()
                 return
@@ -346,17 +442,11 @@ class AgentOrdersPage(App):
             if order_data is not None:
                 await self.push_delta("agent_orders", order_data)
             await self.report(order, "applied", "")
-            if automatic:
-                self.auto_done = self.auto_done + [ref]
-                self.note = ("Auto-applied a low-risk order: " + ref
-                             + " on " + alias + ".")
-                toast("Low-risk order applied automatically", kind="success")
-            else:
-                self.note = "Order applied: " + ref + " on " + alias + "."
-                toast(self.note, kind="success")
+            self.note = "Order applied: " + ref + " on " + alias + "."
+            toast(self.note, kind="success")
         except Exception as e:
-            await self.fail(order, e.message)
-            toast(e.message, kind="danger")
+            await self.fail(order, "apply_failed")
+            toast(self.friendly_error(e.message), kind="danger")
         self.busy = False
         await self.refresh()
 
@@ -371,9 +461,8 @@ class AgentOrdersPage(App):
     async def claim(self, order):
         """Claim the order on the backend. False means: do not touch it."""
         if not self.backend_ready():
-            self.note = ("Applied in Workpeg only: no backend URL is set, so "
-                         "the order could not be claimed. Another tab could "
-                         "still apply it — set the backend URL in Admin.")
+            self.note = ("Applied in Workpeg only: BACKEND_URL is empty in "
+                         "config.py, so the order could not be claimed.")
             return True
         ref = order["data"].get("ref", "")
         try:
@@ -398,7 +487,7 @@ class AgentOrdersPage(App):
         try:
             await http.post(self.backend() + "/sync/order-result",
                             {"orderRef": ref, "status": status,
-                             "error": detail},
+                             "error": self.safe_sync_detail(status)},
                             auth=self.token())
         except Exception as e:
             self.note = (self.note + " The result could not be reported: "
@@ -456,7 +545,7 @@ class AgentOrdersPage(App):
         elif self.tables.get("agent_orders", "") == "":
             return EmptyState(
                 "robot", "No agent orders table in this business",
-                "Open Admin and run Table setup once, then load the demo data.",
+                "Open Admin and run Table setup once.",
                 Button("Open Admin", variant="outline-gray",
                        on_click=self.go_admin),
             )
@@ -471,30 +560,17 @@ class AgentOrdersPage(App):
             )
 
     def policy_line(self):
-        if self.auto_enabled():
-            return Container(
-                Row(
-                    Icon("bolt", size=16),
-                    Expanded(Text("Low-risk orders are applied automatically as "
-                                  "this page loads. High-risk orders always "
-                                  "wait for a click.", variant="muted")),
-                    gap=8, align="center",
-                ),
-                variant="card", padding=16,
-            )
-        else:
-            return Container(
-                Row(
-                    Icon("hand-stop", size=16),
-                    Expanded(Text("Auto-apply is off: every order waits for a "
-                                  "click. Turn it on in Admin → Settings with "
-                                  "auto_apply_low_risk_orders.", variant="muted")),
-                    Button("Open Admin", variant="outline-gray",
-                           on_click=self.go_admin),
-                    gap=8, align="center",
-                ),
-                variant="card", padding=16,
-            )
+        return Container(
+            Row(
+                Icon("hand-stop", size=16),
+                Expanded(Text(
+                    "Every order needs your approval. Only assignment fields "
+                    "on steps and bookings can be applied.",
+                    variant="muted")),
+                gap=8, align="center",
+            ),
+            variant="card", padding=16,
+        )
 
     def pending_section(self):
         if len(self.pending()) == 0:

@@ -43,12 +43,12 @@ scripts/
 
 | Agent | Tools | Handler |
 |---|---|---|
-| **Planner** | `extract_request`, `list_itinerary_templates`, `search_locations`, `search_activities`, `search_accommodations`, `get_trajet`, `check_permit_availability`, `validate_itinerary` | all real (replica reads + `shared/itinerary.ts`) |
+| **Planner** | `extract_request`, `list_itinerary_templates`, `search_locations`, `search_activities`, `search_accommodations`, `search_route_services`, `get_trajet`, `check_permit_availability`, `validate_itinerary` | all real (replica reads + `shared/itinerary.ts`); `search_route_services` reads the demo route catalogue |
 | **Booker** | `check_availability`, `hold_room`, `hold_permit`, `assign_vehicle`, `assign_driver`, `assign_guide`, `release_hold` | real: availability in code, holds as new `bookings` rows, assignments as orders |
 | **Finance** | `compute_quote`, `create_quote_draft`, `explain_quote`, `create_invoice`, `record_payment`, `compute_commissions`, `list_unpaid` | real: `shared/pricing` for every number |
 | **Trip Monitor** | `get_trip_schedule`, `shift_transfer`, `find_free_driver`, `find_free_vehicle`, `reassign_driver`, `reassign_vehicle`, `notify_hotel`, `notify_tourist`, `propose_alternative_activity`, `mark_incident_resolved`, `escalate_to_operator` | real: orders + simulated notifications |
 | **Operator Assistant** | `who_is_free`, `list_unpaid`, `draft_reminders`, `generate_report` | real: read-only plus drafts, never sends |
-| **Travel Assistant** | `get_trip`, `get_today_schedule`, `get_contacts`, `get_tourist_notes` | real: read-only by construction (no write port reached) |
+| **Travel Assistant** | `get_trip`, `get_today_schedule`, `get_contacts`, `get_tourist_notes`, `search_route_services` | real: read-only by construction (no write port reached) |
 
 Every write goes through `WorkpegWriter`, which has **no update and no delete**: an agent that needs
 to change a row appends an `agent_orders` row (R4).

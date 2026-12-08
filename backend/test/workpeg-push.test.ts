@@ -10,7 +10,7 @@
  */
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createOutboundWriter, WorkpegWriterAdapter } from '../src/agents/adapters/writer';
-import { readConfig } from '../src/env';
+import { readConfig, readInboundKeys } from '../src/env';
 import { EventPublisher } from '../src/services/events';
 import { ReplicaClient } from '../src/services/replica-client';
 import { TripService } from '../src/services/trips/service';
@@ -136,6 +136,7 @@ describe('a replica-only deployment pushes nothing', () => {
       env: { ...testEnv, DATA_MODE: 'local-seed' },
       config: readConfig({ ...testEnv, DATA_MODE: 'local-seed' }),
       replica: new ReplicaClient(testEnv.REPLICA),
+      inboundKeys: new Map(),
     });
     const outcome = await writer.pushRow('trips', { ref: 'trp_01M3TC5ZZZZ000000000000000' });
     expect(outcome.status).toBe('local');
@@ -148,6 +149,7 @@ describe('a replica-only deployment pushes nothing', () => {
       env: { ...testEnv, DATA_MODE: 'workpeg' },
       config: readConfig({ ...testEnv, DATA_MODE: 'workpeg' }),
       replica: new ReplicaClient(testEnv.REPLICA),
+      inboundKeys: readInboundKeys({ ...testEnv, DATA_MODE: 'workpeg' }),
       fetchImpl: inbound.fetchImpl,
     });
     // The test bindings configure a `trips` inbound key, which is exactly the deployment the
@@ -167,7 +169,7 @@ describe('a replica-only deployment pushes nothing', () => {
       env: { ...testEnv, DATA_MODE: 'workpeg' },
       config: readConfig({ ...testEnv, DATA_MODE: 'workpeg' }),
       replica: new ReplicaClient(testEnv.REPLICA),
-      // No key for `accommodations` in the bindings: the honest answer is `no_key`, never a throw.
+      inboundKeys: new Map(),
       fetchImpl: fakeInbound().fetchImpl,
     });
     const outcome = await writer.pushRow('accommodations', { ref: 'acc_x' });

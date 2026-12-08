@@ -1,9 +1,9 @@
 /**
  * Entry point.
  *
- * Provider order matters: the trip session is the outermost piece of state (everything below can
- * call per-trip APIs), realtime sits inside it (one socket per session), and TanStack Query wraps
- * both (the realtime hook invalidates its cache).
+ * Provider order: query, router, account session, trip session, realtime. An account is optional;
+ * trip pages still use the trip token. Realtime sits inside the trip session (one socket per
+ * trip), and TanStack Query wraps the tree so the realtime hook can invalidate its cache.
  */
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -13,6 +13,7 @@ import { BrowserRouter } from 'react-router';
 import { AppRoutes } from './app';
 import { ErrorBoundary } from './components/error-boundary';
 import { ApiError } from './lib/api';
+import { AuthProvider } from './lib/auth-context';
 import { RealtimeProvider } from './lib/realtime-context';
 import { TripSessionProvider } from './lib/trip-session-context';
 import './styles/index.css';
@@ -47,11 +48,13 @@ createRoot(rootElement).render(
     <ErrorBoundary>
       <QueryClientProvider client={queryClient}>
         <BrowserRouter>
-          <TripSessionProvider>
-            <RealtimeProvider>
-              <AppRoutes />
-            </RealtimeProvider>
-          </TripSessionProvider>
+          <AuthProvider>
+            <TripSessionProvider>
+              <RealtimeProvider>
+                <AppRoutes />
+              </RealtimeProvider>
+            </TripSessionProvider>
+          </AuthProvider>
         </BrowserRouter>
       </QueryClientProvider>
     </ErrorBoundary>

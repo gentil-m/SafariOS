@@ -21,6 +21,7 @@ const TEST_SECRETS = {
   FLW_PUBLIC_KEY: 'FLWPUBK_TEST-000000000000000000000000000000000000-X',
   FLW_SECRET_KEY: 'FLWSECK_TEST-000000000000000000000000000000000000-X',
   FLW_WEBHOOK_HASH: 'test-flutterwave-webhook-hash',
+  AUTH_JWT_SECRET: 'test-auth-jwt-secret-0123456789abcd',
 } as const;
 
 /**
@@ -36,8 +37,8 @@ const TEST_SECRETS = {
  */
 const TEST_VARS = {
   AGENT_RUNNER: 'stub',
-  AWS_REGION: 'eu-west-3',
-  BEDROCK_MODEL_ID: 'mistral.mistral-large-2402-v1:0',
+  AWS_REGION: 'us-east-1',
+  BEDROCK_MODEL_ID: 'global.xai.grok-4.7',
 } as const;
 
 export default defineConfig({

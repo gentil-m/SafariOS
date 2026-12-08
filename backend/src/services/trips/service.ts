@@ -39,7 +39,7 @@ import {
 import { logLevelFromEnv, StructuredLogger } from '../../agents/adapters/logger';
 import { createOutboundWriter, type WorkpegWriterAdapter } from '../../agents/adapters/writer';
 import { OrchestratorClient } from '../../do/orchestrator';
-import type { Config, Env } from '../../env';
+import { type Config, type Env, readInboundKeys } from '../../env';
 import { randomToken } from '../../lib/crypto';
 import { ApiError } from '../../lib/errors';
 import { parseRow } from '../../lib/rows';
@@ -103,6 +103,7 @@ export class TripService {
               env: deps.env,
               config: deps.config,
               replica: deps.replica,
+              inboundKeys: readInboundKeys(deps.env),
               logger: this.logger,
             })
           : null

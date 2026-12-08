@@ -10,6 +10,7 @@ import type {
   ButtonHTMLAttributes,
   InputHTMLAttributes,
   ReactNode,
+  SelectHTMLAttributes,
   TextareaHTMLAttributes,
 } from 'react';
 
@@ -20,15 +21,16 @@ import type {
 type ButtonVariant = 'primary' | 'secondary' | 'ghost';
 
 const BUTTON_BASE =
-  'inline-flex items-center justify-center gap-2 rounded-xl font-semibold transition ' +
+  'inline-flex items-center justify-center gap-2 rounded-[2px] font-mono text-xs font-medium tracking-[0.1em] uppercase transition ' +
   'disabled:cursor-not-allowed disabled:opacity-55 focus-visible:outline-2 ' +
-  'focus-visible:outline-offset-2 focus-visible:outline-brand';
+  'focus-visible:outline-offset-3 focus-visible:outline-brand';
 
 const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
-  primary: 'bg-brand text-white px-5 py-3 hover:bg-brand-strong active:bg-brand-strong',
+  primary:
+    'border border-brand bg-brand px-5 py-3 text-[var(--token-bg-base)] hover:brightness-110 active:translate-y-px',
   secondary:
-    'bg-surface text-ink border border-line px-5 py-3 hover:bg-surface-muted active:bg-surface-muted',
-  ghost: 'text-brand px-3 py-2 hover:bg-brand-soft',
+    'panel-solid border-[var(--token-gilt)] text-ink px-5 py-3 hover:bg-[var(--token-gilt-soft)] active:translate-y-px',
+  ghost: 'text-ink-soft px-3 py-2 hover:text-ink active:scale-[0.99]',
 };
 
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
@@ -88,7 +90,7 @@ export function Card({
 }) {
   return (
     <section
-      className={`rounded-card border border-line bg-surface p-4 shadow-sm ${className}`}
+      className={`panel-solid p-4 ${className}`}
       {...(role === undefined ? {} : { role })}
       {...(live === undefined ? {} : { 'aria-live': live })}
     >
@@ -123,7 +125,7 @@ export function Banner({
   const tones: Record<typeof tone, string> = {
     info: 'border-brand/25 bg-brand-soft text-brand-strong',
     success: 'border-brand/25 bg-brand-soft text-brand-strong',
-    warning: 'border-accent/30 bg-accent-soft text-accent',
+    warning: 'border-warning/35 bg-warning-soft text-warning',
     error: 'border-danger/30 bg-danger-soft text-danger',
   };
   return (
@@ -191,9 +193,9 @@ export function Field({ id, label, hint, error, optional, children }: FieldProps
 }
 
 const INPUT_CLASS =
-  'w-full rounded-xl border bg-surface px-3.5 py-3 text-base text-ink placeholder:text-ink-soft/70 ' +
-  'focus:border-brand focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-1 ' +
-  'focus-visible:outline-brand disabled:bg-surface-muted';
+  'w-full rounded-[2px] border bg-surface-muted px-3.5 py-3 text-base text-ink placeholder:text-ink-faint ' +
+  'focus:border-[var(--token-gilt)] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-1 ' +
+  'focus-visible:outline-brand disabled:opacity-60';
 
 export function TextInput({
   invalid = false,
@@ -206,6 +208,23 @@ export function TextInput({
       aria-invalid={invalid || undefined}
       {...rest}
     />
+  );
+}
+
+export function SelectInput({
+  invalid = false,
+  className = '',
+  children,
+  ...rest
+}: SelectHTMLAttributes<HTMLSelectElement> & { invalid?: boolean }) {
+  return (
+    <select
+      className={`${INPUT_CLASS} ${invalid ? 'border-danger' : 'border-line'} ${className}`}
+      aria-invalid={invalid || undefined}
+      {...rest}
+    >
+      {children}
+    </select>
   );
 }
 

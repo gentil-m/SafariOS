@@ -342,4 +342,13 @@ describe('/ws authorisation in the Worker', () => {
     response.webSocket?.accept();
     response.webSocket?.close();
   });
+
+  it('upgrades when the browser sends an Origin, instead of failing on frozen headers', async () => {
+    const response = await api(`/ws?room=operator&token=${TEST_SYNC_TOKEN}`, {
+      headers: { Upgrade: 'websocket', Origin: 'http://localhost:5173' },
+    });
+    expect(response.status).toBe(101);
+    response.webSocket?.accept();
+    response.webSocket?.close();
+  });
 });

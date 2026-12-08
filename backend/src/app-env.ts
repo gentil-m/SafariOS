@@ -9,6 +9,8 @@ import type { OrchestratorClient } from './do/orchestrator';
 import type { Config, Env } from './env';
 import type { PaymentService } from './payments/service';
 import type { AgentLogService } from './services/agent-logs';
+import type { AuthService } from './services/auth/service';
+import type { DiscoverService } from './services/discover/service';
 import type { EventPublisher } from './services/events';
 import type { OperatorService } from './services/operator';
 import type { ReplicaClient } from './services/replica-client';
@@ -21,12 +23,14 @@ export interface AppServices {
   readonly replica: ReplicaClient;
   readonly events: EventPublisher;
   readonly trips: TripService;
+  readonly discover: DiscoverService;
   readonly sync: SyncService;
   readonly operator: OperatorService;
   readonly simulators: SimulatorService;
   readonly agentLogs: AgentLogService;
   readonly payments: PaymentService;
   readonly orchestrator: OrchestratorClient;
+  readonly auth: AuthService;
 }
 
 export interface AppEnv {

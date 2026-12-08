@@ -23,11 +23,17 @@ class ControlledWebSocket {
   static readonly CLOSED = 3;
 
   readonly url: string;
+  readyState = ControlledWebSocket.CONNECTING;
   private readonly listeners = new Map<string, ((event: Event) => void)[]>();
 
   constructor(url: string) {
     this.url = url;
     ControlledWebSocket.instances.push(this);
+  }
+
+  open(): void {
+    this.readyState = ControlledWebSocket.OPEN;
+    this.emit('open');
   }
 
   addEventListener(type: string, listener: (event: Event) => void): void {
@@ -46,6 +52,7 @@ class ControlledWebSocket {
   }
 
   close(): void {
+    this.readyState = ControlledWebSocket.CLOSED;
     this.emit('close');
   }
 
@@ -214,6 +221,13 @@ describe('createTripRealtime', () => {
   });
 
   it('reconnects with exponential backoff and stops when closed', async () => {
+    installFetchMock([
+      {
+        method: 'GET',
+        path: '/api/agent-logs',
+        respond: () => ({ json: buildAgentLogsResponse() }),
+      },
+    ]);
     const client = createTripRealtime({
       tripRef: TRIP_REF,
       tripToken: TRIP_TOKEN,

@@ -1,5 +1,5 @@
 /**
- * Amazon Bedrock Converse API client with a tool-calling loop (Mistral models only).
+ * Amazon Bedrock Converse API client with a tool-calling loop (xAI Grok and Mistral).
  *
  * Plain `fetch` + optional `aws4fetch` for SigV4 — no AWS SDK, so this runs inside workerd.
  * Endpoint: `POST https://bedrock-runtime.{region}.amazonaws.com/model/{modelId}/converse`
@@ -12,7 +12,7 @@
  * behaviour without code changes in the harness.
  */
 import { AwsClient } from 'aws4fetch';
-import type { BedrockConfig } from '../config';
+import { type BedrockConfig, type BedrockReasoningEffort, isGrokBedrockModelId } from '../config';
 import type { LlmFailureReason } from '../errors';
 import {
   type AgentTool,
@@ -72,6 +72,7 @@ interface ConverseRequestBody {
       | { readonly any: Record<string, never> }
       | { readonly auto: Record<string, never> };
   };
+  readonly additionalModelRequestFields?: Readonly<Record<string, unknown>>;
 }
 
 interface ConverseResponseBody {
@@ -341,8 +342,38 @@ export function converseToolConfig(
     // Wrap-up is prose-only; `auto` does not force another tool (unlike `any`).
     return { tools: toolSpecs, toolChoice: { auto: {} } };
   }
-  // Mistral Large 2402 on Converse returns prose unless `toolChoice.any` is set (measured 1 Dec 2026).
+  // Mistral and Grok on Converse need an explicit tool choice during the tool phase (measured 1 Dec 2026).
   return { tools: toolSpecs, toolChoice: { any: {} } };
+}
+
+/** Per-agent reasoning depth when the configured model is Grok. */
+export function reasoningEffortForAgent(
+  agent: string,
+  base: BedrockReasoningEffort | null,
+): BedrockReasoningEffort | null {
+  if (base === null) return null;
+  switch (agent) {
+    case 'planner':
+    case 'trip_monitor':
+      return 'xhigh';
+    case 'booker':
+    case 'finance':
+      return 'high';
+    default:
+      return base === 'xhigh' ? 'high' : base;
+  }
+}
+
+function temperatureForAgent(agent: string, base: number): number {
+  switch (agent) {
+    case 'finance':
+      return Math.min(base, 0.1);
+    case 'planner':
+    case 'trip_monitor':
+      return Math.max(base, 0.25);
+    default:
+      return base;
+  }
 }
 
 /**
@@ -594,7 +625,7 @@ export class BedrockClient {
       let fatal = false;
       for (let attempt = 0; attempt < 2; attempt += 1) {
         llmCalls += 1;
-        const result = await this.attempt(transcript, tools, wrapUp, model, request.now);
+        const result = await this.attempt(transcript, tools, wrapUp, model, request);
         if (result.kind === 'turn') {
           return {
             ok: true,
@@ -625,8 +656,9 @@ export class BedrockClient {
     tools: readonly AgentTool[],
     wrapUp: boolean,
     model: string,
-    now: () => number,
+    request: ToolLoopRequest,
   ): Promise<Attempt> {
+    const now = request.now;
     const controller = new AbortController();
     let timedOut = false;
     const timer = setTimeout(() => {
@@ -635,14 +667,23 @@ export class BedrockClient {
     }, this.config.timeoutMs);
 
     const { system, messages } = wireToConverse(transcript);
+    const grok = isGrokBedrockModelId(model);
+    const reasoning =
+      grok && !wrapUp
+        ? reasoningEffortForAgent(request.agent, this.config.reasoningEffort)
+        : grok
+          ? ('medium' as const)
+          : null;
     const body: ConverseRequestBody = {
       messages,
       ...(system.length > 0 ? { system } : {}),
       inferenceConfig: {
-        // Mistral Large max output is 4K tokens (model card).
-        maxTokens: 4_096,
-        temperature: this.config.temperature,
+        maxTokens: this.config.maxOutputTokens,
+        temperature: temperatureForAgent(request.agent, this.config.temperature),
       },
+      ...(reasoning !== null
+        ? { additionalModelRequestFields: { reasoning_effort: reasoning } }
+        : {}),
       ...(() => {
         const toolConfig = converseRequestToolConfig(tools, messages, wrapUp);
         return toolConfig === undefined ? {} : { toolConfig };

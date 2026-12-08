@@ -37,6 +37,7 @@ import { logLevelFromEnv, StructuredLogger } from '../agents/adapters/logger';
 import type { BudgetedLlm, UsageTotals } from '../agents/llm';
 import { materialisePlan, PLANNING_TRIGGERS } from '../agents/materialise';
 import { buildAgentGraph } from '../agents/wiring';
+import { loadInboundKeys } from '../workpeg/inbound-keys';
 import type { Env } from '../env';
 import { readConfig } from '../env';
 import { ApiError } from '../lib/errors';
@@ -237,13 +238,32 @@ export class OrchestratorDO implements DurableObject {
     // The real agent runner by default (`AGENT_RUNNER=real`); `stub` stays available for the tests
     // that assert this class's scheduling rules without any agent logic, and an explicit `runner`
     // (the failure tests) always wins.
-    const graph = buildAgentGraph({ env, config, replica, logger: this.logger });
-    this.runner = runner ?? graph.runner;
-    this.writer = graph.writer;
-    this.llm = graph.llm;
     this.applier = config.orderApplier === 'local' ? new OrderApplier({ replica, events }) : null;
+    if (runner !== undefined) {
+      this.runner = runner;
+      this.writer = null;
+      this.llm = null;
+    } else {
+      this.runner = null as unknown as AgentRunner;
+      this.writer = null;
+      this.llm = null;
+    }
     ctx.blockConcurrencyWhile(async () => {
       applySchema(this.sql, RUNS_SCHEMA);
+      if (runner !== undefined) {
+        return;
+      }
+      const inboundKeys = await loadInboundKeys(env);
+      const graph = buildAgentGraph({
+        env,
+        config,
+        replica,
+        logger: this.logger,
+        inboundKeys,
+      });
+      this.runner = graph.runner;
+      this.writer = graph.writer;
+      this.llm = graph.llm;
     });
   }
 

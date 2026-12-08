@@ -29,7 +29,7 @@ import {
   type WorkpegWriter as WorkpegWriterPort,
 } from '@safarios/agents';
 import type { CreateOrderInput } from '@safarios/shared';
-import type { Config, Env } from '../env';
+import { type Config, type Env, readInboundKeys } from '../env';
 import { TEMPLATE_ROWS } from '../generated/templates';
 import type { AgentRunner } from '../orchestrator/port';
 import { FailingAgentRunner, StubAgentRunner } from '../orchestrator/stub-runner';
@@ -72,6 +72,7 @@ export interface BuildGraphOptions {
   readonly env: Env;
   readonly config: Config;
   readonly replica: ReplicaClient;
+  readonly inboundKeys?: ReadonlyMap<string, string>;
   readonly logger?: Logger;
   /** Injected by a test that wants a specific runner (e.g. `FailingAgentRunner`). */
   readonly runner?: AgentRunner;
@@ -134,10 +135,12 @@ export function buildAgentGraph(options: BuildGraphOptions): AgentGraph {
 
   // `local-seed` mode has no Peg: everything stays in the replica. The same factory builds the
   // writer the tourist API pushes its own rows through, so the two paths cannot disagree.
+  const inboundKeys = options.inboundKeys ?? readInboundKeys(options.env);
   const writer = createOutboundWriter({
     env: options.env,
     config: options.config,
     replica: options.replica,
+    inboundKeys,
     logger,
   });
 

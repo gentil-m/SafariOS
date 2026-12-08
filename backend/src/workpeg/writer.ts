@@ -241,7 +241,9 @@ export class WorkpegWriter {
    */
   async write(write: InboundWrite): Promise<WriteResult> {
     const priority = write.priority ?? 'normal';
-    const key = this.options.keys.get(write.table);
+    const perTable = this.options.keys.get(write.table);
+    const wildcard = this.options.keys.get('*');
+    const key = perTable ?? wildcard;
     if (key === undefined) {
       return {
         ok: false,
@@ -254,7 +256,10 @@ export class WorkpegWriter {
       };
     }
 
-    const serialised = JSON.stringify({ data: write.columns });
+    const serialised =
+      perTable === undefined && wildcard !== undefined
+        ? JSON.stringify({ table: write.table, data: write.columns })
+        : JSON.stringify({ data: write.columns });
     const bodyBytes = new TextEncoder().encode(serialised).length;
     if (bodyBytes > MAX_BODY_BYTES) {
       return {

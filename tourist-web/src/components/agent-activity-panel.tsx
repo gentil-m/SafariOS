@@ -11,14 +11,14 @@ import { timeOfDay } from '../lib/format';
 import { useRealtime } from '../lib/realtime-context';
 
 const STATUS_MARK: Record<LiveLogLine['status'], string> = {
-  ok: '✓',
-  error: '!',
+  ok: 'OK',
+  error: 'ERR',
   timeout: '…',
 };
 
 function statusClass(status: LiveLogLine['status']): string {
   if (status === 'error') return 'text-danger';
-  if (status === 'timeout') return 'text-accent';
+  if (status === 'timeout') return 'text-warning';
   return 'text-brand';
 }
 
@@ -38,7 +38,7 @@ export function AgentActivityPanel({ compact = false }: { compact?: boolean }) {
   return (
     <aside
       aria-labelledby="agent-activity-title"
-      className="rounded-card border border-line bg-surface"
+      className="panel-solid overflow-hidden"
     >
       <div className="flex items-center justify-between gap-2 border-b border-line px-3 py-2">
         <h2

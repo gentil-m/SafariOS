@@ -51,7 +51,7 @@ export function corsHeaders(
     // `authorization` is required: the Peg sends its sync token as a Bearer credential (see the
     // header comment), and without it the browser blocks the request at the preflight.
     'access-control-allow-headers':
-      'content-type,x-sync-token,authorization,verif-hash,x-sync-session',
+      'content-type,x-sync-token,x-trip-token,authorization,verif-hash,x-sync-session',
     'access-control-max-age': '86400',
     'access-control-expose-headers': 'retry-after',
     vary: 'origin',
@@ -108,6 +108,15 @@ export function requireSimulatorAccess(
 ): void {
   if (options.demoMode) return;
   requireSyncToken(request, options.syncToken);
+}
+
+/** Tourist account JWT (login/register), without interpreting sync tokens. */
+export function readBearerToken(request: Request): string | null {
+  const authorization = request.headers.get('authorization');
+  if (authorization === null) return null;
+  const match = /^Bearer\s+(.+)$/i.exec(authorization.trim());
+  const bearer = match?.[1]?.trim();
+  return bearer === undefined || bearer === '' ? null : bearer;
 }
 
 /** The trip token travels in `X-Trip-Token`, or in `?token=` for the WebSocket upgrade. */

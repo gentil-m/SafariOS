@@ -35,7 +35,6 @@ class AppShell(Shell):
                 NavItem("Agent log", biz_url("/agent-log"), icon="activity"),
                 NavItem("Agent orders", biz_url("/agent-orders"),
                         icon="robot"),
-                NavItem("Simulator", biz_url("/simulator"), icon="flask"),
             ),
             NavSection(
                 "Setup",

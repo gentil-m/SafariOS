@@ -28,6 +28,9 @@ import {
   type CreatePaymentBody,
   type CreatePaymentResponse,
   createPaymentResponseSchema,
+  type DiscoverRequest,
+  type DiscoverResponse,
+  discoverResponseSchema,
   type TodayProgramme,
   type TripMessageResponse,
   type TripRequestBody,
@@ -38,6 +41,7 @@ import {
   tripRequestResponseSchema,
   tripViewSchema,
 } from '@safarios/shared';
+import { loadAuthToken } from './auth-session';
 import { API_BASE_URL } from './config';
 import { markReachable, markUnreachable } from './connection';
 
@@ -139,13 +143,15 @@ async function toApiError(response: Response): Promise<ApiError> {
  * One request, one schema. `T` is always inferred from the schema, so a caller cannot ask for a
  * type the contract does not define.
  */
-async function request<T>(
+export async function request<T>(
   options: RequestOptions,
   schema: { parse: (value: unknown) => T },
 ): Promise<T> {
   const headers: Record<string, string> = { accept: 'application/json' };
   if (options.body !== undefined) headers['content-type'] = 'application/json';
   if (options.tripToken !== undefined) headers['x-trip-token'] = options.tripToken;
+  const authToken = loadAuthToken();
+  if (authToken !== null) headers['authorization'] = `Bearer ${authToken}`;
 
   let response: Response;
   try {
@@ -195,6 +201,11 @@ async function request<T>(
 /* ------------------------------------------------------------------------- */
 /* Endpoints (one function per route of prompt.md §11)                        */
 /* ------------------------------------------------------------------------- */
+
+/** `POST /api/discover` → map, photos, facts and a spoken reply. No trip is created. */
+export function discoverPlace(body: DiscoverRequest): Promise<DiscoverResponse> {
+  return request({ method: 'POST', path: '/api/discover', body }, discoverResponseSchema);
+}
 
 /** `POST /api/trips/request` → the trip ref and the token that unlocks it. */
 export function requestTrip(body: TripRequestBody): Promise<TripRequestResponse> {

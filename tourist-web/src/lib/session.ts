@@ -1,9 +1,9 @@
 /**
  * Trip session storage.
  *
- * There is no auth (prompt.md §11): the `tripToken` returned by `POST /api/trips/request` is the
- * only credential for one trip, and it must survive a page reload so a tourist can close the tab
- * and come back (§D of the brief).
+ * Account login is separate (`safarios.auth` in `auth-session.ts`) and is not required to plan a
+ * trip. The `tripToken` returned by `POST /api/trips/request` is the credential for one trip, and
+ * it must survive a page reload so a tourist can close the tab and come back (§D of the brief).
  *
  * `localStorage` is used deliberately — not a cookie, not `sessionStorage`:
  *  - it survives a reload *and* a new tab, which is what "come back later" means;

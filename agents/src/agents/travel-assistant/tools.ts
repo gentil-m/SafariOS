@@ -12,6 +12,7 @@ import { fail, succeed } from '../../errors';
 import type { AgentContext } from '../../ports';
 import { kigaliDate } from '../../time';
 import { defineTool, type ToolSpec } from '../../tools/define';
+import { searchRouteServicesTool } from '../route-services-tool';
 
 const tripInput = z.object({}).strict();
 const todayInput = z
@@ -212,4 +213,5 @@ export const travelAssistantTools: readonly ToolSpec[] = [
     schema: notesInput,
     handler: getNotesHandler,
   }),
+  searchRouteServicesTool,
 ];

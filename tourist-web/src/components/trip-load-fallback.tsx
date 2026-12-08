@@ -27,12 +27,21 @@ export function TripLoading({ label }: { label: string }) {
   );
 }
 
+function unreachableCopy(): string {
+  const base =
+    'Safari OS is not answering right now. Nothing is lost — your trip is still with us and this page keeps trying.';
+  if (import.meta.env.DEV) {
+    return `${base} From the repo root, start the Worker with npm run dev:api (port 8787), or npm run dev to run the API and this app together.`;
+  }
+  return base;
+}
+
 /** Error state: the invalid-link page for access failures, a retryable banner otherwise. */
 export function TripError({ query, title }: { query: LoadableQuery; title: string }) {
   if (isAccessError(query.error)) return <InvalidLink />;
 
   const message = isUnreachable(query.error)
-    ? 'Safari OS is not answering right now. Nothing is lost — your trip is still with us and this page keeps trying.'
+    ? unreachableCopy()
     : query.error instanceof ApiError
       ? query.error.message
       : 'Something unexpected happened while loading this page.';

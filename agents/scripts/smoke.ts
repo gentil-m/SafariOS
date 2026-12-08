@@ -3,7 +3,7 @@
  * Live smoke script — prompt.md §14 "Live LLM smoke". **Not part of CI** (no workflow references it,
  * and `pnpm test` does not run it).
  *
- * Runs the demo request against the **real** Amazon Bedrock Mistral model, with the real
+ * Runs the demo request against the **real** Amazon Bedrock model (Grok 4.7 by default), with the real
  * `seed-data/data/*.json` in an in-memory replica, and prints the itinerary, the quote total and the
  * tool-call log.
  *
