@@ -45,6 +45,7 @@ import { ApiError } from '../../lib/errors';
 import { parseRow } from '../../lib/rows';
 import { addDaysToDate, kigaliDateOf, nowIso } from '../../lib/time';
 import type { OrchestratorEvent } from '../../orchestrator/port';
+import type { GoogleCalendarSyncService } from '../calendar/google-sync';
 import type { EventPublisher } from '../events';
 import type { ReplicaClient } from '../replica-client';
 import {
@@ -80,6 +81,7 @@ export class TripService {
    */
   private readonly replicaWriter: WorkpegWriterAdapter | null;
   private readonly logger: Logger;
+  private readonly calendar: GoogleCalendarSyncService | null;
 
   constructor(deps: {
     replica: ReplicaClient;
@@ -88,6 +90,7 @@ export class TripService {
     env: Env;
     /** Injected by the tests and by `buildServices`; built from the bindings when absent. */
     writer?: WorkpegWriterAdapter | null;
+    calendar?: GoogleCalendarSyncService | null;
     logger?: Logger;
   }) {
     this.replica = deps.replica;
@@ -96,6 +99,7 @@ export class TripService {
     this.env = deps.env;
     this.logger =
       deps.logger ?? new StructuredLogger({ level: logLevelFromEnv(deps.env.AGENT_LOG_LEVEL) });
+    this.calendar = deps.calendar ?? null;
     this.replicaWriter =
       deps.writer === undefined
         ? deps.config.dataMode === 'workpeg'
@@ -349,6 +353,130 @@ export class TripService {
       tripRef: trip.ref,
       data: { tripRef: trip.ref, status: trip.status, changedFields: ['request_text'] },
     });
+    return { runId: run.runId };
+  }
+
+  /* ----------------------------------------------------------------------- */
+  /* Telegram: one open draft per chat, then revisions on the same trip      */
+  /* ----------------------------------------------------------------------- */
+
+  /**
+   * First ordinary sentence from a Telegram chat. Same rows as a web request: customer, draft
+   * trip, inbox row. The run starts afterwards, once the chat row points at the trip.
+   */
+  async beginTelegramTrip(input: {
+    name: string;
+    sender: string;
+    text: string;
+  }): Promise<{ tripRef: string; customerRef: string }> {
+    const now = nowIso();
+    const tripRef = newTripRef();
+    const customer = await this.appendRow<CustomerRow>('customers', {
+      ref: newCustomerRef(),
+      created_at: now,
+      updated_at: now,
+      source: 'tourist',
+      name: input.name,
+      email: null,
+      phone: null,
+      country: null,
+      preferences: null,
+      notes: null,
+      first_source: 'telegram',
+    });
+    await this.appendRow<TripRow>('trips', {
+      ref: tripRef,
+      created_at: now,
+      updated_at: now,
+      source: 'tourist',
+      customer_ref: customer.ref,
+      title: deriveTitle(input.text),
+      status: 'draft',
+      start_date: null,
+      end_date: null,
+      pax: 2,
+      budget_usd: null,
+      channel: 'telegram',
+      request_text: input.text,
+      itinerary_json: null,
+      current_quote_ref: null,
+      flight_number: null,
+      arrival_at: null,
+    });
+    await this.appendRow<ChannelMessageRow>('channel_messages', {
+      ref: newMessageRef(),
+      created_at: now,
+      updated_at: now,
+      source: 'tourist',
+      channel: 'telegram',
+      sender: input.sender,
+      body: input.text,
+      received_at: now,
+      trip_ref: tripRef,
+      processed: true,
+    });
+    await this.events.emit({
+      type: 'notification',
+      room: 'operator',
+      data: {
+        level: 'info',
+        title: 'New telegram message',
+        body: `${input.name}: ${input.text.slice(0, 140)}`,
+        audience: 'operator',
+      },
+    });
+    return { tripRef, customerRef: customer.ref };
+  }
+
+  /** A later sentence on the same chat. The runner folds every inbox row of the trip. */
+  async appendTelegramMessage(input: {
+    tripRef: string;
+    sender: string;
+    text: string;
+  }): Promise<void> {
+    const row = await this.replica.getRow('trips', input.tripRef);
+    if (row === null) throw ApiError.notFound('Trip not found.');
+    const trip = parseRow('trips', row);
+    const now = nowIso();
+    await this.appendRow<ChannelMessageRow>('channel_messages', {
+      ref: newMessageRef(),
+      created_at: now,
+      updated_at: now,
+      source: 'tourist',
+      channel: 'telegram',
+      sender: input.sender,
+      body: input.text,
+      received_at: now,
+      trip_ref: trip.ref,
+      processed: true,
+    });
+    await this.events.emitForTrip({
+      type: 'trip_updated',
+      tripRef: trip.ref,
+      data: { tripRef: trip.ref, status: trip.status, changedFields: ['request_text'] },
+    });
+  }
+
+  /**
+   * Starts the planner run for a Telegram update. Called only after the chat row points at the
+   * trip, so the reply at the end of the run can find the chat.
+   */
+  async startTelegramRun(input: {
+    tripRef: string;
+    text: string;
+    updateId: number;
+    trigger: 'trip.requested' | 'trip.message';
+  }): Promise<{ runId: string }> {
+    const run = await this.startRun(
+      {
+        eventId: `telegram:${String(input.updateId)}`,
+        trigger: input.trigger,
+        tripRef: input.tripRef,
+        payload:
+          input.trigger === 'trip.requested' ? { text: input.text, pax: 2 } : { text: input.text },
+      },
+      input.tripRef,
+    );
     return { runId: run.runId };
   }
 
@@ -626,13 +754,30 @@ export class TripService {
   /** Creates a `trip_steps` row (used by the stub pipeline and the demo scenarios). */
   async createStep(step: Omit<TripStepRow, 'ref' | 'created_at' | 'updated_at' | 'source'>) {
     const now = nowIso();
-    return this.appendRow<TripStepRow>('trip_steps', {
+    const row = await this.appendRow<TripStepRow>('trip_steps', {
       ref: newStepRef(),
       created_at: now,
       updated_at: now,
       source: 'system',
       ...step,
     });
+    void this.syncCalendarForTrip(step.trip_ref);
+    return row;
+  }
+
+  private async syncCalendarForTrip(tripRef: string): Promise<void> {
+    if (this.calendar === null) return;
+    const tripRow = await this.replica.getRow('trips', tripRef);
+    if (tripRow === null) return;
+    const trip = parseRow('trips', tripRow);
+    const customer = await this.replica.getRow('customers', trip.customer_ref);
+    const email =
+      customer !== null && typeof customer['email'] === 'string' ? customer['email'] : null;
+    try {
+      await this.calendar.syncTripProgramme(tripRef, email);
+    } catch {
+      /* Calendar sync must not fail trip writes */
+    }
   }
 
   /** Reads the settings rows as a plain map (pricing rates, sync token, operator contact). */

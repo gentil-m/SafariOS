@@ -154,12 +154,18 @@ touristRoutes.post(
     const email =
       typeof customer?.['email'] === 'string' ? customer['email'] : 'traveller@example.com';
 
+    const cardholder =
+      body.card === undefined ? undefined : body.card.cardholderName.trim();
     const payment = await services.payments.createPayment({
       trip,
       invoice,
       method: body.method,
       phone: body.phone,
-      customer: { name, email, ...(body.phone === undefined ? {} : { phone: body.phone }) },
+      customer: {
+        name: cardholder !== undefined && cardholder !== '' ? cardholder : name,
+        email,
+        ...(body.phone === undefined ? {} : { phone: body.phone }),
+      },
     });
 
     // The simulator has nothing to verify remotely: schedule its confirmation on the same Worker

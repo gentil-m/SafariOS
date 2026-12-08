@@ -10,6 +10,7 @@ import type { Config, Env } from './env';
 import type { PaymentService } from './payments/service';
 import type { AgentLogService } from './services/agent-logs';
 import type { AuthService } from './services/auth/service';
+import type { GoogleCalendarSyncService } from './services/calendar/google-sync';
 import type { DiscoverService } from './services/discover/service';
 import type { EventPublisher } from './services/events';
 import type { OperatorService } from './services/operator';
@@ -31,6 +32,7 @@ export interface AppServices {
   readonly payments: PaymentService;
   readonly orchestrator: OrchestratorClient;
   readonly auth: AuthService;
+  readonly calendar: GoogleCalendarSyncService;
 }
 
 export interface AppEnv {

@@ -24,6 +24,7 @@
   //   wrangler d1 migrations apply AUTH_DB --local
   // Replace database_id with the id from `wrangler d1 create safarios-auth` before a remote deploy.
   // Optional secrets (`.dev.vars` or `wrangler secret put` — never commit real values):
+  // TELEGRAM_BOT_TOKEN and TELEGRAM_WEBHOOK_SECRET (both required to enable the bot; omit both to leave it off),
   // AUTH_JWT_SECRET (32+ characters, required to sign sessions),
   // MAIL_HOST, MAIL_PORT, MAIL_USERNAME, MAIL_PASSWORD, MAIL_FROM_ADDRESS, MAIL_FROM_NAME.
   // Register still succeeds when mail is unset.
@@ -42,7 +43,8 @@
       "FLW_PUBLIC_KEY",
       "FLW_SECRET_KEY",
       "FLW_WEBHOOK_HASH",
-      "AWS_BEARER_TOKEN_BEDROCK"
+      "AWS_BEARER_TOKEN_BEDROCK",
+      "AUTH_JWT_SECRET"
     ]
   },
   "durable_objects": {

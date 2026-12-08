@@ -23,7 +23,15 @@ import {
   STEP_KINDS,
   TRIP_STATUSES,
 } from '../schema/tables';
+import { cardPaymentDetailsSchema } from './payment-card';
 import { tripTokenSchema } from './common';
+
+export {
+  cardPaymentDetailsSchema,
+  paymentBillingAddressSchema,
+  type CardPaymentDetails,
+  type PaymentBillingAddress,
+} from './payment-card';
 
 /* ------------------------------------------------------------------------- */
 /* POST /api/trips/request                                                   */
@@ -231,10 +239,19 @@ export const createPaymentBodySchema = z
     method: z.enum(PAYMENT_METHODS),
     /** Required for `momo`: the number that will receive the prompt. */
     phone: z.string().min(6).optional(),
+    /**
+     * Required for `card`: billing identity and last4 only. Full PAN/CVC must never be sent;
+     * production clients should swap this for a provider token.
+     */
+    card: cardPaymentDetailsSchema.optional(),
   })
   .refine((body) => body.method !== 'momo' || body.phone !== undefined, {
     message: 'phone is required for momo payments',
     path: ['phone'],
+  })
+  .refine((body) => body.method !== 'card' || body.card !== undefined, {
+    message: 'card is required for card payments',
+    path: ['card'],
   });
 export type CreatePaymentBody = z.infer<typeof createPaymentBodySchema>;
 

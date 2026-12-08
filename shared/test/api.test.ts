@@ -110,11 +110,23 @@ describe('api — tourist', () => {
     ).toBe(false);
   });
 
-  it('requires a phone for momo payments only', () => {
-    expect(createPaymentBodySchema.safeParse({ method: 'card' }).success).toBe(true);
+  it('requires a phone for momo payments and card metadata for card', () => {
+    expect(createPaymentBodySchema.safeParse({ method: 'card' }).success).toBe(false);
     expect(createPaymentBodySchema.safeParse({ method: 'momo' }).success).toBe(false);
     expect(
       createPaymentBodySchema.safeParse({ method: 'momo', phone: '+250788000000' }).success,
+    ).toBe(true);
+    expect(
+      createPaymentBodySchema.safeParse({
+        method: 'card',
+        card: {
+          cardholderName: 'Sarah Miller',
+          last4: '4242',
+          expMonth: '12',
+          expYear: '28',
+          billing: { street: '1 KG 9 Ave', city: 'Kigali', postal: '00000', country: 'RW' },
+        },
+      }).success,
     ).toBe(true);
   });
 

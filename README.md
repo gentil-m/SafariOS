@@ -16,6 +16,11 @@ Ou deux terminaux : `npm run dev:api` puis `npm run dev:web`. Ne pas fixer `VITE
 `:8787` dans `tourist-web/.env.local` — Vite proxyfie `/api` et `/ws` vers le Worker. Voir
 `tourist-web/README.md`.
 
+Compte touriste : connexion **Google uniquement** (calendrier inclus), tunnel d’onboarding en 5
+étapes, synchronisation du programme vers Google Calendar. Copier `backend/.dev.vars.example` vers
+`backend/.dev.vars`, renseigner `GOOGLE_*`, puis appliquer les migrations D1 :
+`cd backend && npx wrangler d1 migrations apply AUTH_DB --local`.
+
 ## Documents de référence
 - [Vision et plan initial](docs/01-vision-et-plan.md)
 - [Workpeg et règlement](docs/02-workpeg.md)

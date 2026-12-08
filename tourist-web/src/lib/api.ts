@@ -102,7 +102,7 @@ export function isUnreachable(error: unknown): boolean {
 /* ------------------------------------------------------------------------- */
 
 interface RequestOptions {
-  method: 'GET' | 'POST';
+  method: 'GET' | 'POST' | 'PATCH' | 'PUT';
   path: string;
   /** Per-trip call: adds `x-trip-token`, the only credential for that trip (§11). */
   tripToken?: string;

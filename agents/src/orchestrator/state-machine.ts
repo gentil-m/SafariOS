@@ -366,9 +366,11 @@ export function applyStep(
     message: outcome.message,
     completedAt: now,
   };
+  const incoming = outcome.carry ?? {};
   const carry: RunCarry = {
     ...state.carry,
-    ...(outcome.carry ?? {}),
+    ...incoming,
+    text: joinCarryText(state.carry.text, incoming.text),
     usedFallback: state.carry.usedFallback || outcome.usedFallback,
   };
   const steps = [...state.steps, record];
@@ -395,6 +397,22 @@ export function applyStep(
     message: outcome.status === 'failed' ? (outcome.message ?? 'A step failed.') : null,
     updatedAt: now,
   };
+}
+
+/**
+ * Keeps both agents' prose. Finance used to replace the Planner's day-by-day text; the tourist
+ * on Telegram needs the itinerary and then the quote.
+ */
+function joinCarryText(
+  previous: string | null,
+  incoming: string | null | undefined,
+): string | null {
+  if (incoming === undefined || incoming === null) return previous;
+  const prev = previous?.trim() ?? '';
+  const next = incoming.trim();
+  if (next === '') return previous;
+  if (prev === '' || prev === next) return incoming;
+  return `${previous}\n\n${incoming}`;
 }
 
 /** The effects a finished run performs. */

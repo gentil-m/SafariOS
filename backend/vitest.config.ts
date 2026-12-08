@@ -22,6 +22,12 @@ const TEST_SECRETS = {
   FLW_SECRET_KEY: 'FLWSECK_TEST-000000000000000000000000000000000000-X',
   FLW_WEBHOOK_HASH: 'test-flutterwave-webhook-hash',
   AUTH_JWT_SECRET: 'test-auth-jwt-secret-0123456789abcd',
+  GOOGLE_CLIENT_ID: 'test-google-client-id.apps.googleusercontent.com',
+  GOOGLE_CLIENT_SECRET: 'test-google-client-secret',
+  GOOGLE_REDIRECT_URI: 'http://localhost:5173/api/auth/google/callback',
+  GOOGLE_TOKEN_ENCRYPTION_KEY: 'test-google-token-encryption-key-32b',
+  TELEGRAM_BOT_TOKEN: 'test-telegram-bot-token',
+  TELEGRAM_WEBHOOK_SECRET: 'test-telegram-webhook-secret',
 } as const;
 
 /**

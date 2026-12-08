@@ -37,11 +37,11 @@ import { logLevelFromEnv, StructuredLogger } from '../agents/adapters/logger';
 import type { BudgetedLlm, UsageTotals } from '../agents/llm';
 import { materialisePlan, PLANNING_TRIGGERS } from '../agents/materialise';
 import { buildAgentGraph } from '../agents/wiring';
-import { loadInboundKeys } from '../workpeg/inbound-keys';
 import type { Env } from '../env';
 import { readConfig } from '../env';
 import { ApiError } from '../lib/errors';
 import { callDo, INTERNAL_ORIGIN } from '../lib/http';
+import { parseRow } from '../lib/rows';
 import { nowIso } from '../lib/time';
 import {
   type AgentName,
@@ -60,6 +60,10 @@ import { initialRunState } from '../orchestrator/stub-runner';
 import { EventPublisher } from '../services/events';
 import { OrderApplier } from '../services/orders';
 import { ReplicaClient } from '../services/replica-client';
+import { TelegramChats } from '../services/telegram/chats';
+import { createTelegramClient, telegramFetch } from '../services/telegram/client';
+import { telegramReplyOf } from '../services/telegram/reply';
+import { loadInboundKeys } from '../workpeg/inbound-keys';
 import { HUB_ROUTES } from './realtime-hub';
 import { applySchema } from './schema';
 
@@ -627,6 +631,10 @@ export class OrchestratorDO implements DurableObject {
     }
     await this.persistUsage(row.run_id);
 
+    // The Telegram reply goes out before the run is marked finished. A handler canceled after the
+    // status write and before the send left the chat silent while drain already saw `succeeded`.
+    await this.deliverTelegramReply(state, outcome);
+
     // Phase 2: the run's terminal status is written last, once every effect it caused is durable.
     if (outcome.status !== 'failed') {
       this.sql.exec(
@@ -1028,6 +1036,44 @@ export class OrchestratorDO implements DurableObject {
       },
       runs,
     };
+  }
+
+  /**
+   * Sends the finished run's tourist text when the trip came from Telegram.
+   *
+   * Other channels keep their websocket notification. A failure here is logged and swallowed:
+   * the alarm must not retry the whole step just because Telegram was unreachable.
+   */
+  private async deliverTelegramReply(state: RunState, outcome: StepOutcome): Promise<void> {
+    const telegram = readConfig(this.env).telegram;
+    if (telegram === null || state.tripRef === null) return;
+    const text = telegramReplyOf(outcome);
+    if (text === null) return;
+    try {
+      const row = await this.replica.getRow('trips', state.tripRef);
+      if (row === null) return;
+      const trip = parseRow('trips', row);
+      if (trip.channel !== 'telegram') return;
+      const chat = await new TelegramChats(this.env.AUTH_DB).findByTrip(state.tripRef);
+      if (chat === null) {
+        this.logger.log('warn', 'telegram chat was not linked to the trip', {
+          tripRef: state.tripRef,
+        });
+        return;
+      }
+      const sent = await createTelegramClient(telegram.botToken, telegramFetch()).sendMessage(
+        chat.chatId,
+        text,
+      );
+      if (!sent) {
+        this.logger.log('warn', 'telegram reply was not accepted', { tripRef: state.tripRef });
+      }
+    } catch (error) {
+      this.logger.log('warn', 'telegram reply was not sent', {
+        tripRef: state.tripRef,
+        message: error instanceof Error ? error.name : 'unknown error',
+      });
+    }
   }
 
   /** The replica stub this DO writes its logs and orders to (one instance for the business). */

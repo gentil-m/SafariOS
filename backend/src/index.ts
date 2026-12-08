@@ -2,8 +2,9 @@
  * Safari OS backend — Hono app on Cloudflare Workers (prompt.md §4, §11, §18).
  *
  * Structure:
- *   /api/auth/* tourist accounts (register, login, email verify)
+ *   /api/auth/* tourist Google OAuth and onboarding
  *   /api/*      tourist + operator + simulators + logs (public, trip-token or sync-token auth)
+ *   /api/telegram/webhook   public Telegram bot (secret header, no menu)
  *   /sync/*     Peg → backend (X-Sync-Token)
  *   /ws         realtime upgrade, forwarded to the RealtimeHub Durable Object
  *   /health     liveness + replica freshness
@@ -24,6 +25,7 @@ import { authRoutes } from './routes/auth';
 import { operatorRoutes } from './routes/operator';
 import { healthRoutes, logRoutes, simulatorRoutes } from './routes/sim';
 import { syncRoutes } from './routes/sync';
+import { telegramRoutes } from './routes/telegram';
 import { touristRoutes } from './routes/tourist';
 import { workpegRoutes } from './routes/workpeg';
 import { buildServices } from './services/index';
@@ -77,6 +79,7 @@ app.route('/health', healthRoutes);
 /* ------------------------------------------------------------------------- */
 
 app.route('/api/auth', authRoutes);
+app.route('/api/telegram', telegramRoutes);
 app.route('/api', touristRoutes);
 app.route('/api/operator', operatorRoutes);
 app.route('/api/sim', simulatorRoutes);

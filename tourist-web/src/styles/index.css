@@ -3,7 +3,7 @@
 /*
  * Portfolio-aligned tokens (gentil.quevvy.com): Kumbh Sans body, JetBrains Mono labels,
  * Alfa Slab One display, dark default with optional data-theme="light".
- * Chrome uses raised ink surfaces; content imagery is never full-bleed backdrops.
+ * Chrome uses raised ink surfaces; route backdrops use tourism photos under a dark scrim.
  */
 @theme {
   --color-ink: var(--token-ink);
@@ -45,10 +45,10 @@ html {
   color-scheme: dark;
   -webkit-text-size-adjust: 100%;
   scroll-behavior: smooth;
-  --token-bg-base: #0c0d12;
-  --token-surface: #15161f;
-  --token-surface-muted: #1d1f2b;
-  --token-panel: #15161f;
+  --token-bg-base: #090909;
+  --token-surface: #111111;
+  --token-surface-muted: #1a1a1a;
+  --token-panel: #111111;
   --token-ink: #ece6d6;
   --token-ink-soft: #a6a08e;
   --token-ink-faint: #6f6a5c;
@@ -67,10 +67,10 @@ html {
   --token-warning: #b08d42;
   --token-warning-soft: #b08d4220;
   --token-success: #5c7a52;
-  --token-sidebar: #15161f;
+  --token-sidebar: #111111;
   --token-glow-a: #a3323c33;
   --token-glow-b: #b08d4222;
-  --chrome-bg: #15161f;
+  --chrome-bg: #0f0f0f;
   --chrome-border: var(--token-line);
   --container-max: 1180px;
   --ease-arch: cubic-bezier(0.22, 1, 0.36, 1);
@@ -105,6 +105,10 @@ html[data-theme='light'] {
   }
 }
 
+html {
+  height: 100%;
+}
+
 body {
   @apply font-sans text-ink antialiased;
   font-size: 16px;
@@ -112,6 +116,21 @@ body {
   background-color: var(--token-bg-base);
   min-height: 100dvh;
   text-rendering: optimizeLegibility;
+}
+
+#root {
+  min-height: 100dvh;
+}
+
+/* Dashboard: chrome fills the viewport; only <main> scrolls. */
+body:has(.app-shell) {
+  overflow: hidden;
+  height: 100%;
+}
+
+#root:has(.app-shell) {
+  height: 100%;
+  min-height: 0;
 }
 
 .font-display {
@@ -146,6 +165,38 @@ body {
 .app-container {
   margin-inline: auto;
   width: min(var(--container-max), calc(100% - 2.5rem));
+}
+
+.page-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-color: var(--token-bg-base);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+.page-backdrop::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    165deg,
+    rgb(9 9 9 / 0.93) 0%,
+    rgb(9 9 9 / 0.82) 42%,
+    rgb(9 9 9 / 0.9) 100%
+  );
+}
+
+html[data-theme='light'] .page-backdrop::after {
+  background: linear-gradient(
+    165deg,
+    rgb(242 237 224 / 0.94) 0%,
+    rgb(242 237 224 / 0.86) 45%,
+    rgb(242 237 224 / 0.92) 100%
+  );
 }
 
 .eyebrow {
@@ -375,9 +426,10 @@ body {
  * About / pitch — portfolio panels on solid canvas (no full-bleed photo backdrops).
  */
 .about-glass {
-  background: var(--token-surface);
+  background: rgb(17 17 17 / 0.92);
   border: 1px solid var(--token-line);
-  border-radius: var(--radius-card);
+  border-radius: 14px;
+  backdrop-filter: blur(6px);
 }
 
 .about-glow {

@@ -23,6 +23,7 @@ import {
 import { saveAuthSession } from '../lib/auth-session';
 import {
   apiErrorBody,
+  buildAuthUser,
   buildAcceptQuoteResponse,
   buildAgentLogsResponse,
   buildAssistantAnswer,
@@ -209,7 +210,16 @@ describe('createPayment', () => {
       },
     ]);
 
-    const result = await createPayment(TRIP_REF, TRIP_TOKEN, { method: 'card' });
+    const result = await createPayment(TRIP_REF, TRIP_TOKEN, {
+      method: 'card',
+      card: {
+        cardholderName: 'Sarah Miller',
+        last4: '4242',
+        expMonth: '12',
+        expYear: '28',
+        billing: { street: '1 KG 9 Ave', city: 'Kigali', postal: '00000', country: 'RW' },
+      },
+    });
     expect(result.checkoutUrl).toBe('https://checkout.flutterwave.example/pay/123');
     resetFetchMock();
   });
@@ -272,16 +282,7 @@ describe('listAgentLogs', () => {
   it('sends a stored account token as Authorization Bearer', async () => {
     saveAuthSession({
       token: 'jwt-test-token',
-      user: {
-        accountRef: 'cus_test',
-        email: 'sarah@example.com',
-        fullName: 'Sarah Miller',
-        country: 'RW',
-        phone: null,
-        preferredLanguage: 'en',
-        emailVerified: false,
-        createdAt: '2026-01-01T00:00:00.000Z',
-      },
+      user: buildAuthUser({ emailVerified: false }),
     });
     const mock = installFetchMock([
       {

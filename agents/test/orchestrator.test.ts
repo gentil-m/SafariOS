@@ -214,6 +214,32 @@ describe('the step machine', () => {
     expect(nextStep(afterSecond).kind).toBe('done');
   });
 
+  it('keeps the planner prose when the quote step adds its own text', () => {
+    const state = createRunState({ runId: 'run_1', event: DEMO_EVENT, now: DEMO_NOW });
+    const first = nextStep(state);
+    if (first.kind !== 'run_step') throw new Error('expected a step');
+    const afterFirst = applyStep(
+      state,
+      first,
+      { status: 'ok', usedFallback: false, message: null, carry: { text: 'Jour 1 : Kigali.' } },
+      DEMO_NOW,
+    );
+    const second = nextStep(afterFirst);
+    if (second.kind !== 'run_step') throw new Error('expected a step');
+    const afterSecond = applyStep(
+      afterFirst,
+      second,
+      {
+        status: 'ok',
+        usedFallback: false,
+        message: null,
+        carry: { text: 'Total et acompte viennent du devis.' },
+      },
+      DEMO_NOW,
+    );
+    expect(afterSecond.carry.text).toBe('Jour 1 : Kigali.\n\nTotal et acompte viennent du devis.');
+  });
+
   it('halts the run when a step cannot continue, and never reaches the next agent', () => {
     const state = createRunState({ runId: 'run_1', event: DEMO_EVENT, now: DEMO_NOW });
     const first = nextStep(state);

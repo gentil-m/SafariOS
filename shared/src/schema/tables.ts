@@ -242,7 +242,7 @@ export const TRIP_STATUSES = [
 export const tripStatusSchema = z.enum(TRIP_STATUSES);
 export type TripStatus = z.infer<typeof tripStatusSchema>;
 
-export const CHANNELS = ['web', 'whatsapp', 'email', 'phone'] as const;
+export const CHANNELS = ['web', 'whatsapp', 'email', 'phone', 'telegram'] as const;
 export const channelSchema = z.enum(CHANNELS);
 export type Channel = z.infer<typeof channelSchema>;
 
@@ -308,8 +308,8 @@ export const AGENT_LOG_STATUSES = ['ok', 'error', 'timeout'] as const;
 export const agentLogStatusSchema = z.enum(AGENT_LOG_STATUSES);
 export type AgentLogStatus = z.infer<typeof agentLogStatusSchema>;
 
-/** Channel inbox values: the three simulated channels plus the real web form. */
-export const INBOX_CHANNELS = ['whatsapp', 'email', 'web', 'phone'] as const;
+/** Inbox channels: the desk channels, the web form, and the public Telegram bot. */
+export const INBOX_CHANNELS = ['whatsapp', 'email', 'web', 'phone', 'telegram'] as const;
 export const inboxChannelSchema = z.enum(INBOX_CHANNELS);
 export type InboxChannel = z.infer<typeof inboxChannelSchema>;
 

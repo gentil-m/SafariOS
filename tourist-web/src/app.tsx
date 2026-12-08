@@ -1,34 +1,44 @@
 /**
- * Route table.
- *
- * `/chat`, `/quote`, `/pay` and `/trip` are the five pages of the brief; `/` is Home. Trip-less
- * states stay on those URLs (empty states, not redirects). Every shell route except
- * `/login`, `/register`, and `/verify-email` requires an account session.
+ * Route table: public pages, Google onboarding wizard, then the trip shell.
  */
 import { Route, Routes } from 'react-router';
-import { GuestRoute, ProtectedRoute } from './components/auth-route-guards';
+import { GuestRoute, OnboardingRoute, ProtectedRoute } from './components/auth-route-guards';
 import { AppShell } from './components/app-shell';
 import { AboutPage } from './pages/about';
+import { PrivacyPage } from './pages/privacy';
+import { TermsPage } from './pages/terms';
+import { AuthGoogleCallbackPage } from './pages/auth-google-callback';
 import { ChatPage } from './pages/chat';
 import { DashboardPage } from './pages/dashboard';
 import { LoginPage } from './pages/login';
 import { MyTripPage } from './pages/my-trip';
 import { NotFoundPage } from './pages/not-found';
+import { OnboardingCompanionPage } from './pages/onboarding/companion';
+import { OnboardingLegalPage } from './pages/onboarding/legal';
+import { OnboardingPaymentPage } from './pages/onboarding/payment';
+import { OnboardingGooglePage } from './pages/onboarding/google';
+import { OnboardingProfilePage } from './pages/onboarding/profile';
 import { PayPage } from './pages/pay';
 import { QuotePage } from './pages/quote';
-import { RegisterPage } from './pages/register';
-import { VerifyEmailPage } from './pages/verify-email';
 
 export function AppRoutes() {
   return (
     <Routes>
       <Route path="about" element={<AboutPage />} />
+      <Route path="terms" element={<TermsPage />} />
+      <Route path="privacy" element={<PrivacyPage />} />
+      <Route path="auth/callback" element={<AuthGoogleCallbackPage />} />
+      <Route element={<GuestRoute />}>
+        <Route path="login" element={<LoginPage />} />
+      </Route>
+      <Route element={<OnboardingRoute />}>
+        <Route path="onboarding/google" element={<OnboardingGooglePage />} />
+        <Route path="onboarding/profile" element={<OnboardingProfilePage />} />
+        <Route path="onboarding/payment" element={<OnboardingPaymentPage />} />
+        <Route path="onboarding/companion" element={<OnboardingCompanionPage />} />
+        <Route path="onboarding/legal" element={<OnboardingLegalPage />} />
+      </Route>
       <Route element={<AppShell />}>
-        <Route element={<GuestRoute />}>
-          <Route path="login" element={<LoginPage />} />
-        </Route>
-        <Route path="register" element={<RegisterPage />} />
-        <Route path="verify-email" element={<VerifyEmailPage />} />
         <Route element={<ProtectedRoute />}>
           <Route index element={<DashboardPage />} />
           <Route path="chat" element={<ChatPage />} />

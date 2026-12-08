@@ -9,10 +9,10 @@
  */
 
 import {
+  type BedrockReasoningEffort,
   DEFAULT_AWS_REGION,
   DEFAULT_BEDROCK_MODEL_ID,
   readBedrockConfig,
-  type BedrockReasoningEffort,
 } from '@safarios/agents';
 
 /** Raw bindings, exactly as declared in `wrangler.jsonc`. */
@@ -81,6 +81,16 @@ export interface Env {
   MAIL_PASSWORD?: string;
   MAIL_FROM_ADDRESS?: string;
   MAIL_FROM_NAME?: string;
+
+  /* Google OAuth (tourist sign-in + Calendar) -------------------------------- */
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  GOOGLE_REDIRECT_URI?: string;
+  GOOGLE_TOKEN_ENCRYPTION_KEY?: string;
+
+  /* Telegram bot (optional; the webhook stays dark until both are set) ------- */
+  TELEGRAM_BOT_TOKEN?: string;
+  TELEGRAM_WEBHOOK_SECRET?: string;
 }
 
 export type DataMode = 'local-seed' | 'workpeg';
@@ -119,6 +129,13 @@ export interface Config {
   readonly llm: LlmConfig | null;
   readonly agentLogLevel: string;
   readonly orderApplier: 'operator' | 'local';
+  /** Both secrets are required. Missing either one leaves the webhook unmounted in practice (404). */
+  readonly telegram: TelegramConfig | null;
+}
+
+export interface TelegramConfig {
+  readonly botToken: string;
+  readonly webhookSecret: string;
 }
 
 export interface FlutterwaveConfig {
@@ -242,10 +259,37 @@ export function readConfig(env: Env): Config {
     llm: readLlmConfig(env),
     agentLogLevel: nonEmpty(env.AGENT_LOG_LEVEL) ?? 'info',
     orderApplier: env.ORDER_APPLIER?.trim().toLowerCase() === 'local' ? 'local' : 'operator',
+    telegram: readTelegramConfig(env),
   };
 }
 
+/** The bot is off unless both secrets are set, so a half-configured deploy cannot accept unsigned updates. */
+export function readTelegramConfig(env: Env): TelegramConfig | null {
+  const botToken = nonEmpty(env.TELEGRAM_BOT_TOKEN);
+  const webhookSecret = nonEmpty(env.TELEGRAM_WEBHOOK_SECRET);
+  if (botToken === null || webhookSecret === null) return null;
+  return { botToken, webhookSecret };
+}
+
 /** Parses `WORKPEG_INBOUND_KEYS`; malformed JSON yields an empty map (nothing is sent). */
+export interface GoogleOAuthEnvConfig {
+  readonly clientId: string;
+  readonly clientSecret: string;
+  readonly redirectUri: string;
+}
+
+export function readGoogleOAuthConfig(env: Env): GoogleOAuthEnvConfig | null {
+  const clientId = nonEmpty(env.GOOGLE_CLIENT_ID);
+  const clientSecret = nonEmpty(env.GOOGLE_CLIENT_SECRET);
+  const redirectUri = nonEmpty(env.GOOGLE_REDIRECT_URI);
+  if (clientId === null || clientSecret === null || redirectUri === null) return null;
+  return { clientId, clientSecret, redirectUri };
+}
+
+export function readGoogleTokenEncryptionKey(env: Env): string | null {
+  return nonEmpty(env.GOOGLE_TOKEN_ENCRYPTION_KEY);
+}
+
 export function readInboundKeys(env: Env): ReadonlyMap<string, string> {
   const raw = nonEmpty(env.WORKPEG_INBOUND_KEYS);
   if (raw === null) return new Map();

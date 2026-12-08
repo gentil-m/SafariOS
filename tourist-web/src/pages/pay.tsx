@@ -19,6 +19,7 @@ import type { Cents, CreatePaymentResponse, PaymentMethod, QuoteView } from '@sa
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
+import { PaymentCardForm, PaymentCardMaskedSummary } from '../components/payment-card-form';
 import { TripError, TripLoading } from '../components/trip-load-fallback';
 import {
   Banner,
@@ -34,6 +35,13 @@ import { useCreatePayment, useTripQuery } from '../hooks/use-trip-queries';
 import { isApiError } from '../lib/api';
 import { money, TRIP_STATUS_LABELS } from '../lib/format';
 import { queryKeys } from '../lib/query-keys';
+import {
+  buildCardCreatePaymentBody,
+  emptyCardPaymentForm,
+  type CardPaymentField,
+  type CardPaymentFieldErrors,
+  type CardPaymentFormValues,
+} from '../lib/card-payment';
 import { useTripSession } from '../lib/trip-session-context';
 
 /** The simulator confirms in a few seconds; poll gently until the trip settles. */
@@ -98,6 +106,9 @@ export function PayPage() {
   const [method, setMethod] = useState<PayMethod>('momo');
   const [phone, setPhone] = useState('');
   const [phoneError, setPhoneError] = useState<string | null>(null);
+  const [cardForm, setCardForm] = useState<CardPaymentFormValues>(() => emptyCardPaymentForm());
+  const [cardErrors, setCardErrors] = useState<CardPaymentFieldErrors>({});
+  const [cardLast4, setCardLast4] = useState<string | null>(null);
   const [payment, setPayment] = useState<CreatePaymentResponse | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [startedAt, setStartedAt] = useState<number | null>(null);
@@ -134,18 +145,41 @@ export function PayPage() {
   const quote = trip.data.quote;
   const stage = resolveStage({ settled, payment, quote });
 
+  function updateCardField(key: CardPaymentField, value: string): void {
+    setCardForm((current) => ({ ...current, [key]: value }));
+    setCardErrors((current) => {
+      if (current[key] === undefined) return current;
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
+  }
+
   async function handlePay(): Promise<void> {
     setFailure(null);
     setPhoneError(null);
+    setCardErrors({});
     if (method === 'momo' && phone.trim().length < 6) {
       setPhoneError('Enter the Mobile Money number, including the country code.');
       return;
     }
+    let paymentBody: Parameters<typeof createPayment.mutateAsync>[0];
+    if (method === 'card') {
+      const built = buildCardCreatePaymentBody(cardForm);
+      if (!built.ok) {
+        setCardErrors(built.errors);
+        return;
+      }
+      paymentBody = built.body;
+    } else {
+      paymentBody = { method: 'momo', phone: phone.trim() };
+    }
     try {
-      const response = await createPayment.mutateAsync({
-        method,
-        ...(method === 'momo' ? { phone: phone.trim() } : {}),
-      });
+      const response = await createPayment.mutateAsync(paymentBody);
+      if (method === 'card' && paymentBody.method === 'card' && paymentBody.card !== undefined) {
+        setCardLast4(paymentBody.card.last4);
+        setCardForm(emptyCardPaymentForm());
+      }
       setPayment(response);
       setStartedAt(Date.now());
       setElapsed(0);
@@ -210,9 +244,11 @@ export function PayPage() {
         payment={stage.payment}
         elapsedMs={elapsed}
         depositCents={stage.payment.amountCents}
+        cardLast4={cardLast4}
         onRetry={() => {
           setPayment(null);
           setStartedAt(null);
+          setCardLast4(null);
         }}
         timedOut={elapsed > SETTLE_TIMEOUT_MS}
       />
@@ -255,6 +291,9 @@ export function PayPage() {
           setPhone(value);
           setPhoneError(null);
         }}
+        cardForm={cardForm}
+        cardErrors={cardErrors}
+        onCardFieldChange={updateCardField}
         submitting={createPayment.isPending}
         onSubmit={() => void handlePay()}
       />
@@ -271,6 +310,9 @@ function PaymentForm({
   phone,
   phoneError,
   onPhoneChange,
+  cardForm,
+  cardErrors,
+  onCardFieldChange,
   submitting,
   onSubmit,
 }: {
@@ -280,6 +322,9 @@ function PaymentForm({
   phone: string;
   phoneError: string | null;
   onPhoneChange: (value: string) => void;
+  cardForm: CardPaymentFormValues;
+  cardErrors: CardPaymentFieldErrors;
+  onCardFieldChange: (key: CardPaymentField, value: string) => void;
   submitting: boolean;
   onSubmit: () => void;
 }) {
@@ -328,9 +373,12 @@ function PaymentForm({
           )}
         </Field>
       ) : (
-        <p className="text-sm text-ink-soft">
-          You will be taken to a secure card page. Card details never touch Safari OS.
-        </p>
+        <PaymentCardForm
+          values={cardForm}
+          errors={cardErrors}
+          disabled={submitting}
+          onChange={onCardFieldChange}
+        />
       )}
 
       <Button busy={submitting} onClick={onSubmit} className="w-full">
@@ -338,7 +386,8 @@ function PaymentForm({
       </Button>
       <p className="text-xs text-ink-soft">
         In this environment payments run on the Safari OS simulator (or Flutterwave test mode). No
-        real money moves.
+        real money moves. Only the last four digits and billing address are sent to the server —
+        never the full card number or CVC.
       </p>
     </Card>
   );
@@ -388,12 +437,14 @@ function PaymentPending({
   payment,
   elapsedMs,
   depositCents,
+  cardLast4,
   timedOut,
   onRetry,
 }: {
   payment: CreatePaymentResponse;
   elapsedMs: number;
   depositCents: Cents;
+  cardLast4: string | null;
   timedOut: boolean;
   onRetry: () => void;
 }) {
@@ -405,8 +456,13 @@ function PaymentPending({
         <h1 className="text-xl font-black tracking-tight">Confirming your deposit</h1>
         <p className="text-sm text-ink-soft">
           {money(depositCents)} · {payment.method === 'momo' ? 'Mobile Money' : 'Card'}
+          {payment.method === 'card' && cardLast4 !== null ? ` · •••• ${cardLast4}` : null}
         </p>
       </header>
+
+      {payment.method === 'card' && cardLast4 !== null ? (
+        <PaymentCardMaskedSummary last4={cardLast4} />
+      ) : null}
 
       {timedOut ? (
         <Banner tone="warning" title="This is taking longer than usual">

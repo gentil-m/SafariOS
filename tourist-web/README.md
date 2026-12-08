@@ -64,11 +64,16 @@ A `4000` on the wire is $40.00. `src/lib/format.ts#money` is the only formatter;
 human types dollars is the budget field in the chat, converted with `usdToCents` in
 `buildRequestBody`. `src/pages/quote.test.tsx` asserts that `588938` never appears on screen.
 
-**3. There is no auth. The `tripToken` is the access.**
-`POST /api/trips/request` returns `{ tripRef, tripToken }`; `TripSessionProvider` stores both in
-`localStorage` (`safarios.trip`) and every per-trip call sends `x-trip-token`. A 401/403/404 is not
-retryable: `TripError` renders the "this link is not valid" page (`components/invalid-link.tsx`),
-never a blank screen and never a stack trace.
+**3. Two credentials: Google account + trip token.**
+Tourist shell routes require a JWT from **Google OAuth** (`/api/auth/google/*`) and a completed
+five-step onboarding (`/onboarding/*`). The trip flow still uses `POST /api/trips/request`, which
+returns `{ tripRef, tripToken }`; `TripSessionProvider` stores both in `localStorage`
+(`safarios.trip`) and per-trip calls send `x-trip-token`. A 401/403/404 on trip routes is not
+retryable: `TripError` renders `components/invalid-link.tsx`.
+
+Configure Google OAuth in `backend/.dev.vars` (see `.dev.vars.example`). The Vite dev server proxies
+`/api/auth/google/callback` to the Worker; set the Google Cloud redirect URI to
+`http://localhost:5173/api/auth/google/callback`.
 
 ## How realtime degrades
 

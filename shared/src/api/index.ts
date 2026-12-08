@@ -2,10 +2,14 @@
  * API barrel: every request/response schema of prompt.md section 11.
  *
  * Route → schema map (each pair is validated on both sides):
- *  - `POST /api/auth/register`              registerBodySchema → registerResponseSchema
- *  - `POST /api/auth/login`                 loginBodySchema → authSessionResponseSchema
+ *  - `GET  /api/auth/place`                 lat, lon → accountPlaceSchema
+ *  - `GET  /api/auth/google/start`          → redirect
+ *  - `GET  /api/auth/google/callback`       → redirect + session
  *  - `GET  /api/auth/me`                    → authUserSchema
- *  - `POST /api/auth/verify-email`          verifyEmailBodySchema → authUserSchema
+ *  - `PATCH /api/auth/onboarding/profile`   onboardingProfileBodySchema → authUserSchema
+ *  - `PUT  /api/auth/onboarding/payment`    onboardingPaymentBodySchema → authUserSchema
+ *  - `PUT  /api/auth/onboarding/companion`  onboardingCompanionBodySchema → authUserSchema
+ *  - `POST /api/auth/onboarding/finish`     onboardingLegalBodySchema → authUserSchema
  *  - `POST /api/auth/logout`                → logoutResponseSchema
  *  - `POST /api/discover`                   discoverRequestSchema → discoverResponseSchema
  *  - `POST /api/trips/request`              tripRequestBodySchema → tripRequestResponseSchema
@@ -32,9 +36,11 @@
  *  - `GET  /ws`                             realtimeQuerySchema → (events.ts envelope stream)
  */
 export * from './auth';
+export * from './onboarding';
 export * from './common';
 export * from './discover';
 export * from './operator';
 export * from './sim';
 export * from './sync';
+export * from './payment-card';
 export * from './tourist';

@@ -9,12 +9,14 @@
  * is checked before anything is parsed, and a webhook alone never marks a payment paid.
  */
 
-import { centsToUsd, newRawRef, usdToCents } from '@safarios/shared';
+import { centsToUsd, demoCardPaymentDetails, newRawRef, usdToCents } from '@safarios/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FlutterwaveConfig } from '../src/env';
 import { FlutterwavePaymentProvider } from '../src/payments/flutterwave';
 import { buildCatalogue, pushCatalogue } from './fixtures';
 import { api, apiJson, replicaRows, resetReplica, syncHeaders, tableCount } from './helpers';
+
+const cardPaymentJson = { method: 'card' as const, card: demoCardPaymentDetails() };
 
 const FLW_CONFIG: FlutterwaveConfig = {
   secretKey: 'FLWSECK_TEST-secret',
@@ -88,7 +90,7 @@ describe('simulator provider', () => {
       {
         method: 'POST',
         headers: { 'x-trip-token': trip.tripToken },
-        json: { method: 'card' },
+        json: cardPaymentJson,
       },
     );
     expect(payment.body.simulated).toBe(true);
@@ -607,7 +609,7 @@ describe('payment failure leaves the trip retryable', () => {
     const retry = await apiJson<{ simulated: boolean }>(`/api/trips/${trip.tripRef}/payments`, {
       method: 'POST',
       headers: { 'x-trip-token': trip.tripToken },
-      json: { method: 'card' },
+      json: cardPaymentJson,
     });
     expect(retry.status).toBe(201);
     expect(retry.body.simulated).toBe(true);

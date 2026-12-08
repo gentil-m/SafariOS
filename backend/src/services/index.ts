@@ -7,14 +7,20 @@
 
 import type { AppServices } from '../app-env';
 import { OrchestratorClient } from '../do/orchestrator';
-import { type Env, readConfig, readInboundKeys } from '../env';
+import {
+  type Env,
+  readConfig,
+  readGoogleOAuthConfig,
+  readGoogleTokenEncryptionKey,
+  readInboundKeys,
+} from '../env';
 import { PaymentService } from '../payments/service';
 import { loadInboundKeys } from '../workpeg/inbound-keys';
 import { AgentLogService } from './agent-logs';
 import { AuthService } from './auth/service';
 import { DiscoverService } from './discover/service';
 import { EventPublisher } from './events';
-import { readMailConfig } from './mail';
+import { GoogleCalendarSyncService } from './calendar/google-sync';
 import { OperatorService } from './operator';
 import { ReplicaClient } from './replica-client';
 import { SimulatorService } from './simulator';
@@ -51,18 +57,34 @@ export async function buildServices(env: Env): Promise<AppServices> {
         })
       : null;
 
+  const auth = new AuthService(
+    env.AUTH_DB,
+    jwtSecret(env),
+    publicAppOrigin(env),
+    readGoogleOAuthConfig(env),
+    readGoogleTokenEncryptionKey(env),
+  );
+  const calendar = new GoogleCalendarSyncService(
+    env.AUTH_DB,
+    auth,
+    readGoogleOAuthConfig(env),
+    replica,
+    publicAppOrigin(env),
+  );
+
   return {
     config,
     replica,
     events,
     orchestrator,
-    trips: new TripService({ replica, events, config, env, writer }),
+    trips: new TripService({ replica, events, config, env, writer, calendar }),
     discover: new DiscoverService(config),
     sync: new SyncService({ replica, events, orchestrator }),
     operator: new OperatorService({ replica }),
     simulators: new SimulatorService({ replica, events, orchestrator }),
     agentLogs: new AgentLogService({ replica, namespace: env.REPLICA }),
     payments: new PaymentService({ replica, events, config, orchestrator }),
-    auth: new AuthService(env.AUTH_DB, jwtSecret(env), readMailConfig(env), publicAppOrigin(env)),
+    auth,
+    calendar,
   };
 }

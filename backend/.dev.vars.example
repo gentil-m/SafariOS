@@ -41,15 +41,17 @@ FLW_WEBHOOK_HASH=
 # Chaîne aléatoire d'au moins 32 caractères. Ne jamais committer la vraie valeur.
 AUTH_JWT_SECRET=<chaine-aleatoire-32-caracteres-minimum>
 
-# Origine publique de l'app touriste (liens dans les e-mails de confirmation).
+# Origine publique de l'app touriste (redirection OAuth Google).
 PUBLIC_APP_ORIGIN=http://localhost:5173
 
-# SMTP optionnel. Gmail : smtp.gmail.com, port 587, mot de passe d'application.
-# Laisser MAIL_PASSWORD vide : l'inscription fonctionne, aucun e-mail n'est envoyé.
-# Ne jamais committer un vrai mot de passe — seulement ces placeholders.
-MAIL_HOST=smtp.gmail.com
-MAIL_PORT=587
-MAIL_USERNAME=
-MAIL_PASSWORD=
-MAIL_FROM_ADDRESS=
-MAIL_FROM_NAME=Safari OS
+# Google OAuth (connexion touriste + Google Calendar). Console : API & Services → Credentials.
+# Redirect URI (via proxy Vite) : http://localhost:5173/api/auth/google/callback
+GOOGLE_CLIENT_ID=453197298259-uolgqtena5gqob6qb1aq94nlaj0tu0oi.apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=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
+GOOGLE_REDIRECT_URI=http://localhost:5173/api/auth/google/callback
+GOOGLE_TOKEN_ENCRYPTION_KEY=<chaine-aleatoire-32-caracteres-minimum>
+
+# Bot Telegram public (optionnel). Les deux sont requis pour ouvrir POST /api/telegram/webhook.
+# Ne pas les ajouter aux secrets `required` de wrangler : sans eux le reste de l'API tourne.
+# TELEGRAM_BOT_TOKEN=8238016110:AAGBwNav8-ad7h203-94ah36H4dBjrsfOsU
+# TELEGRAM_WEBHOOK_SECRET=

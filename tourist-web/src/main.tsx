@@ -17,6 +17,7 @@ import { AuthProvider } from './lib/auth-context';
 import { RealtimeProvider } from './lib/realtime-context';
 import { TripSessionProvider } from './lib/trip-session-context';
 import './styles/index.css';
+import './styles/onboarding.css';
 
 const queryClient = new QueryClient({
   defaultOptions: {

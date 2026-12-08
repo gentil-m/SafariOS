@@ -7,7 +7,7 @@
  * fixtures.
  */
 
-import { newRawRef, usdToCents } from '@safarios/shared';
+import { demoCardPaymentDetails, newRawRef, usdToCents } from '@safarios/shared';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   buildCatalogue,
@@ -482,7 +482,7 @@ describe('POST /api/trips/:ref/payments', () => {
       {
         method: 'POST',
         headers: { 'x-trip-token': created.tripToken },
-        json: { method: 'card' },
+        json: { method: 'card', card: demoCardPaymentDetails() },
       },
     );
     expect(response.status).toBe(409);

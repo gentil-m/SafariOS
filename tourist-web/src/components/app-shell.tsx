@@ -6,9 +6,12 @@ import { useConnection } from '../hooks/use-connection';
 import { useAuth } from '../lib/auth-context';
 import { DASHBOARD_NAV, NAV_GROUP_LABEL, navItemsForSession } from '../lib/dashboard-nav';
 import { useTripSession } from '../lib/trip-session-context';
+import { BrandLockup, BrandLogo } from './brand-logo';
 import { AgentActivityPanel } from './agent-activity-panel';
 import { StatusStrip } from './dashboard/status-strip';
 import { GlassChrome } from './glass-surface';
+import { backdropForPath } from '../lib/page-backdrops';
+import { PageBackdrop } from './page-backdrop';
 import { Banner } from './ui';
 
 function tabGridClass(count: number): string {
@@ -31,10 +34,10 @@ function AccountLinks() {
           Log in
         </Link>
         <Link
-          to="/register"
+          to="/login"
           className="inline-flex min-h-9 items-center rounded-[2px] border border-brand bg-brand px-3 py-1.5 font-mono text-xs font-medium tracking-wide text-[var(--token-bg-base)] uppercase hover:brightness-110"
         >
-          Sign up
+          Get started
         </Link>
       </div>
     );
@@ -59,8 +62,7 @@ function AccountLinks() {
 function breadcrumbLabel(pathname: string): string {
   if (pathname === '/') return 'Overview';
   if (pathname === '/login') return 'Log in';
-  if (pathname === '/register') return 'Sign up';
-  if (pathname === '/verify-email') return 'Verify email';
+  if (pathname.startsWith('/onboarding')) return 'Onboarding';
   const item = DASHBOARD_NAV.find((nav) => nav.to === pathname);
   return item?.label ?? 'Page';
 }
@@ -72,28 +74,24 @@ export function AppShell() {
   const items = navItemsForSession(session !== null);
   const groups = ['command', 'trip', 'finance', 'live'] as const;
 
+  const backdrop = backdropForPath(location.pathname);
+
   return (
-    <div className="relative isolate min-h-dvh bg-[var(--token-bg-base)]">
-      <div className="relative z-10 flex min-h-dvh">
+    <div className="app-shell relative isolate h-dvh max-h-dvh overflow-hidden bg-[var(--token-bg-base)]">
+      <PageBackdrop src={backdrop} />
+      <div className="relative z-10 flex h-full min-h-0">
         <GlassChrome
           as="aside"
-          className="hidden w-[15.5rem] shrink-0 flex-col border-r lg:flex"
+          className="hidden h-full min-h-0 w-[15.5rem] shrink-0 flex-col border-r lg:flex"
           aria-label="Dashboard navigation"
         >
           <div className="border-b border-line px-4 py-5">
             <NavLink
               to="/"
-              className="flex items-center gap-3 text-[15px] font-semibold tracking-tight"
+              className="text-[15px] font-semibold tracking-tight"
+              aria-label="Safari OS home"
             >
-              <span
-                aria-hidden="true"
-                className="font-display text-lg leading-none text-brand"
-              >
-                SO
-              </span>
-              <span className="font-mono text-xs font-bold tracking-[0.14em] uppercase">
-                Safari OS
-              </span>
+              <BrandLockup size="md" />
             </NavLink>
             <p className="mt-2 font-mono text-[10px] tracking-[0.12em] text-ink-soft uppercase">
               Trip command
@@ -133,15 +131,18 @@ export function AppShell() {
           </nav>
         </GlassChrome>
 
-        <div className="flex min-w-0 flex-1 flex-col">
-          <GlassChrome as="header" className="sticky top-0 z-30 border-b">
+        <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
+          <GlassChrome as="header" className="z-30 shrink-0 border-b">
             <div className="flex flex-col gap-2.5 px-4 py-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <p className="eyebrow text-[10px]">{breadcrumbLabel(location.pathname)}</p>
-                  <p className="font-display text-xl font-normal tracking-tight text-ink sm:text-2xl">
-                    Safari OS
-                  </p>
+                <div className="flex min-w-0 items-center gap-3">
+                  <BrandLogo size="sm" className="lg:hidden" />
+                  <div className="min-w-0">
+                    <p className="eyebrow text-[10px]">{breadcrumbLabel(location.pathname)}</p>
+                    <p className="font-display text-xl font-normal tracking-tight text-ink sm:text-2xl">
+                      Safari OS
+                    </p>
+                  </div>
                 </div>
                 <div className="flex items-center gap-2">
                   <AccountLinks />
@@ -153,7 +154,7 @@ export function AppShell() {
           </GlassChrome>
 
           {reachable ? null : (
-            <div className="px-4 pt-3">
+            <div className="shrink-0 px-4 pt-3">
               <Banner tone="warning" title="We cannot reach Safari OS right now">
                 Panels show cached data only. Retrying in the background.
               </Banner>
@@ -161,7 +162,7 @@ export function AppShell() {
           )}
 
           <div className="flex min-h-0 flex-1">
-            <main className="min-w-0 flex-1 px-3 py-4 pb-[calc(5.5rem+env(safe-area-inset-bottom))] sm:px-5 lg:pb-6">
+            <main className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-y-contain px-3 py-4 pb-[calc(5.5rem+env(safe-area-inset-bottom))] sm:px-5 lg:pb-6">
               <div className="mx-auto flex w-full max-w-[120rem] flex-col gap-4">
                 <Outlet />
               </div>
@@ -169,7 +170,7 @@ export function AppShell() {
             {session === null ? null : (
               <GlassChrome
                 as="aside"
-                className="hidden w-[19rem] shrink-0 border-l px-3 py-4 xl:block"
+                className="hidden h-full min-h-0 w-[19rem] shrink-0 flex-col overflow-y-auto overscroll-y-contain border-l px-3 py-4 xl:flex"
                 aria-label="Agent activity"
               >
                 <AgentActivityPanel />

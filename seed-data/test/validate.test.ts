@@ -6,7 +6,7 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { TABLE_ALIASES, TABLES, type TableAlias } from '@safarios/shared';
+import { CHANNELS, TABLE_ALIASES, TABLES, type TableAlias } from '@safarios/shared';
 import { describe, expect, it } from 'vitest';
 import { formatIssue, validateSeed } from '../src/validate';
 
@@ -242,8 +242,9 @@ describe('demo content', () => {
         'cancelled',
       ]),
     );
+    // Telegram trips are opened live by the bot, not by the demo seed.
     expect(new Set(trips.map((trip) => trip['channel']))).toEqual(
-      new Set(['web', 'whatsapp', 'email', 'phone']),
+      new Set(CHANNELS.filter((channel) => channel !== 'telegram')),
     );
     expect(trips.length).toBeGreaterThanOrEqual(6);
     expect(trips.length).toBeLessThanOrEqual(8);
