@@ -4,6 +4,7 @@
 import { Link, NavLink, Outlet, useLocation } from 'react-router';
 import { useConnection } from '../hooks/use-connection';
 import { useAuth } from '../lib/auth-context';
+import { AI_PETS, petAssetUrl } from '../lib/ai-pet-catalog';
 import { DASHBOARD_NAV, NAV_GROUP_LABEL, navItemsForSession } from '../lib/dashboard-nav';
 import { useTripSession } from '../lib/trip-session-context';
 import { BrandLockup, BrandLogo } from './brand-logo';
@@ -51,6 +52,41 @@ function AccountLinks() {
   );
 }
 
+function SidebarAgentLink() {
+  const { user } = useAuth();
+  if (user === null) return null;
+  const pet = AI_PETS.find((entry) => entry.id === user.companion?.petId) ?? AI_PETS[0];
+  if (pet === undefined) return null;
+  const name = user.companion?.displayName ?? pet.names.en;
+
+  return (
+    <div className="shrink-0 border-t border-line p-3">
+      <NavLink
+        to="/chat"
+        className={({ isActive }) =>
+          `flex items-center gap-3 rounded-[2px] border px-2.5 py-2.5 transition-colors active:scale-[0.99] ${
+            isActive ? 'border-brand/40 bg-brand/15' : 'border-transparent hover:border-line'
+          }`
+        }
+      >
+        <img
+          src={petAssetUrl(pet.id, 'face')}
+          alt=""
+          width={48}
+          height={48}
+          className="size-12 shrink-0 rounded-[2px] bg-surface-muted object-cover"
+        />
+        <span className="min-w-0">
+          <span className="block truncate text-sm font-semibold text-ink">{name}</span>
+          <span className="font-mono text-[10px] tracking-[0.12em] text-ink-soft uppercase">
+            Chat With AI
+          </span>
+        </span>
+      </NavLink>
+    </div>
+  );
+}
+
 function breadcrumbLabel(pathname: string): string {
   if (pathname === '/') return 'Overview';
   if (pathname === '/login') return 'Log in';
@@ -67,10 +103,17 @@ export function AppShell() {
   const groups = ['command', 'trip', 'finance', 'live', 'account'] as const;
 
   const backdrop = backdropForPath(location.pathname);
+  const tripCockpit = location.pathname === '/trip';
 
   return (
-    <div className="app-shell relative isolate h-dvh max-h-dvh overflow-hidden bg-[var(--token-bg-base)]">
-      <PageBackdrop src={backdrop} />
+    <div
+      className={`app-shell relative isolate h-dvh max-h-dvh overflow-hidden bg-[var(--token-bg-base)]${tripCockpit ? ' app-shell--trip-cockpit' : ''}`}
+    >
+      {tripCockpit ? (
+        <PageBackdrop src={backdrop} className="page-backdrop--cockpit" />
+      ) : (
+        <PageBackdrop src={backdrop} />
+      )}
       <div className="relative z-10 flex h-full min-h-0">
         <GlassChrome
           as="aside"
@@ -121,10 +164,14 @@ export function AppShell() {
               );
             })}
           </nav>
+          <SidebarAgentLink />
         </GlassChrome>
 
         <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
-          <GlassChrome as="header" className="z-30 shrink-0 border-b">
+          <GlassChrome
+            as="header"
+            className={`z-30 shrink-0 border-b${tripCockpit ? ' trip-cockpit-header' : ''}`}
+          >
             <div className="flex flex-col gap-2.5 px-4 py-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex min-w-0 items-center gap-3">
@@ -156,8 +203,20 @@ export function AppShell() {
           )}
 
           <div className="flex min-h-0 flex-1">
-            <main className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-y-contain px-3 py-4 pb-[calc(5.5rem+env(safe-area-inset-bottom))] sm:px-5 lg:pb-6">
-              <div className="mx-auto flex w-full max-w-[120rem] flex-col gap-4">
+            <main
+              className={
+                tripCockpit
+                  ? 'trip-route-main min-h-0 min-w-0 flex-1 overflow-hidden px-0 py-0 pb-[calc(4.25rem+env(safe-area-inset-bottom))] lg:pb-0'
+                  : 'min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-y-contain px-3 py-4 pb-[calc(5.5rem+env(safe-area-inset-bottom))] sm:px-5 lg:pb-6'
+              }
+            >
+              <div
+                className={
+                  tripCockpit
+                    ? 'flex h-full min-h-0 w-full flex-col'
+                    : 'mx-auto flex w-full max-w-[120rem] flex-col gap-4'
+                }
+              >
                 <Outlet />
               </div>
             </main>

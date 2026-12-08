@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./trip-jarvis.css";
 
 /*
  * Portfolio-aligned tokens (gentil.quevvy.com): Kumbh Sans body, JetBrains Mono labels,
@@ -363,6 +364,53 @@ html[data-theme='light'] .page-backdrop::after {
 .discover-panel__thread {
   min-height: min(48dvh, 28rem);
   max-height: min(68dvh, 42rem);
+}
+
+.discover-panel--chat {
+  min-height: min(calc(100dvh - 11.5rem), 40rem);
+  max-height: min(calc(100dvh - 9rem), 44rem);
+}
+
+.discover-panel--chat .discover-panel__thread {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+}
+
+.ai-chat-presence {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-shrink: 0;
+}
+
+.ai-chat-presence__face {
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 999px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.ai-chat-presence__copy {
+  min-width: 0;
+}
+
+.ai-chat-presence__name {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--token-ink);
+}
+
+.ai-chat-presence__meta {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--token-ink-soft);
 }
 
 .discover-starters {

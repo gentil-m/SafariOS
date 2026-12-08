@@ -37,6 +37,15 @@ describe('AppShell — connection banner', () => {
     });
   });
 
+  it('pins the signed-in companion at the bottom of the sidebar', async () => {
+    renderWithProviders(<ShellWithStub />, { withSession: false, withAuth: true, route: '/' });
+
+    const chat = await screen.findByRole('link', { name: /chat with ai/i });
+    expect(chat).toHaveAttribute('href', '/chat');
+    expect(chat).toHaveTextContent('Capo');
+    expect(chat.querySelector('img')).toHaveAttribute('src', '/ai-pets/001/face.png');
+  });
+
   it('shows the banner once the API client reports an unreachable backend', async () => {
     renderWithProviders(<ShellWithStub />, { withSession: false, route: '/' });
 
