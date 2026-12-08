@@ -106,6 +106,8 @@ interface RequestOptions {
   path: string;
   /** Per-trip call: adds `x-trip-token`, the only credential for that trip (§11). */
   tripToken?: string;
+  /** Override the account JWT (OAuth callback before storage is hydrated). */
+  bearerToken?: string;
   body?: unknown;
   signal?: AbortSignal;
 }
@@ -150,8 +152,10 @@ export async function request<T>(
   const headers: Record<string, string> = { accept: 'application/json' };
   if (options.body !== undefined) headers['content-type'] = 'application/json';
   if (options.tripToken !== undefined) headers['x-trip-token'] = options.tripToken;
-  const authToken = loadAuthToken();
-  if (authToken !== null) headers['authorization'] = `Bearer ${authToken}`;
+  const authToken = options.bearerToken ?? loadAuthToken();
+  if (authToken !== null && authToken !== '') {
+    headers['authorization'] = `Bearer ${authToken}`;
+  }
 
   let response: Response;
   try {

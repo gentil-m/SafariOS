@@ -24,7 +24,9 @@
     "gen": "tsx seed-data/src/gen-peg.ts",
     "dev": "concurrently -n api,web -c blue,green \"npm run dev:api\" \"npm run dev:web\"",
     "dev:api": "npm run dev -w @safarios/backend",
-    "dev:web": "npm run dev -w @safarios/tourist-web"
+    "dev:web": "npm run dev -w @safarios/tourist-web",
+    "dev:site": "wrangler dev --config site/wrangler.jsonc",
+    "deploy:site": "wrangler deploy --config site/wrangler.jsonc"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.8",

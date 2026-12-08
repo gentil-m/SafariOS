@@ -37,6 +37,7 @@ import { money, TRIP_STATUS_LABELS } from '../lib/format';
 import { queryKeys } from '../lib/query-keys';
 import {
   buildCardCreatePaymentBody,
+  demoCardPaymentForm,
   emptyCardPaymentForm,
   type CardPaymentField,
   type CardPaymentFieldErrors,
@@ -106,7 +107,9 @@ export function PayPage() {
   const [method, setMethod] = useState<PayMethod>('momo');
   const [phone, setPhone] = useState('');
   const [phoneError, setPhoneError] = useState<string | null>(null);
-  const [cardForm, setCardForm] = useState<CardPaymentFormValues>(() => emptyCardPaymentForm());
+  const [cardForm, setCardForm] = useState<CardPaymentFormValues>(() =>
+    import.meta.env.DEV ? demoCardPaymentForm() : emptyCardPaymentForm(),
+  );
   const [cardErrors, setCardErrors] = useState<CardPaymentFieldErrors>({});
   const [cardLast4, setCardLast4] = useState<string | null>(null);
   const [payment, setPayment] = useState<CreatePaymentResponse | null>(null);
@@ -178,7 +181,7 @@ export function PayPage() {
       const response = await createPayment.mutateAsync(paymentBody);
       if (method === 'card' && paymentBody.method === 'card' && paymentBody.card !== undefined) {
         setCardLast4(paymentBody.card.last4);
-        setCardForm(emptyCardPaymentForm());
+        setCardForm(import.meta.env.DEV ? demoCardPaymentForm() : emptyCardPaymentForm());
       }
       setPayment(response);
       setStartedAt(Date.now());

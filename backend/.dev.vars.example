@@ -52,6 +52,6 @@ GOOGLE_REDIRECT_URI=http://localhost:5173/api/auth/google/callback
 GOOGLE_TOKEN_ENCRYPTION_KEY=<chaine-aleatoire-32-caracteres-minimum>
 
 # Bot Telegram public (optionnel). Les deux sont requis pour ouvrir POST /api/telegram/webhook.
-# Ne pas les ajouter aux secrets `required` de wrangler : sans eux le reste de l'API tourne.
-# TELEGRAM_BOT_TOKEN=8238016110:AAGBwNav8-ad7h203-94ah36H4dBjrsfOsU
+# Ils sont déclarés dans wrangler pour que `.dev.vars` soit chargé. Sans les deux, la route reste en 404.
+# TELEGRAM_BOT_TOKEN=
 # TELEGRAM_WEBHOOK_SECRET=
