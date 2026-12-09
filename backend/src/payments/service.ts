@@ -27,6 +27,7 @@ import { ApiError } from '../lib/errors';
 import { parseRow, parseRows } from '../lib/rows';
 import { addDaysToDate, kigaliDateOf, nowIso } from '../lib/time';
 import type { EventPublisher } from '../services/events';
+import type { NotificationService } from '../services/notifications';
 import type { ReplicaClient } from '../services/replica-client';
 import { FlutterwavePaymentProvider } from './flutterwave';
 import type { ChargeResult, PaymentProvider, ProviderName, VerificationResult } from './provider';
@@ -57,6 +58,7 @@ export class PaymentService {
   private readonly config: Config;
   private readonly provider: PaymentProvider;
   private readonly orchestrator: OrchestratorClient;
+  private readonly notifications: NotificationService | null;
   /**
    * Inbound webhook verification is a *Flutterwave* concern and is deliberately independent of
    * `provider`: `PAYMENT_PROVIDER` selects who charges the tourist, not who may call the webhook.
@@ -75,11 +77,13 @@ export class PaymentService {
     provider?: PaymentProvider;
     /** Verifier for the inbound webhook; defaults to the configured Flutterwave adapter. */
     webhookVerifier?: PaymentProvider | null;
+    notifications?: NotificationService | null;
   }) {
     this.replica = deps.replica;
     this.events = deps.events;
     this.config = deps.config;
     this.orchestrator = deps.orchestrator;
+    this.notifications = deps.notifications ?? null;
     this.provider = deps.provider ?? buildProvider(deps.config);
     this.webhookVerifier =
       deps.webhookVerifier !== undefined ? deps.webhookVerifier : buildWebhookVerifier(deps.config);
@@ -280,8 +284,39 @@ export class PaymentService {
         amountCents: payment.amount_usd,
       },
     });
+    await this.notifyPaymentConfirmed(payment);
 
     return { status: 'succeeded', payment: confirmed };
+  }
+
+  private async notifyPaymentConfirmed(payment: PaymentRow): Promise<void> {
+    if (this.notifications === null) return;
+    try {
+      const trip = await this.replica.getRow('trips', payment.trip_ref);
+      if (trip === null || typeof trip['customer_ref'] !== 'string') return;
+      const customer = await this.replica.getRow('customers', trip['customer_ref']);
+      const email = typeof customer?.['email'] === 'string' ? customer['email'] : '';
+      if (email === '') return;
+      await this.notifications.notify({
+        dedupeKey: `payment:confirmed:${payment.ref}`,
+        eventType: 'payment_confirmed',
+        emailTo: email,
+        emailPreference: 'trip',
+        data: {
+          tripTitle: typeof trip['title'] === 'string' ? trip['title'] : 'your trip',
+          tripRef: payment.trip_ref,
+        },
+      });
+    } catch {
+      console.warn(
+        JSON.stringify({
+          level: 'warn',
+          scope: 'tourist-notifications',
+          eventType: 'payment_confirmed',
+          outcome: 'lookup_failed',
+        }),
+      );
+    }
   }
 
   /** Rechecks a pending payment and returns its current hosted checkout link, if any. */

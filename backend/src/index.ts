@@ -21,7 +21,13 @@ import { constantTimeEqualsVariable } from './lib/crypto';
 import { ApiError, errorResponse } from './lib/errors';
 import { INTERNAL_ORIGIN } from './lib/http';
 import { corsHeaders, readTripToken } from './middleware/auth';
+import {
+  assistantAdminRoutes,
+  assistantMarketplaceRoutes,
+  assistantRoutes,
+} from './routes/assistants';
 import { authRoutes } from './routes/auth';
+import { formRoutes, publicFormRoutes } from './routes/forms';
 import { operatorRoutes } from './routes/operator';
 import { healthRoutes, logRoutes, simulatorRoutes } from './routes/sim';
 import { syncRoutes } from './routes/sync';
@@ -43,13 +49,17 @@ const app = new Hono<AppEnv>();
 
 app.use('*', async (c, next) => {
   c.set('requestId', crypto.randomUUID());
-  c.set('services', await buildServices(c.env));
+  c.set('services', await buildServices(c.env, c.executionCtx));
   await next();
 });
 
 /** CORS: `ALLOWED_ORIGINS` + the Peg origins; the answer is computed per request (origin echo). */
 app.use('*', async (c, next) => {
-  const headers = corsHeaders(c.req.raw, c.var.services.config.allowedOrigins);
+  const headers = corsHeaders(
+    c.req.raw,
+    c.var.services.config.allowedOrigins,
+    c.var.services.config.publicRootDomain,
+  );
   if (c.req.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers });
   }
@@ -80,6 +90,11 @@ app.route('/health', healthRoutes);
 /* ------------------------------------------------------------------------- */
 
 app.route('/api/auth', authRoutes);
+app.route('/api/assistant', assistantRoutes);
+app.route('/api/assistants', assistantMarketplaceRoutes);
+app.route('/api/admin/assistants', assistantAdminRoutes);
+app.route('/api/forms', formRoutes);
+app.route('/api/public/forms', publicFormRoutes);
 app.route('/api/telegram', telegramRoutes);
 app.route('/api', touristRoutes);
 app.route('/api/voice', voiceRoutes);
@@ -165,7 +180,11 @@ app.onError((error, c) => {
     );
   }
   for (const [name, value] of Object.entries(
-    corsHeaders(c.req.raw, c.var.services.config.allowedOrigins),
+    corsHeaders(
+      c.req.raw,
+      c.var.services.config.allowedOrigins,
+      c.var.services.config.publicRootDomain,
+    ),
   )) {
     response.headers.set(name, value);
   }

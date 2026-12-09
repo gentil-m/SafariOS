@@ -5,13 +5,19 @@ import { Route, Routes } from 'react-router';
 import { AppShell } from './components/app-shell';
 import { GuestRoute, OnboardingRoute, ProtectedRoute } from './components/auth-route-guards';
 import { AboutPage } from './pages/about';
+import { AssistantAdminReviewPage } from './pages/assistant-admin-review';
+import { AssistantWorkspaceApp } from './pages/assistant-workspace';
 import { AuthGoogleCallbackPage } from './pages/auth-google-callback';
 import { ChatPage } from './pages/chat';
 import { CurrentTravelPage } from './pages/current-travel';
 import { DashboardPage } from './pages/dashboard';
+import { FormDetailPage } from './pages/form-detail';
+import { NewFormPage } from './pages/form-new';
+import { FormsPage } from './pages/forms';
 import { LoginPage } from './pages/login';
 import { MyTripPage } from './pages/my-trip';
 import { NotFoundPage } from './pages/not-found';
+import { NotificationsPage } from './pages/notifications';
 import { OnboardingCompanionPage } from './pages/onboarding/companion';
 import { OnboardingGooglePage } from './pages/onboarding/google';
 import { OnboardingLegalPage } from './pages/onboarding/legal';
@@ -19,6 +25,7 @@ import { OnboardingPaymentPage } from './pages/onboarding/payment';
 import { OnboardingProfilePage } from './pages/onboarding/profile';
 import { PayPage } from './pages/pay';
 import { PrivacyPage } from './pages/privacy';
+import { PublicFormPage } from './pages/public-form';
 import { QuotePage } from './pages/quote';
 import { SettingsPage } from './pages/settings';
 import { SitesPage } from './pages/sites';
@@ -27,12 +34,27 @@ import { TripPage } from './pages/trip';
 import { TripRequestsPage } from './pages/trip-requests';
 
 export function AppRoutes() {
+  const hostname = window.location.hostname.toLowerCase();
+  const rootDomain =
+    import.meta.env.VITE_PUBLIC_ROOT_DOMAIN?.trim().toLowerCase().replace(/\.$/, '') ?? '';
+  if (
+    hostname === 'assistant.localhost' ||
+    (rootDomain !== '' && hostname === `assistant.${rootDomain}`)
+  ) {
+    return <AssistantWorkspaceApp />;
+  }
+
   return (
     <Routes>
       <Route path="about" element={<AboutPage />} />
       <Route path="terms" element={<TermsPage />} />
       <Route path="privacy" element={<PrivacyPage />} />
       <Route path="auth/callback" element={<AuthGoogleCallbackPage />} />
+      {/*
+        Public inquiry form: no shell, no account, no guard. A stranger opens it from a shared
+        link and must not be redirected to sign in.
+      */}
+      <Route path="f/:slug" element={<PublicFormPage />} />
       <Route element={<GuestRoute />}>
         <Route path="login" element={<LoginPage />} />
       </Route>
@@ -48,13 +70,18 @@ export function AppRoutes() {
           <Route index element={<DashboardPage />} />
           <Route path="trip" element={<TripPage />} />
           <Route path="requests" element={<TripRequestsPage />} />
+          <Route path="notifications" element={<NotificationsPage />} />
           <Route path="current-travel" element={<CurrentTravelPage />} />
           <Route path="sites" element={<SitesPage />} />
           <Route path="chat" element={<ChatPage />} />
+          <Route path="forms" element={<FormsPage />} />
+          <Route path="forms/new" element={<NewFormPage />} />
+          <Route path="forms/:formRef" element={<FormDetailPage />} />
           <Route path="quote" element={<QuotePage />} />
           <Route path="pay" element={<PayPage />} />
           <Route path="live" element={<MyTripPage />} />
           <Route path="settings" element={<SettingsPage />} />
+          <Route path="admin/assistants" element={<AssistantAdminReviewPage />} />
           <Route path="*" element={<NotFoundPage />} />
         </Route>
       </Route>

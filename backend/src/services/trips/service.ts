@@ -48,6 +48,7 @@ import { addDaysToDate, kigaliDateOf, nowIso } from '../../lib/time';
 import type { OrchestratorEvent } from '../../orchestrator/port';
 import type { GoogleCalendarSyncService } from '../calendar/google-sync';
 import type { EventPublisher } from '../events';
+import type { NotificationService } from '../notifications';
 import type { ReplicaClient } from '../replica-client';
 import {
   buildTripView,
@@ -83,6 +84,7 @@ export class TripService {
   private readonly replicaWriter: WorkpegWriterAdapter | null;
   private readonly logger: Logger;
   private readonly calendar: GoogleCalendarSyncService | null;
+  private readonly notifications: NotificationService | null;
 
   constructor(deps: {
     replica: ReplicaClient;
@@ -92,6 +94,7 @@ export class TripService {
     /** Injected by the tests and by `buildServices`; built from the bindings when absent. */
     writer?: WorkpegWriterAdapter | null;
     calendar?: GoogleCalendarSyncService | null;
+    notifications?: NotificationService | null;
     logger?: Logger;
   }) {
     this.replica = deps.replica;
@@ -101,6 +104,7 @@ export class TripService {
     this.logger =
       deps.logger ?? new StructuredLogger({ level: logLevelFromEnv(deps.env.AGENT_LOG_LEVEL) });
     this.calendar = deps.calendar ?? null;
+    this.notifications = deps.notifications ?? null;
     this.replicaWriter =
       deps.writer === undefined
         ? deps.config.dataMode === 'workpeg'
@@ -186,6 +190,13 @@ export class TripService {
       type: 'trip_updated',
       tripRef,
       data: { tripRef, status: 'draft', changedFields: ['title', 'request_text', 'pax'] },
+    });
+    await this.notifications?.notify({
+      dedupeKey: `trip:request-submitted:${tripRef}`,
+      eventType: 'trip_request_submitted',
+      emailTo: body.customer.email,
+      emailPreference: 'trip',
+      data: { name: body.customer.name, tripTitle: trip.title, tripRef },
     });
     void message;
     void trip;
@@ -706,11 +717,37 @@ export class TripService {
       },
     });
 
+    await this.notifyQuoteAcceptance(trip, quote, invoice);
+
     return {
       invoiceRef: invoice.ref,
       depositUsd: quote.deposit_usd as Cents,
       amountUsd: invoice.amount_usd as Cents,
     };
+  }
+
+  private async notifyQuoteAcceptance(
+    trip: TripRow,
+    quote: QuoteRow,
+    invoice: InvoiceRow,
+  ): Promise<void> {
+    if (this.notifications === null) return;
+    try {
+      const customer = await this.replica.getRow('customers', trip.customer_ref);
+      const email = typeof customer?.['email'] === 'string' ? customer['email'] : '';
+      if (email === '') return;
+      await this.notifications.notify({
+        dedupeKey: `trip:request-accepted:${trip.ref}:${quote.ref}`,
+        eventType: 'trip_request_accepted',
+        emailTo: email,
+        emailPreference: 'quote',
+        data: { tripTitle: trip.title, tripRef: trip.ref, invoiceNumber: invoice.number },
+      });
+    } catch {
+      this.logger.log('warn', 'could not queue tourist quote acceptance notice', {
+        tripRef: trip.ref,
+      });
+    }
   }
 
   /* ----------------------------------------------------------------------- */

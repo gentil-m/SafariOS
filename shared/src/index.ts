@@ -18,6 +18,7 @@
 
 /* API -------------------------------------------------------------------- */
 export * from './api/index';
+export * from './inquiry-markdown';
 /* Events ----------------------------------------------------------------- */
 export {
   type AgentLogPayload,

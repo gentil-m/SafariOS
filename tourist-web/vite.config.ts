@@ -25,6 +25,7 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    allowedHosts: ['assistant.localhost'],
     proxy: {
       '/api': { target: BACKEND_DEV_ORIGIN, changeOrigin: true },
       '/health': { target: BACKEND_DEV_ORIGIN, changeOrigin: true },

@@ -11,6 +11,8 @@
  *  - `PUT  /api/auth/onboarding/companion`  onboardingCompanionBodySchema → authUserSchema
  *  - `POST /api/auth/onboarding/finish`     onboardingLegalBodySchema → authUserSchema
  *  - `POST /api/auth/logout`                → logoutResponseSchema
+ *  - `GET  /api/auth/notifications`          → notificationsResponseSchema
+ *  - `POST /api/auth/notifications/:id/read` → markNotificationReadResponseSchema
  *  - `GET  /api/auth/settings`              → clientSettingsSchema
  *  - `PATCH /api/auth/settings`             clientSettingsPatchSchema → clientSettingsSchema
  *  - `POST /api/auth/telegram/link`         → telegramLinkResponseSchema
@@ -39,10 +41,26 @@
  *  - `GET  /api/agent-logs`                 agentLogsQuerySchema → agentLogsResponseSchema
  *  - `GET  /health`                         → healthResponseSchema
  *  - `GET  /ws`                             realtimeQuerySchema → (events.ts envelope stream)
+ *
+ * Inquiry forms ("Formulaires de renseignement"), owner side under `/api/forms`, public side
+ * under `/api/public/forms`:
+ *  - `GET    /api/forms`                    → inquiryFormsResponseSchema
+ *  - `POST   /api/forms`                    inquiryFormCreateBodySchema → inquiryFormViewSchema
+ *  - `GET    /api/forms/:ref`               → inquiryFormDetailSchema
+ *  - `PUT    /api/forms/:ref`               inquiryFormUpdateBodySchema → inquiryFormViewSchema
+ *  - `PATCH  /api/forms/:ref`               inquiryFormStatusBodySchema → inquiryFormViewSchema
+ *  - `DELETE /api/forms/:ref`               → okSchema
+ *  - `GET    /api/public/forms/:slug`       → publicInquiryFormSchema
+ *  - `POST   /api/public/forms/:slug/responses` inquirySubmissionBodySchema → inquirySubmissionResponseSchema
+ *  - `POST   /api/forms/ai-generate`         inquiryFormAiGenerateBodySchema → inquiryFormAiDraftSchema
  */
+
+export * from './assistants';
 export * from './auth';
 export * from './common';
 export * from './discover';
+export * from './forms';
+export * from './notifications';
 export * from './onboarding';
 export * from './operator';
 export * from './payment-card';

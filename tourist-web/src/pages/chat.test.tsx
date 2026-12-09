@@ -1,189 +1,19 @@
-/** `/chat` — companion chat and explicit Bedrock Nova Sonic voice call. */
+/** `/chat` — companion chat with optional voice input. */
 
-import type { VoiceStatusResponse } from '@safarios/shared';
-import { act, screen } from '@testing-library/react';
+import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { JarvisStatus } from '../components/discover/jarvis-status';
 import { CHAT_CONVERSATIONS_STORAGE_KEY } from '../lib/chat-conversations';
 import { installFetchMock, type MockRoute, resetFetchMock } from '../test/fixtures';
 import { renderWithProviders } from '../test/render';
 import { ChatPage } from './chat';
 
-const unavailableVoice: VoiceStatusResponse = {
-  available: false,
-  reason: 'model_not_configured',
-  message: 'Bedrock voice call is unavailable: BEDROCK_VOICE_MODEL_ID is not set.',
-  modelId: null,
-  region: null,
-};
-
-const availableVoice: VoiceStatusResponse = {
-  available: true,
-  reason: 'ready',
-  message: 'Amazon Nova 2 Sonic is configured.',
-  modelId: 'amazon.nova-2-sonic-v1:0',
-  region: 'us-east-1',
-};
-
-const voiceSession = {
-  websocketUrl: 'wss://voice.example.test/session',
-  token: 'short-lived-test-token',
-  expiresAt: '2026-12-09T12:00:00.000Z',
-};
-
-function installChatFetchMock(
-  routes: readonly MockRoute[],
-  voiceStatus: VoiceStatusResponse = unavailableVoice,
-) {
-  return installFetchMock([
-    {
-      method: 'GET',
-      path: '/api/voice/status',
-      respond: () => ({ json: voiceStatus }),
-    },
-    ...routes,
-  ]);
+function installChatFetchMock(routes: readonly MockRoute[]) {
+  return installFetchMock(routes);
 }
 
-class MockWebSocket extends EventTarget {
-  static OPEN = 1;
-  static instances: MockWebSocket[] = [];
-  static failNextConnection = false;
-  readyState = 0;
-  binaryType = '';
-  sent: (string | ArrayBuffer)[] = [];
-  constructor(readonly url: string | URL) {
-    super();
-    MockWebSocket.instances.push(this);
-    queueMicrotask(() => {
-      if (MockWebSocket.failNextConnection) {
-        MockWebSocket.failNextConnection = false;
-        this.dispatchEvent(new Event('error'));
-        this.dispatchEvent(new Event('close'));
-        return;
-      }
-      this.readyState = MockWebSocket.OPEN;
-      this.dispatchEvent(new Event('open'));
-    });
-  }
-
-  send(data: string | ArrayBuffer): void {
-    this.sent.push(data);
-    if (typeof data === 'string') {
-      const command = JSON.parse(data) as { type?: string };
-      if (command.type === 'start') {
-        queueMicrotask(() => {
-          this.emit('message', {
-            data: JSON.stringify({
-              type: 'state',
-              state: 'active',
-              message: 'Amazon Nova 2 Sonic audio session is active.',
-            }),
-          });
-        });
-      }
-    }
-  }
-
-  close(): void {
-    this.readyState = 3;
-    this.dispatchEvent(new Event('close'));
-  }
-
-  emit(type: string, event: { data?: unknown } = {}): void {
-    if (type === 'message') {
-      this.dispatchEvent(new MessageEvent(type, { data: event.data }));
-    } else {
-      this.dispatchEvent(new Event(type));
-    }
-  }
-}
-
-const audioTrack = { stop: vi.fn() };
-const mockMediaStream = { getTracks: () => [audioTrack] };
-let originalMediaDevices: PropertyDescriptor | undefined;
-
-class MockAudioContext {
-  state: AudioContextState = 'running';
-  currentTime = 0;
-  destination = {};
-  audioWorklet = { addModule: vi.fn(async () => undefined) };
-
-  async resume(): Promise<void> {}
-
-  async close(): Promise<void> {
-    this.state = 'closed';
-  }
-
-  createMediaStreamSource() {
-    return { connect: vi.fn(), disconnect: vi.fn() };
-  }
-}
-
-class MockAudioWorkletNode {
-  port = { close: vi.fn(), onmessage: null as ((event: MessageEvent<ArrayBuffer>) => void) | null };
-  connect = vi.fn();
-  disconnect = vi.fn();
-}
-
-function installNovaVoiceBrowserMocks(): void {
-  MockWebSocket.instances = [];
-  MockWebSocket.failNextConnection = false;
-  audioTrack.stop.mockClear();
-  originalMediaDevices = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
-  Object.defineProperty(navigator, 'mediaDevices', {
-    configurable: true,
-    value: { getUserMedia: vi.fn(async () => mockMediaStream as unknown as MediaStream) },
-  });
-  vi.stubGlobal('AudioContext', MockAudioContext);
-  vi.stubGlobal('AudioWorkletNode', MockAudioWorkletNode);
-  vi.stubGlobal('WebSocket', MockWebSocket);
-}
-
-function useMockVoiceGateway(): void {
-  // The shared provider test harness installs its own failing socket during render.
-  vi.stubGlobal('WebSocket', MockWebSocket);
-}
-
-function emitRecognizedTranscript(socket: MockWebSocket, transcript: string): void {
-  act(() => {
-    socket.emit('message', {
-      data: JSON.stringify({
-        type: 'model_event',
-        event: {
-          contentStart: {
-            type: 'TEXT',
-            role: 'USER',
-            contentId: 'transcript-1',
-            additionalModelFields: '{"generationStage":"FINAL"}',
-          },
-        },
-      }),
-    });
-    socket.emit('message', {
-      data: JSON.stringify({
-        type: 'model_event',
-        event: {
-          textOutput: {
-            contentId: 'transcript-1',
-            content: transcript,
-          },
-        },
-      }),
-    });
-    socket.emit('message', {
-      data: JSON.stringify({
-        type: 'model_event',
-        event: {
-          contentEnd: {
-            contentId: 'transcript-1',
-          },
-        },
-      }),
-    });
-  });
-}
+afterEach(() => resetFetchMock());
 
 const discoverReply = {
   reply: 'Kigali est la capitale du Rwanda.',
@@ -201,28 +31,39 @@ const discoverReply = {
   ],
 };
 
-afterEach(() => {
-  resetFetchMock();
-  if (originalMediaDevices === undefined) {
-    Reflect.deleteProperty(navigator, 'mediaDevices');
-  } else {
-    Object.defineProperty(navigator, 'mediaDevices', originalMediaDevices);
-  }
-});
-
 describe('ChatPage', () => {
   it('keeps a visible text composer and does not add a separate place field', async () => {
     installChatFetchMock([]);
     renderWithProviders(<ChatPage />, { route: '/chat' });
 
+    const chat = screen.getByRole('region', {
+      name: 'Safari OS destination companion',
+    });
+    expect(chat.querySelector('.chat-console__topbar')).toBeInTheDocument();
+    expect(within(chat).getByText('SAFARI OS · DESTINATION DESK')).toBeInTheDocument();
+    expect(within(chat).getByRole('heading', { level: 1 })).toHaveTextContent(/travel companion/);
+    expect(within(chat).getByRole('button', { name: 'Show history' })).toHaveAttribute(
+      'aria-controls',
+      'chat-history',
+    );
     expect(screen.queryByPlaceholderText('Kigali')).not.toBeInTheDocument();
     expect(screen.queryByText('Start with a place and a wish')).not.toBeInTheDocument();
+    expect(screen.queryByText('FIELD COMPANION / 01')).not.toBeInTheDocument();
+    expect(screen.queryByText('Where to, next?')).not.toBeInTheDocument();
+    expect(screen.queryByText('DESTINATION DISCOVERY')).not.toBeInTheDocument();
     expect(screen.getByPlaceholderText(/Ask about a destination/i)).toBeInTheDocument();
-    expect(screen.getByText(/text fallback/i)).toBeInTheDocument();
-    expect(await screen.findByText(unavailableVoice.message)).toBeInTheDocument();
+    expect(screen.queryByText(/text fallback · works in every browser/i)).not.toBeInTheDocument();
     expect(
-      screen.getByRole('button', { name: 'Bedrock voice call unavailable: model not configured' }),
-    ).toBeDisabled();
+      screen.queryByText(
+        /audio streams to the configured Nova Sonic service; destination requests use Safari OS discovery/i,
+      ),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText('MIC OFF')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /voice|call|microphone/i }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/Nova Sonic|voice call/i)).not.toBeInTheDocument();
+    expect(chat.querySelector('.chat-console__call')).toBeNull();
     expect(
       screen.getByRole('button', { name: 'Send message' }).querySelector('svg'),
     ).toBeInTheDocument();
@@ -253,8 +94,7 @@ describe('ChatPage', () => {
         method: 'POST',
         path: '/api/discover',
         respond: () => {
-          const reply =
-            responseCount++ === 0 ? 'Salut !' : 'Oui, je me souviens de notre échange.';
+          const reply = responseCount++ === 0 ? 'Salut !' : 'Oui, je me souviens de notre échange.';
           return { json: { reply, language: 'fr', cards: [] } };
         },
       },
@@ -283,6 +123,38 @@ describe('ChatPage', () => {
       ],
     });
     expect(screen.queryByText(/Name a city or country to explore/i)).not.toBeInTheDocument();
+  });
+
+  it('sends the reported Paris people question as a freeform conversation', async () => {
+    const fetch = installChatFetchMock([
+      {
+        method: 'POST',
+        path: '/api/discover',
+        respond: () => ({
+          json: {
+            reply: 'Paris has local guides and many international visitors.',
+            language: 'en',
+            cards: [],
+          },
+        }),
+      },
+    ]);
+    const user = userEvent.setup();
+    renderWithProviders(<ChatPage />, { withSession: false, route: '/chat' });
+    const text =
+      'Hello, I will go to paris, but i dont have any infos about peoples (Personnal Assistants and Tourists there)';
+
+    await user.type(screen.getByPlaceholderText(/Ask about a destination/i), text);
+    await user.click(screen.getByRole('button', { name: 'Send message' }));
+
+    expect(
+      await screen.findByText('Paris has local guides and many international visitors.'),
+    ).toBeInTheDocument();
+    expect(fetch.callsTo('/api/discover')).toHaveLength(1);
+    expect(fetch.callsTo('/api/discover')[0]?.body).toMatchObject({
+      text,
+      intent: 'conversation',
+    });
   });
 
   it('shows actionable Bedrock configuration errors without inventing a chat reply', async () => {
@@ -402,6 +274,41 @@ describe('ChatPage', () => {
     expect(stored.conversations).toHaveLength(2);
   });
 
+  it('paginates messages within the transcript', async () => {
+    installChatFetchMock([]);
+    localStorage.setItem(
+      CHAT_CONVERSATIONS_STORAGE_KEY,
+      JSON.stringify({
+        activeConversationId: 'history-page-test',
+        conversations: [
+          {
+            id: 'history-page-test',
+            title: 'Kigali planning',
+            createdAt: '2026-12-09T12:00:00.000Z',
+            updatedAt: '2026-12-09T12:00:00.000Z',
+            turns: [
+              { id: 'turn-1', role: 'user', text: 'Earlier question' },
+              { id: 'turn-2', role: 'assistant', text: 'Earlier answer' },
+              { id: 'turn-3', role: 'user', text: 'Latest question' },
+              { id: 'turn-4', role: 'assistant', text: 'Latest answer' },
+            ],
+          },
+        ],
+      }),
+    );
+    const user = userEvent.setup();
+    renderWithProviders(<ChatPage />, { withSession: false, route: '/chat' });
+
+    const transcript = screen.getByRole('log', { name: 'Conversation' });
+    expect(transcript).toHaveTextContent('Latest question');
+    expect(transcript).toHaveTextContent('Latest answer');
+    expect(transcript).not.toHaveTextContent('Earlier question');
+    await user.click(screen.getByRole('button', { name: 'Older messages' }));
+    expect(transcript).toHaveTextContent('Earlier question');
+    expect(transcript).toHaveTextContent('Earlier answer');
+    expect(transcript).not.toHaveTextContent('Latest question');
+  });
+
   it('shows the locating HUD while a lookup is in flight', () => {
     renderWithProviders(<JarvisStatus />);
     expect(screen.getByText('Locating')).toBeInTheDocument();
@@ -409,150 +316,16 @@ describe('ChatPage', () => {
     expect(screen.getByText('Photos')).toBeInTheDocument();
   });
 
-  it('sends a spoken place request to discovery and shows the returned cards', async () => {
-    installNovaVoiceBrowserMocks();
-    const fetch = installChatFetchMock(
-      [
-        {
-          method: 'POST',
-          path: '/api/voice/session',
-          respond: () => ({ json: voiceSession }),
-        },
-        {
-          method: 'POST',
-          path: '/api/discover',
-          respond: () => ({
-            json: {
-              reply: 'Here is Kigali, with its local context.',
-              language: 'en',
-              cards: [
-                {
-                  type: 'facts',
-                  place: 'Kigali',
-                  country: 'Rwanda',
-                  countryCode: 'RW',
-                  summary: 'A green city set across a series of hills.',
-                  summaryUrl: null,
-                  weather: null,
-                  languages: ['Kinyarwanda', 'English'],
-                  currency: null,
-                  facts: [{ label: 'Region', value: 'East Africa' }],
-                },
-              ],
-            },
-          }),
-        },
-      ],
-      availableVoice,
-    );
-    const user = userEvent.setup();
+  it('keeps the call feature hidden and text chat available', () => {
+    const fetch = installChatFetchMock([]);
     renderWithProviders(<ChatPage />, { withSession: false, route: '/chat' });
-    useMockVoiceGateway();
-
-    expect(await screen.findByText('Nova Sonic ready')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Start voice call' })).toHaveAccessibleName(
-      'Start voice call',
-    );
-    await user.click(screen.getByRole('button', { name: 'Start voice call' }));
-    expect(await screen.findByText('Call active · listening')).toBeInTheDocument();
-    const socket = MockWebSocket.instances[0];
-    expect(socket).toBeDefined();
-    expect(fetch.callsTo('/api/voice/session')).toHaveLength(1);
-    expect(vi.mocked(navigator.mediaDevices.getUserMedia)).toHaveBeenCalledTimes(1);
-    emitRecognizedTranscript(socket as MockWebSocket, 'Show me Kigali from Nairobi');
-
-    expect(await screen.findByText('Here is Kigali, with its local context.')).toBeInTheDocument();
-    expect(screen.getByRole('region', { name: 'Highlights for Kigali' })).toBeInTheDocument();
-    expect(fetch.callsTo('/api/discover')).toHaveLength(1);
-    expect(fetch.callsTo('/api/discover')[0]?.body).toMatchObject({
-      text: 'Show me Kigali from Nairobi',
-      intent: 'discovery',
-    });
-    expect(fetch.callsTo('/api/discover')[0]?.body).not.toHaveProperty('audio');
-  });
-
-  it('asks for clarification on unsupported spoken intents without calling the API', async () => {
-    installNovaVoiceBrowserMocks();
-    const fetch = installChatFetchMock(
-      [
-        {
-          method: 'POST',
-          path: '/api/voice/session',
-          respond: () => ({ json: voiceSession }),
-        },
-      ],
-      availableVoice,
-    );
-    const user = userEvent.setup();
-    renderWithProviders(<ChatPage />, { withSession: false, route: '/chat' });
-    useMockVoiceGateway();
-
-    expect(await screen.findByText('Nova Sonic ready')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Start voice call' }));
-    expect(await screen.findByText('Call active · listening')).toBeInTheDocument();
-    emitRecognizedTranscript(MockWebSocket.instances[0] as MockWebSocket, 'Turn on the lights');
 
     expect(
-      await screen.findByText(/I can look up a destination and show its map/i),
-    ).toBeInTheDocument();
-    expect(fetch.callsTo('/api/discover')).toHaveLength(0);
-  });
-
-  it('ends a call and releases the microphone stream', async () => {
-    installNovaVoiceBrowserMocks();
-    installChatFetchMock(
-      [
-        {
-          method: 'POST',
-          path: '/api/voice/session',
-          respond: () => ({ json: voiceSession }),
-        },
-      ],
-      availableVoice,
-    );
-    const user = userEvent.setup();
-    renderWithProviders(<ChatPage />, { withSession: false, route: '/chat' });
-    useMockVoiceGateway();
-
-    expect(await screen.findByText('Nova Sonic ready')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Start voice call' }));
-    expect(await screen.findByText('Call active · listening')).toBeInTheDocument();
-    const socket = MockWebSocket.instances[0];
-    await user.click(screen.getByRole('button', { name: 'End voice call' }));
-
-    expect(audioTrack.stop).toHaveBeenCalledTimes(1);
-    expect(
-      socket?.sent.map((message) => (typeof message === 'string' ? JSON.parse(message) : null)),
-    ).toContainEqual({ type: 'stop' });
-    expect(screen.getByText('MIC OFF')).toBeInTheDocument();
-  });
-
-  it('shows a gateway connection error and keeps text chat usable', async () => {
-    installNovaVoiceBrowserMocks();
-    MockWebSocket.failNextConnection = true;
-    installChatFetchMock(
-      [
-        {
-          method: 'POST',
-          path: '/api/voice/session',
-          respond: () => ({ json: voiceSession }),
-        },
-      ],
-      availableVoice,
-    );
-    const user = userEvent.setup();
-    renderWithProviders(<ChatPage />, { withSession: false, route: '/chat' });
-    useMockVoiceGateway();
-
-    expect(await screen.findByText('Nova Sonic ready')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Start voice call' }));
-
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      /Could not connect to the Nova Sonic voice gateway/i,
-    );
+      screen.queryByRole('button', { name: /voice|call|microphone/i }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/Nova Sonic|MIC OFF|voice call/i)).not.toBeInTheDocument();
     expect(screen.getByPlaceholderText(/Ask about a destination/i)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Start voice call' })).toBeEnabled();
-    expect(screen.getByText('MIC OFF')).toBeInTheDocument();
-    expect(audioTrack.stop).toHaveBeenCalledTimes(1);
+    expect(fetch.callsTo('/api/voice/status')).toHaveLength(0);
+    expect(fetch.callsTo('/api/voice/session')).toHaveLength(0);
   });
 });

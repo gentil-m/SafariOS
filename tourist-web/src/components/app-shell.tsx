@@ -4,6 +4,7 @@
 import { useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router';
 import { useConnection } from '../hooks/use-connection';
+import { useNotificationsQuery } from '../hooks/use-notifications';
 import { AI_PETS, petAssetUrl } from '../lib/ai-pet-catalog';
 import { useAuth } from '../lib/auth-context';
 import { DASHBOARD_NAV, NAV_GROUP_LABEL } from '../lib/dashboard-nav';
@@ -59,6 +60,59 @@ function AccountLinks() {
   );
 }
 
+function NotificationHeaderLink({
+  visible,
+  unreadCount,
+}: {
+  visible: boolean;
+  unreadCount: number;
+}) {
+  if (!visible) return null;
+  const label = unreadCount > 0 ? `Notifications, ${unreadCount} unread` : 'Notifications';
+  return (
+    <Link
+      to="/notifications"
+      aria-label={label}
+      className="relative inline-flex size-9 items-center justify-center rounded-[2px] border border-line text-ink-soft hover:border-brand hover:text-ink"
+    >
+      <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" className="size-4" fill="none">
+        <path
+          d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"
+          stroke="currentColor"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          strokeWidth="1.6"
+        />
+      </svg>
+      {unreadCount > 0 ? (
+        <span className="absolute -top-1 -right-1 min-w-4 rounded-full bg-brand px-1 text-center text-[9px] leading-4 text-[var(--token-bg-base)]">
+          {unreadCount > 99 ? '99+' : unreadCount}
+        </span>
+      ) : null}
+    </Link>
+  );
+}
+
+function NotificationNavLabel({
+  to,
+  label,
+  unreadCount,
+}: {
+  to: string;
+  label: string;
+  unreadCount: number;
+}) {
+  if (to !== '/notifications' || unreadCount === 0) return label;
+  return (
+    <span className="flex items-center justify-between gap-2">
+      {label}
+      <span className="rounded-full bg-brand px-1.5 py-0.5 text-[10px] text-[var(--token-bg-base)]">
+        {unreadCount > 99 ? '99+' : unreadCount}
+      </span>
+    </span>
+  );
+}
+
 function SidebarAgentLink() {
   const { user } = useAuth();
   if (user === null) return null;
@@ -98,16 +152,22 @@ function breadcrumbLabel(pathname: string): string {
   if (pathname === '/') return 'Overview';
   if (pathname === '/login') return 'Log in';
   if (pathname.startsWith('/onboarding')) return 'Onboarding';
+  if (pathname === '/forms/new') return 'New form';
+  if (pathname.startsWith('/forms/')) return 'Inquiry form';
   const item = DASHBOARD_NAV.find((nav) => nav.to === pathname);
   return item?.label ?? 'Page';
 }
 
 export function AppShell() {
   const { session } = useTripSession();
+  const { user } = useAuth();
+  const notifications = useNotificationsQuery(user !== null);
+  const unreadCount = notifications.data?.unreadCount ?? 0;
   const reachable = useConnection();
   const location = useLocation();
   const items = DASHBOARD_NAV;
   const groups = ['command', 'trip', 'finance', 'live', 'account', 'other'] as const;
+  const chatRoute = location.pathname === '/chat';
   const [planningExpanded, setPlanningExpanded] = useState(false);
   const [commercialExpanded, setCommercialExpanded] = useState(true);
   const [accountExpanded, setAccountExpanded] = useState(true);
@@ -118,7 +178,7 @@ export function AppShell() {
 
   return (
     <div
-      className={`app-shell relative isolate h-dvh max-h-dvh overflow-hidden bg-[var(--token-bg-base)]${tripCockpit ? ' app-shell--trip-cockpit' : ''}`}
+      className={`app-shell relative isolate h-dvh max-h-dvh overflow-hidden bg-[var(--token-bg-base)]${tripCockpit ? ' app-shell--trip-cockpit' : ''}${chatRoute ? ' app-shell--chat' : ''}`}
     >
       {tripCockpit ? (
         <PageBackdrop src={backdrop} className="page-backdrop--cockpit" />
@@ -148,10 +208,7 @@ export function AppShell() {
               const groupItems = items.filter((item) => item.group === group);
               if (groupItems.length === 0) return null;
               const isCollapsible =
-                group === 'trip' ||
-                group === 'finance' ||
-                group === 'account' ||
-                group === 'other';
+                group === 'trip' || group === 'finance' || group === 'account' || group === 'other';
               const isExpanded =
                 group === 'trip'
                   ? planningExpanded
@@ -170,7 +227,8 @@ export function AppShell() {
                       aria-controls={controlsId}
                       onClick={() => {
                         if (group === 'trip') setPlanningExpanded((expanded) => !expanded);
-                        else if (group === 'finance') setCommercialExpanded((expanded) => !expanded);
+                        else if (group === 'finance')
+                          setCommercialExpanded((expanded) => !expanded);
                         else if (group === 'account') setAccountExpanded((expanded) => !expanded);
                         else setOtherExpanded((expanded) => !expanded);
                       }}
@@ -216,7 +274,11 @@ export function AppShell() {
                             }`
                           }
                         >
-                          {item.label}
+                          <NotificationNavLabel
+                            to={item.to}
+                            label={item.label}
+                            unreadCount={unreadCount}
+                          />
                         </NavLink>
                       </li>
                     ))}
@@ -244,6 +306,7 @@ export function AppShell() {
                 </div>
               </div>
               <div className="flex items-center gap-2">
+                <NotificationHeaderLink visible={user !== null} unreadCount={unreadCount} />
                 <AccountLinks />
                 <span className="text-xs font-semibold text-ink-soft lg:hidden">Safari OS</span>
               </div>
@@ -263,14 +326,18 @@ export function AppShell() {
               className={
                 tripCockpit
                   ? 'trip-route-main min-h-0 min-w-0 flex-1 overflow-hidden px-0 py-0 pb-[calc(4.25rem+env(safe-area-inset-bottom))] lg:pb-0'
-                  : 'min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-y-contain px-3 py-4 pb-[calc(5.5rem+env(safe-area-inset-bottom))] sm:px-5 lg:pb-6'
+                  : chatRoute
+                    ? 'chat-route-main min-h-0 min-w-0 flex-1 overflow-hidden px-1.5 py-1.5 pb-[calc(5.5rem+env(safe-area-inset-bottom))] sm:px-2 sm:py-2 lg:pb-2'
+                    : 'min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-y-contain px-3 py-4 pb-[calc(5.5rem+env(safe-area-inset-bottom))] sm:px-5 lg:pb-6'
               }
             >
               <div
                 className={
                   tripCockpit
                     ? 'flex h-full min-h-0 w-full flex-col'
-                    : 'mx-auto flex w-full max-w-[120rem] flex-col gap-4'
+                    : chatRoute
+                      ? 'flex h-full min-h-0 min-w-0 w-full flex-col'
+                      : 'mx-auto flex w-full max-w-[120rem] flex-col gap-4'
                 }
               >
                 <Outlet />

@@ -27,8 +27,9 @@
   // TELEGRAM_BOT_TOKEN and TELEGRAM_WEBHOOK_SECRET are declared so `wrangler dev` loads them
   // from `.dev.vars`. If either is missing the bot route stays off (404); the warning is enough.
   // AUTH_JWT_SECRET (32+ characters, required to sign sessions),
-  // MAIL_HOST, MAIL_PORT, MAIL_USERNAME, MAIL_PASSWORD, MAIL_FROM_ADDRESS, MAIL_FROM_NAME.
-  // Register still succeeds when mail is unset.
+  // Optional SMTP bindings: MAIL_HOST, MAIL_PORT, MAIL_USERNAME, MAIL_PASSWORD,
+  // MAIL_FROM_ADDRESS, MAIL_FROM_NAME. Account/trip writes still succeed when unset; the
+  // outbox records `not_configured` and in-app notifications remain available.
   "d1_databases": [
     {
       "binding": "AUTH_DB",
@@ -36,6 +37,10 @@
       "database_id": "00000000-0000-0000-0000-000000000001",
       "migrations_dir": "migrations"
     }
+  ],
+  // Create this R2 bucket before deployment and keep public access disabled.
+  "r2_buckets": [
+    { "binding": "IDENTITY_DOCS", "bucket_name": "safarios-identity-docs" }
   ],
   // GEOAPIFY_API_KEY is optional and intentionally omitted from `required`; the tourist
   // search endpoint returns an actionable configuration error when it is not set.

@@ -17,11 +17,15 @@ import {
 import { PaymentService } from '../payments/service';
 import { loadInboundKeys } from '../workpeg/inbound-keys';
 import { AgentLogService } from './agent-logs';
+import { AssistantMarketplaceService } from './assistants/marketplace';
 import { AuthService } from './auth/service';
 import { GoogleCalendarSyncService } from './calendar/google-sync';
 import { DiscoverService } from './discover/service';
 import { TripDiscoveryService } from './discover/trip-discovery';
 import { EventPublisher } from './events';
+import { InquiryFormsService } from './inquiry-forms';
+import { readMailConfig } from './mail';
+import { type NotificationBackground, NotificationService } from './notifications';
 import { OperatorService } from './operator';
 import { ReplicaClient } from './replica-client';
 import { SimulatorService } from './simulator';
@@ -43,7 +47,10 @@ function jwtSecret(env: Env): string | null {
   return value === undefined || value === '' ? null : value;
 }
 
-export async function buildServices(env: Env): Promise<AppServices> {
+export async function buildServices(
+  env: Env,
+  background?: NotificationBackground,
+): Promise<AppServices> {
   const config = readConfig(env);
   const replica = new ReplicaClient(env.REPLICA);
   const events = new EventPublisher(env.HUB);
@@ -61,12 +68,20 @@ export async function buildServices(env: Env): Promise<AppServices> {
         })
       : null;
 
+  const mail = readMailConfig(env);
+  const notifications = new NotificationService(
+    env.AUTH_DB,
+    mail,
+    publicAppOrigin(env),
+    background,
+  );
   const auth = new AuthService(
     env.AUTH_DB,
     jwtSecret(env),
     publicAppOrigin(env),
     readGoogleOAuthConfig(env),
     readGoogleTokenEncryptionKey(env),
+    notifications,
   );
   const calendar = new GoogleCalendarSyncService(
     env.AUTH_DB,
@@ -75,13 +90,31 @@ export async function buildServices(env: Env): Promise<AppServices> {
     replica,
     publicAppOrigin(env),
   );
+  const trips = new TripService({
+    replica,
+    events,
+    config,
+    env,
+    writer,
+    calendar,
+    notifications,
+  });
+  const assistants = new AssistantMarketplaceService(
+    env.AUTH_DB,
+    env.IDENTITY_DOCS,
+    jwtSecret(env),
+    config,
+    auth,
+    replica,
+    trips,
+  );
 
   return {
     config,
     replica,
     events,
     orchestrator,
-    trips: new TripService({ replica, events, config, env, writer, calendar }),
+    trips,
     travelReadiness: new TravelReadinessService(env.AUTH_DB, config.amadeus),
     touristSites: new TouristSitesService(config.geoapifyApiKey),
     discover: new DiscoverService(config),
@@ -90,9 +123,16 @@ export async function buildServices(env: Env): Promise<AppServices> {
     operator: new OperatorService({ replica }),
     simulators: new SimulatorService({ replica, events, orchestrator }),
     agentLogs: new AgentLogService({ replica, namespace: env.REPLICA }),
-    payments: new PaymentService({ replica, events, config, orchestrator }),
+    payments: new PaymentService({ replica, events, config, orchestrator, notifications }),
     auth,
+    assistants,
     calendar,
     voice: new VoiceSessionService(config),
+    notifications,
+    forms: new InquiryFormsService({
+      db: env.AUTH_DB,
+      mail,
+      publicAppOrigin: publicAppOrigin(env),
+    }),
   };
 }

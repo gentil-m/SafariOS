@@ -6,12 +6,13 @@
  * more to review than it saves. Every interactive element keeps a visible focus ring and a real
  * label; nothing is a `<div role="button">`.
  */
-import type {
-  ButtonHTMLAttributes,
-  InputHTMLAttributes,
-  ReactNode,
-  SelectHTMLAttributes,
-  TextareaHTMLAttributes,
+import {
+  forwardRef,
+  type ButtonHTMLAttributes,
+  type InputHTMLAttributes,
+  type ReactNode,
+  type SelectHTMLAttributes,
+  type TextareaHTMLAttributes,
 } from 'react';
 
 /* ------------------------------------------------------------------------- */
@@ -228,19 +229,19 @@ export function SelectInput({
   );
 }
 
-export function TextArea({
-  invalid = false,
-  className = '',
-  ...rest
-}: TextareaHTMLAttributes<HTMLTextAreaElement> & { invalid?: boolean }) {
+export const TextArea = forwardRef<
+  HTMLTextAreaElement,
+  TextareaHTMLAttributes<HTMLTextAreaElement> & { invalid?: boolean }
+>(function TextArea({ invalid = false, className = '', ...rest }, ref) {
   return (
     <textarea
+      ref={ref}
       className={`${INPUT_CLASS} min-h-28 resize-y ${invalid ? 'border-danger' : 'border-line'} ${className}`}
       aria-invalid={invalid || undefined}
       {...rest}
     />
   );
-}
+});
 
 /* ------------------------------------------------------------------------- */
 /* Badges                                                                    */

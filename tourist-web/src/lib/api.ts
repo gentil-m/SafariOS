@@ -31,6 +31,10 @@ import {
   type DiscoverRequest,
   type DiscoverResponse,
   discoverResponseSchema,
+  type MarkNotificationReadResponse,
+  markNotificationReadResponseSchema,
+  type NotificationsResponse,
+  notificationsResponseSchema,
   type TodayProgramme,
   type TouristSitesSearchRequest,
   type TouristSitesSearchResponse,
@@ -115,7 +119,7 @@ export function isUnreachable(error: unknown): boolean {
 /* ------------------------------------------------------------------------- */
 
 interface RequestOptions {
-  method: 'GET' | 'POST' | 'PATCH' | 'PUT';
+  method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
   path: string;
   /** Per-trip call: adds `x-trip-token`, the only credential for that trip (§11). */
   tripToken?: string;
@@ -308,6 +312,29 @@ export function getTripRequests(signal?: AbortSignal): Promise<TripRequestsRespo
   return request(
     { method: 'GET', path: '/api/trips/requests', ...(signal === undefined ? {} : { signal }) },
     tripRequestsResponseSchema,
+  );
+}
+
+/** `GET /api/auth/notifications` → this authenticated account's durable notification history. */
+export function getNotifications(signal?: AbortSignal): Promise<NotificationsResponse> {
+  return request(
+    {
+      method: 'GET',
+      path: '/api/auth/notifications',
+      ...(signal === undefined ? {} : { signal }),
+    },
+    notificationsResponseSchema,
+  );
+}
+
+/** `POST /api/auth/notifications/:id/read` → marks one of this account's items read. */
+export function markNotificationRead(id: string): Promise<MarkNotificationReadResponse> {
+  return request(
+    {
+      method: 'POST',
+      path: `/api/auth/notifications/${encodeURIComponent(id)}/read`,
+    },
+    markNotificationReadResponseSchema,
   );
 }
 

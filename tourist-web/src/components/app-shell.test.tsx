@@ -7,11 +7,13 @@
  * banner's *absence*.
  */
 
+import { notificationsResponseSchema } from '@safarios/shared';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Route, Routes } from 'react-router';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { markReachable, markUnreachable } from '../lib/connection';
+import { installFetchMock, resetFetchMock } from '../test/fixtures';
 import { renderWithProviders } from '../test/render';
 import { AppShell } from './app-shell';
 
@@ -26,6 +28,10 @@ function ShellWithStub() {
     </Routes>
   );
 }
+
+afterEach(() => {
+  resetFetchMock();
+});
 
 describe('AppShell — connection banner', () => {
   it('shows no banner when the backend is reachable', async () => {
@@ -43,7 +49,7 @@ describe('AppShell — connection banner', () => {
       'Commercial',
       'On trip',
       'Account',
-      'Other',
+      'Others',
     ]);
     const otherSection = sidebarNav.lastElementChild;
     expect(otherSection).not.toBeNull();
@@ -51,7 +57,16 @@ describe('AppShell — connection banner', () => {
       within(otherSection as HTMLElement)
         .getAllByRole('link', { hidden: true })
         .map((link) => link.getAttribute('href')),
-    ).toEqual(['/about', '/terms', '/privacy']);
+    ).toEqual(['/about', '/terms', '/privacy', '/forms']);
+    const commandSection = sidebarNav.firstElementChild;
+    expect(commandSection).not.toBeNull();
+    expect(within(commandSection as HTMLElement).queryByRole('button')).not.toBeInTheDocument();
+    expect(
+      within(commandSection as HTMLElement).getByRole('link', { name: 'Trip planner' }),
+    ).toHaveAttribute('href', '/trip');
+    expect(
+      within(commandSection as HTMLElement).getByRole('link', { name: 'Current travel' }),
+    ).toHaveAttribute('href', '/current-travel');
     expect(screen.getAllByRole('link', { name: 'Settings' }).length).toBeGreaterThan(0);
     expect(screen.getAllByRole('link', { name: 'Sites' }).length).toBeGreaterThan(0);
     const destinations = screen.getAllByRole('link').map((link) => link.getAttribute('href'));
@@ -61,11 +76,13 @@ describe('AppShell — connection banner', () => {
       '/trip',
       '/requests',
       '/sites',
+      '/forms',
       '/chat',
       '/quote',
       '/pay',
       '/current-travel',
       '/live',
+      '/notifications',
       '/settings',
       '/terms',
       '/privacy',
@@ -80,6 +97,12 @@ describe('AppShell — connection banner', () => {
     );
     expect(screen.getByRole('link', { name: 'Payments' })).toHaveAttribute('href', '/pay');
     expect(screen.getByRole('link', { name: 'Live operations' })).toHaveAttribute('href', '/live');
+    expect(
+      within(otherSection as HTMLElement).getByRole('link', {
+        name: 'Inquiry forms',
+        hidden: true,
+      }),
+    ).toHaveAttribute('href', '/forms');
     expect(destinations).not.toContain('/auth/callback');
     expect(destinations).not.toContain('/onboarding/google');
     expect(destinations).not.toContain('/onboarding/profile');
@@ -93,7 +116,7 @@ describe('AppShell — connection banner', () => {
     });
   });
 
-  it('lets Planning, Commercial, Account, and Other sidebar groups collapse and expand', async () => {
+  it('lets Planning, Commercial, Account, and Others sidebar groups collapse and expand', async () => {
     const user = userEvent.setup();
     renderWithProviders(<ShellWithStub />, { withSession: false, route: '/' });
 
@@ -101,16 +124,24 @@ describe('AppShell — connection banner', () => {
     const planning = sidebarContent.getByRole('button', { name: 'Planning' });
     const commercial = sidebarContent.getByRole('button', { name: 'Commercial' });
     const account = sidebarContent.getByRole('button', { name: 'Account' });
-    const other = sidebarContent.getByRole('button', { name: 'Other' });
+    const other = sidebarContent.getByRole('button', { name: 'Others' });
 
     expect(planning).toHaveAttribute('aria-controls', 'sidebar-trip-links');
     expect(planning).toHaveAttribute('aria-expanded', 'false');
-    expect(sidebarContent.queryByRole('link', { name: 'Trip planner' })).not.toBeInTheDocument();
+    expect(sidebarContent.getByRole('link', { name: 'Trip planner' })).toHaveAttribute(
+      'href',
+      '/trip',
+    );
+    expect(sidebarContent.queryByRole('link', { name: 'Travel requests' })).not.toBeInTheDocument();
     await user.click(planning);
     expect(planning).toHaveAttribute('aria-expanded', 'true');
-    expect(sidebarContent.getByRole('link', { name: 'Trip planner' })).toBeInTheDocument();
+    expect(sidebarContent.getByRole('link', { name: 'Travel requests' })).toHaveAttribute(
+      'href',
+      '/requests',
+    );
     await user.click(planning);
     expect(planning).toHaveAttribute('aria-expanded', 'false');
+    expect(sidebarContent.queryByRole('link', { name: 'Travel requests' })).not.toBeInTheDocument();
 
     expect(commercial).toHaveAttribute('aria-controls', 'sidebar-finance-links');
     expect(commercial).toHaveAttribute('aria-expanded', 'true');
@@ -134,9 +165,14 @@ describe('AppShell — connection banner', () => {
     expect(other).toHaveAttribute('aria-controls', 'sidebar-other-links');
     expect(other).toHaveAttribute('aria-expanded', 'false');
     expect(sidebarContent.queryByRole('link', { name: 'About' })).not.toBeInTheDocument();
+    expect(sidebarContent.queryByRole('link', { name: 'Inquiry forms' })).not.toBeInTheDocument();
     await user.click(other);
     expect(other).toHaveAttribute('aria-expanded', 'true');
     expect(sidebarContent.getByRole('link', { name: 'About' })).toBeInTheDocument();
+    expect(sidebarContent.getByRole('link', { name: 'Inquiry forms' })).toHaveAttribute(
+      'href',
+      '/forms',
+    );
     await user.click(other);
     expect(other).toHaveAttribute('aria-expanded', 'false');
   });
@@ -165,12 +201,25 @@ describe('AppShell — connection banner', () => {
   });
 
   it('pins the signed-in companion at the bottom of the sidebar', async () => {
+    installFetchMock([
+      {
+        method: 'GET',
+        path: '/api/auth/notifications',
+        respond: () => ({
+          json: notificationsResponseSchema.parse({ notifications: [], unreadCount: 3 }),
+        }),
+      },
+    ]);
     renderWithProviders(<ShellWithStub />, { withSession: false, withAuth: true, route: '/' });
 
     const chat = await screen.findByRole('link', { name: /chat with ai/i });
     expect(chat).toHaveAttribute('href', '/chat');
     expect(chat).toHaveTextContent('Capo');
     expect(chat.querySelector('img')).toHaveAttribute('src', '/ai-pets/001/face.png');
+    expect(await screen.findByRole('link', { name: 'Notifications, 3 unread' })).toHaveAttribute(
+      'href',
+      '/notifications',
+    );
   });
 
   it('shows the banner once the API client reports an unreachable backend', async () => {

@@ -19,6 +19,12 @@ import {
   createPaymentResponseSchema,
   discoverResponseSchema,
   type EventEnvelope,
+  type InquiryFormView,
+  type InquiryResponse,
+  inquiryFormDetailSchema,
+  inquiryFormsResponseSchema,
+  inquiryFormViewSchema,
+  inquiryResponseSchema,
   type QuoteView,
   type TouristSite,
   type TripDiscoveryStreamEvent,
@@ -26,6 +32,7 @@ import {
   todayProgrammeSchema,
   touristSiteSchema,
   touristSitesSearchResponseSchema,
+  touristAssistantEngagementsResponseSchema,
   tripRequestResponseSchema,
   tripRequestsResponseSchema,
   tripViewSchema,
@@ -260,6 +267,85 @@ export function buildAssistantAnswer() {
   });
 }
 
+/* ------------------------------------------------------------------------- */
+/* Inquiry forms                                                             */
+/* ------------------------------------------------------------------------- */
+
+export function buildInquiryFormView(overrides: Partial<InquiryFormView> = {}): InquiryFormView {
+  return inquiryFormViewSchema.parse({
+    formRef: 'frm_test0001',
+    slug: 'gorilla-trek-a8k2zq',
+    status: 'published',
+    title: 'Gorilla trek — August 2027',
+    description: 'Tell us who is travelling so we can size the permit and the lodge.',
+    organizationName: 'Kigali Trails',
+    destinationLabel: 'Volcanoes National Park',
+    tripRef: null,
+    tripLabel: null,
+    contactEmail: 'sarah@example.com',
+    contactPhone: null,
+    thankYouMessage: 'Thank you — we reply within one working day.',
+    publicUrl: 'http://localhost/f/gorilla-trek-a8k2zq',
+    fields: [
+      {
+        fieldId: 'fld_pax',
+        position: 0,
+        label: 'How many travellers?',
+        type: 'select',
+        required: true,
+        placeholder: null,
+        helpText: null,
+        options: ['1', '2', '3-4'],
+      },
+    ],
+    responseCount: 0,
+    lastResponseAt: null,
+    createdAt: '2026-12-01T09:00:00.000Z',
+    updatedAt: '2026-12-01T09:00:00.000Z',
+    ...overrides,
+  });
+}
+
+export function buildInquiryFormsResponse(
+  forms: InquiryFormView[] = [buildInquiryFormView()],
+  overrides: { email?: string; enabled?: boolean } = {},
+) {
+  return inquiryFormsResponseSchema.parse({
+    forms,
+    notify: {
+      email: overrides.email ?? 'sarah@example.com',
+      enabled: overrides.enabled ?? true,
+    },
+  });
+}
+
+export function buildInquiryFormDetail(
+  form: InquiryFormView = buildInquiryFormView(),
+  responses: InquiryResponse[] = [],
+  notify: { email: string; enabled: boolean } = { email: form.contactEmail, enabled: true },
+) {
+  return inquiryFormDetailSchema.parse({ form, responses, notify });
+}
+
+export function buildInquiryResponse(overrides: Partial<InquiryResponse> = {}): InquiryResponse {
+  return inquiryResponseSchema.parse({
+    responseRef: 'rsp_test0001',
+    respondentName: 'Aline Uwase',
+    respondentEmail: 'aline@example.com',
+    submittedAt: '2026-12-08T11:30:00.000Z',
+    notifiedAt: '2026-12-08T11:30:00.000Z',
+    answers: [
+      {
+        fieldId: 'fld_pax',
+        label: 'How many travellers?',
+        type: 'select',
+        value: '2',
+      },
+    ],
+    ...overrides,
+  });
+}
+
 export function buildTouristSite(overrides: Partial<TouristSite> = {}): TouristSite {
   return touristSiteSchema.parse({
     id: 'geoapify-site-1',
@@ -271,6 +357,12 @@ export function buildTouristSite(overrides: Partial<TouristSite> = {}): TouristS
     location: 'Kigali, Rwanda',
     description: 'A memorial and educational centre.',
     websiteUrl: 'https://example.org/memorial',
+    contact: {
+      phone: null,
+      email: null,
+      sourceName: 'Geoapify / OpenStreetMap',
+      sourceUrl: 'https://www.openstreetmap.org/?mlat=-1.9403&mlon=30.0606#map=17/-1.9403/30.0606',
+    },
     sourceUrl: 'https://www.openstreetmap.org/?mlat=-1.9403&mlon=30.0606',
     image: null,
     ...overrides,
@@ -381,6 +473,15 @@ export function buildTouristSitesSearchResponse(
             destinationSourceUrl: null,
             caveat: 'No forecast or seasonal data is supplied here.',
           },
+          {
+            id: 'travel-costs',
+            label: 'Current tourist costs',
+            originValue: 'Unknown',
+            destinationValue: 'Unknown',
+            originSourceUrl: null,
+            destinationSourceUrl: null,
+            caveat: 'No verified city/date price source is connected.',
+          },
         ],
       },
     },
@@ -410,8 +511,8 @@ export function buildIncidentOpenedEvent(summary: string): EventEnvelope {
 /* ------------------------------------------------------------------------- */
 
 export interface MockRoute {
-  /** `GET`/`POST`. */
-  method: 'GET' | 'POST' | 'PATCH';
+  /** HTTP verb of the mocked call. */
+  method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
   /** Matched with `pathname.endsWith(path)`; the query string is ignored. */
   path: string;
   /** Body to answer with, or a function called per request. */
@@ -476,25 +577,41 @@ export function installFetchMock(routes: readonly MockRoute[]): FetchMock {
   const touristSitesRouteIsMocked = routes.some(
     (route) => route.method === 'POST' && '/api/tourist-sites/search'.endsWith(route.path),
   );
-  const testRoutes: readonly MockRoute[] = touristSitesRouteIsMocked
-    ? routes
-    : [
-        ...routes,
-        {
-          method: 'POST',
-          path: '/api/tourist-sites/search',
-          respond: (body) => {
-            const query =
-              body !== null &&
-              typeof body === 'object' &&
-              'query' in body &&
-              typeof body.query === 'string'
-                ? body.query
-                : 'Unknown';
-            return { json: buildTouristSitesSearchResponse({ query }) };
+  const assistantRequestsRouteIsMocked = routes.some(
+    (route) => route.method === 'GET' && '/api/assistants/requests'.endsWith(route.path),
+  );
+  const testRoutes: readonly MockRoute[] = [
+    ...routes,
+    ...(touristSitesRouteIsMocked
+      ? []
+      : [
+          {
+            method: 'POST' as const,
+            path: '/api/tourist-sites/search',
+            respond: (body: unknown) => {
+              const query =
+                body !== null &&
+                typeof body === 'object' &&
+                'query' in body &&
+                typeof body.query === 'string'
+                  ? body.query
+                  : 'Unknown';
+              return { json: buildTouristSitesSearchResponse({ query }) };
+            },
           },
-        },
-      ];
+        ]),
+    ...(assistantRequestsRouteIsMocked
+      ? []
+      : [
+          {
+            method: 'GET' as const,
+            path: '/api/assistants/requests',
+            respond: () => ({
+              json: touristAssistantEngagementsResponseSchema.parse({ requests: [] }),
+            }),
+          },
+        ]),
+  ];
 
   const spy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const rawUrl =

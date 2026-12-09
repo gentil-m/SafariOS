@@ -10,4 +10,11 @@ export const queryKeys = {
   payment: (tripRef: string, paymentRef: string) => ['payment', tripRef, paymentRef] as const,
   today: (tripRef: string) => ['today', tripRef] as const,
   agentLogs: (tripRef: string) => ['agent-logs', tripRef] as const,
+  /** Inquiry forms owned by the signed-in account. */
+  forms: ['inquiry-forms'] as const,
+  /** Durable notifications owned by the signed-in account. */
+  notifications: ['account-notifications'] as const,
+  form: (formRef: string) => ['inquiry-form', formRef] as const,
+  /** A public form by slug; cached so re-opening a shared link does not refetch instantly. */
+  publicForm: (slug: string) => ['public-inquiry-form', slug] as const,
 };

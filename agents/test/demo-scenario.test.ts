@@ -12,7 +12,6 @@
  * invoice), payment (trip confirmed + bookings), and the three incidents.
  */
 
-import { formatUsd } from '@safarios/shared';
 import { describe, expect, it } from 'vitest';
 import type { BookerOutput } from '../src/agents/booker';
 import type { FinanceOutput } from '../src/agents/finance';

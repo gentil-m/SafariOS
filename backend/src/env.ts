@@ -41,6 +41,12 @@ export interface Env {
   WORKPEG_KV?: KVNamespace;
   /** Public origin of this Worker, used for Flutterwave redirects. */
   PUBLIC_BASE_URL?: string;
+  /** Root hostname used for the shared `assistant.<domain>` workspace and CORS. */
+  PUBLIC_ROOT_DOMAIN?: string;
+  /** Comma-separated Google-authenticated admin email allowlist for assistant review. */
+  ASSISTANT_ADMIN_EMAILS?: string;
+  /** Private R2 bucket for sensitive assistant identity documents; no public URLs are issued. */
+  IDENTITY_DOCS?: R2Bucket;
   /** Optional Geoapify API key; kept server-side for tourist-site search only. */
   GEOAPIFY_API_KEY?: string;
   /** `test` or `production`; production must be enabled explicitly. */
@@ -139,6 +145,8 @@ export interface Config {
   readonly allowedOrigins: readonly string[];
   readonly workpegInboundUrl: string;
   readonly publicBaseUrl: string | null;
+  readonly publicRootDomain: string | null;
+  readonly assistantAdminEmails: readonly string[];
   readonly publicAppOrigin: string | null;
   readonly geoapifyApiKey: string | null;
   readonly syncToken: string | null;
@@ -293,6 +301,11 @@ export function readConfig(env: Env): Config {
     allowedOrigins: parseOrigins(env.ALLOWED_ORIGINS),
     workpegInboundUrl: nonEmpty(env.WORKPEG_INBOUND_URL) ?? DEFAULT_WORKPEG_INBOUND_URL,
     publicBaseUrl: nonEmpty(env.PUBLIC_BASE_URL),
+    publicRootDomain: nonEmpty(env.PUBLIC_ROOT_DOMAIN)?.toLowerCase().replace(/\.$/, '') ?? null,
+    assistantAdminEmails: (env.ASSISTANT_ADMIN_EMAILS ?? '')
+      .split(',')
+      .map((email) => email.trim().toLowerCase())
+      .filter((email) => email !== ''),
     publicAppOrigin: nonEmpty(env.PUBLIC_APP_ORIGIN),
     geoapifyApiKey: nonEmpty(env.GEOAPIFY_API_KEY),
     syncToken: nonEmpty(env.SYNC_TOKEN),

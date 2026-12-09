@@ -28,12 +28,23 @@ export function isWorkpegOrigin(origin: string): boolean {
 }
 
 /** True when the origin may call this Worker. */
-export function isAllowedOrigin(origin: string, allowedOrigins: readonly string[]): boolean {
+export function isAllowedOrigin(
+  origin: string,
+  allowedOrigins: readonly string[],
+  publicRootDomain: string | null = null,
+): boolean {
   if (allowedOrigins.includes(origin)) return true;
   if (isWorkpegOrigin(origin)) return true;
   // Local development origins: the tourist app and the Peg's `ui serve`.
   if (/^http:\/\/localhost:\d+$/.test(origin)) return true;
   if (/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) return true;
+  if (/^http:\/\/assistant\.localhost:\d+$/.test(origin)) return true;
+  if (
+    publicRootDomain !== null &&
+    origin === `https://assistant.${publicRootDomain.toLowerCase().replace(/\.$/, '')}`
+  ) {
+    return true;
+  }
   return false;
 }
 
@@ -41,13 +52,14 @@ export function isAllowedOrigin(origin: string, allowedOrigins: readonly string[
 export function corsHeaders(
   request: Request,
   allowedOrigins: readonly string[],
+  publicRootDomain: string | null = null,
 ): Record<string, string> {
   const origin = request.headers.get('origin');
   if (origin === null || origin === '') return {};
-  if (!isAllowedOrigin(origin, allowedOrigins)) return {};
+  if (!isAllowedOrigin(origin, allowedOrigins, publicRootDomain)) return {};
   return {
     'access-control-allow-origin': origin,
-    'access-control-allow-methods': 'GET,POST,OPTIONS',
+    'access-control-allow-methods': 'GET,POST,PUT,PATCH,DELETE,OPTIONS',
     // `authorization` is required: the Peg sends its sync token as a Bearer credential (see the
     // header comment), and without it the browser blocks the request at the preflight.
     'access-control-allow-headers':

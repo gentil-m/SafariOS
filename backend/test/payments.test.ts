@@ -10,11 +10,20 @@
  */
 
 import { centsToUsd, newRawRef, usdToCents } from '@safarios/shared';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FlutterwaveConfig } from '../src/env';
 import { FlutterwavePaymentProvider } from '../src/payments/flutterwave';
 import { buildCatalogue, pushCatalogue } from './fixtures';
-import { api, apiJson, replicaRows, resetReplica, syncHeaders, tableCount } from './helpers';
+import {
+  api,
+  apiJson,
+  replicaRows,
+  resetReplica,
+  syncHeaders,
+  tableCount,
+  testEnv,
+} from './helpers';
+import { ensureAuthDbSchema } from './support/auth-db';
 
 const cardPaymentJson = { method: 'card' as const };
 
@@ -76,6 +85,10 @@ async function tripReadyToPay(label: string): Promise<{
   return { tripRef, tripToken, invoiceRef: accepted.body.invoiceRef };
 }
 
+beforeAll(async () => {
+  await ensureAuthDbSchema(testEnv.AUTH_DB);
+});
+
 beforeEach(async () => {
   await resetReplica();
   await pushCatalogue(buildCatalogue());
@@ -115,6 +128,29 @@ describe('simulator provider', () => {
     expect(status.body).toEqual(
       expect.objectContaining({ paymentRef: payment.body.paymentRef, status: 'succeeded' }),
     );
+    const notification = await vi.waitFor(
+      async () => {
+        const row = await testEnv.AUTH_DB.prepare(
+          `SELECT event_type, email_status FROM tourist_notifications
+           WHERE dedupe_key = ? LIMIT 1`,
+        )
+          .bind(`payment:confirmed:${payment.body.paymentRef}`)
+          .first<{ event_type: string; email_status: string }>();
+        expect(row).toEqual({
+          event_type: 'payment_confirmed',
+          email_status: 'not_configured',
+        });
+        return row;
+      },
+      { timeout: 5000, interval: 100 },
+    );
+    expect(notification?.event_type).toBe('payment_confirmed');
+    const duplicates = await testEnv.AUTH_DB.prepare(
+      'SELECT COUNT(*) AS count FROM tourist_notifications WHERE dedupe_key = ?',
+    )
+      .bind(`payment:confirmed:${payment.body.paymentRef}`)
+      .first<{ count: number }>();
+    expect(duplicates?.count).toBe(1);
     const unauthorized = await api(
       `/api/trips/${trip.tripRef}/payments/${payment.body.paymentRef}`,
     );
