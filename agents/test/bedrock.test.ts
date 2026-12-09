@@ -240,9 +240,14 @@ describe('BedrockClient — requests', () => {
     if (!read.ok) throw new Error('config');
     let seenUrl = '';
     let auth = '';
-    const fetchImpl = async (url: string, init: { headers: Record<string, string> }) => {
+    let requestBody = '';
+    const fetchImpl = async (
+      url: string,
+      init: { headers: Record<string, string>; body?: string },
+    ) => {
       seenUrl = url;
       auth = init.headers['Authorization'] ?? '';
+      requestBody = init.body ?? '';
       return {
         ok: true,
         status: 200,
@@ -267,6 +272,45 @@ describe('BedrockClient — requests', () => {
     expect(outcome.status).toBe('ok');
     expect(seenUrl).toBe(converseEndpoint(DEFAULT_AWS_REGION, DEFAULT_BEDROCK_MODEL_ID));
     expect(auth).toBe('Bearer bedrock-test-key');
+    const sent = JSON.parse(requestBody) as {
+      inferenceConfig?: { maxTokens?: number; temperature?: number };
+      additionalModelRequestFields?: { reasoning_effort?: string };
+    };
+    expect(sent.inferenceConfig).toEqual({ maxTokens: read.config.maxOutputTokens });
+    expect(sent.additionalModelRequestFields).toEqual({ reasoning_effort: 'xhigh' });
+  });
+
+  it('keeps temperature for Mistral Converse requests', async () => {
+    const read = config({ BEDROCK_MODEL_ID: 'mistral.mistral-large-2402-v1:0' });
+    if (!read.ok) throw new Error('config');
+    let requestBody = '';
+    const client = new BedrockClient({
+      config: read.config,
+      fetchImpl: async (_url: string, init: { body?: string }) => {
+        requestBody = init.body ?? '';
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          text: async () =>
+            JSON.stringify({ output: { message: { content: [{ text: 'done' }] } } }),
+        };
+      },
+      sleep: noSleep,
+    });
+
+    await client.runToolLoop({
+      agent: 'companion_chat',
+      runId: 'run-mistral-temperature',
+      systemPrompt: 'sys',
+      messages: [{ role: 'user', content: 'hello' }],
+      tools: [],
+      now: () => 0,
+    });
+
+    expect(JSON.parse(requestBody)).toMatchObject({
+      inferenceConfig: { maxTokens: read.config.maxOutputTokens, temperature: 0.2 },
+    });
   });
 
   it('maps a tool-use response into the wire tool loop', async () => {
@@ -346,6 +390,128 @@ describe('BedrockClient — requests', () => {
     });
     expect(outcome.status).toBe('failed');
     expect(outcome.failure?.reason).toBe('http_error');
+  });
+
+  it('keeps bounded network diagnostics without retaining exception text', async () => {
+    const read = config();
+    if (!read.ok) throw new Error('config');
+    const privateText = 'transport-detail-must-not-leak';
+    const cause = Object.assign(new Error(privateText), { code: 'ECONNRESET' });
+    const fetchError = Object.assign(new TypeError(privateText), { cause });
+    const client = new BedrockClient({
+      config: read.config,
+      fetchImpl: async () => {
+        throw fetchError;
+      },
+      sleep: noSleep,
+    });
+
+    const outcome = await client.runToolLoop({
+      agent: 'companion_chat',
+      runId: 'run-network-diagnostics',
+      systemPrompt: 'sys',
+      messages: [{ role: 'user', content: 'hello' }],
+      tools: [],
+      now: () => 0,
+    });
+
+    expect(outcome.failure).toMatchObject({
+      reason: 'network_error',
+      status: null,
+      diagnostic: {
+        stage: 'fetch',
+        errorName: 'TypeError',
+        causeName: 'Error',
+        causeCode: 'ECONNRESET',
+      },
+    });
+    expect(JSON.stringify(outcome.failure)).not.toContain(privateText);
+  });
+
+  it('preserves AWS status and allowlisted response metadata when reading the body fails', async () => {
+    const read = config();
+    if (!read.ok) throw new Error('config');
+    const client = new BedrockClient({
+      config: read.config,
+      fetchImpl: async () => ({
+        ok: false,
+        status: 400,
+        headers: {
+          get: (name: string) =>
+            name.toLowerCase() === 'x-amzn-requestid'
+              ? '12345678-abcd'
+              : name.toLowerCase() === 'x-amzn-errortype'
+                ? 'ValidationException:httpStatusCode'
+                : null,
+        },
+        text: async () => {
+          throw new TypeError('private response body details');
+        },
+      }),
+      sleep: noSleep,
+    });
+
+    const outcome = await client.runToolLoop({
+      agent: 'companion_chat',
+      runId: 'run-body-read-failure',
+      systemPrompt: 'sys',
+      messages: [{ role: 'user', content: 'hello' }],
+      tools: [],
+      now: () => 0,
+    });
+
+    expect(outcome.failure).toMatchObject({
+      reason: 'http_error',
+      status: 400,
+      diagnostic: {
+        stage: 'response_body',
+        errorName: 'TypeError',
+        awsRequestId: '12345678-abcd',
+        awsErrorCode: 'ValidationException',
+      },
+    });
+    expect(JSON.stringify(outcome.failure)).not.toContain('private response body details');
+  });
+
+  it('extracts only allowlisted AWS error codes from response bodies', async () => {
+    const read = config();
+    if (!read.ok) throw new Error('config');
+    const privateText = 'private-provider-message';
+    const response = new Response(
+      JSON.stringify({
+        __type: 'com.amazon.coral#ValidationException',
+        message: privateText,
+      }),
+      {
+        status: 400,
+        headers: { 'x-amzn-requestid': 'aws-request-87654321' },
+      },
+    );
+    const client = new BedrockClient({
+      config: read.config,
+      fetchImpl: async () => response,
+      sleep: noSleep,
+    });
+
+    const outcome = await client.runToolLoop({
+      agent: 'companion_chat',
+      runId: 'run-provider-diagnostic',
+      systemPrompt: 'sys',
+      messages: [{ role: 'user', content: 'hello' }],
+      tools: [],
+      now: () => 0,
+    });
+
+    expect(outcome.failure).toMatchObject({
+      reason: 'http_error',
+      status: 400,
+      diagnostic: {
+        stage: 'response_body',
+        awsRequestId: 'aws-request-87654321',
+        awsErrorCode: 'ValidationException',
+      },
+    });
+    expect(JSON.stringify(outcome.failure?.diagnostic)).not.toContain(privateText);
   });
 });
 

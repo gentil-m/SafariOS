@@ -56,6 +56,28 @@ export function dateRange(startDate: string | null, endDate: string | null): str
   return `${shortDay(startDate)} → ${shortDay(endDate)}`;
 }
 
+const RAW_LOCATION_REF = /^loc_[0-9A-Za-z]{8,}$/;
+
+/**
+ * Step or booking label safe for tourists: never surface raw `loc_*` ids or seed "(demo)" markers.
+ */
+export function touristFacingLabel(label: string): string {
+  const stripped = label.replace(/\s*\(demo\)\s*$/i, '').trim();
+  if (stripped === '') return label;
+  if (RAW_LOCATION_REF.test(stripped)) return 'Place to confirm';
+  const arrow = stripped.includes(' → ') ? stripped.split(' → ') : null;
+  if (arrow !== null && arrow.length === 2) {
+    const from = arrow[0]?.trim() ?? '';
+    const to = arrow[1]?.trim() ?? '';
+    const fromLabel = RAW_LOCATION_REF.test(from) ? 'Place to confirm' : from;
+    const toLabel = RAW_LOCATION_REF.test(to) ? 'Place to confirm' : to;
+    if (RAW_LOCATION_REF.test(from) || RAW_LOCATION_REF.test(to)) {
+      return `${fromLabel} → ${toLabel}`;
+    }
+  }
+  return stripped;
+}
+
 /** Human label for the trip status pill. */
 export const TRIP_STATUS_LABELS: Record<string, string> = {
   draft: 'Planning',

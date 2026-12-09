@@ -1,7 +1,7 @@
 # PLAN.md : plan vivant de Safari OS
 
 > Document unique de référence. Il change au fil des décisions de Gentil.
-> Dernière mise à jour : 1 déc. 2026.
+> Dernière mise à jour : 9 déc. 2026.
 
 ## Journal des décisions
 | Date | Décision | Statut |
@@ -40,6 +40,8 @@
 | 1 déc. 2026 | **Bedrock prose+tool split, Booker inventory, planner prose** : tours assistant Converse sans texte+toolUse ; fact `booking_inventory` + outil `get_booking_plan` ; message touriste = itinéraire validé (noms catalogue) ; smoke WARN sur repli booker/monitor | Validé |
 | 1 déc. 2026 | **Révision itinéraire (démo 1b)** : fact `revision_baseline` + outil `revise_itinerary` ; `validate_itinerary` complète les champs manquants ; garde-fou `revision_price_increase` si « moins cher » augmente le total ; `drop_activity_refs` portés (ex. gorilles retirés en v1). Secrets wrangler : Bearer Bedrock requis, clés IAM optionnelles dans `.dev.vars` seulement | Validé |
 | 17 nov. 2026 | Backend vert : 177 tests passent dans le runtime Workers. Bugs corrigés au passage : le seed ne chargeait rien, `ensureSeed` effaçait toutes les tables à chaque lecture, le rechargement du seed supprimait les écritures des agents, et le webhook Flutterwave vérifiait sa signature avec le mauvais fournisseur | Validé |
+| 9 déc. 2026 | **Cadrage paiements** : les touristes paient par carte via un prestataire d'encaissement ; SaaS Pay est envisagé uniquement pour les payouts aux partenaires africains. Valider le prestataire exact, les pays, devises, frais et autorisations avant intégration. | Intention produit confirmée ; vérifications fournisseur à faire |
+| 9 déc. 2026 | **Cadrage SIM Rwanda** : proposer une eSIM de voyage avant l'arrivée et guider vers une SIM locale officielle sur place ; Safari OS ne collecte ni passeport ni données biométriques. | Proposition à valider avec les opérateurs et le partenaire eSIM |
 
 ## Principe de construction : toutes les fonctionnalités, chacune en version MVP
 Le projet est complet : **aucune fonctionnalité n'est supprimée**. Chaque fonctionnalité est construite dans une version MVP, simple mais qui fonctionne vraiment, pour gagner du temps. Les versions avancées (trop complexes pour 48 h) sont notées pour plus tard.
@@ -50,7 +52,7 @@ Le projet est complet : **aucune fonctionnalité n'est supprimée**. Chaque fonc
 | Planificateur | Itinéraire jour par jour avec données de démo (parcs, hôtels, distances fixes) | Vraies distances (cartes), disponibilités réelles |
 | Devis | Calcul coûts + marge, une devise (USD) | Multi-devises, promotions, saisons |
 | Ajustement | Nouvelle version du devis via le chat | Comparaison de plusieurs options |
-| Paiement | Mobile Money / carte simulés, acompte | Vraie intégration MTN MoMo, Airtel, Flutterwave en production |
+| Paiement | Simulateur pour la démo, acompte | Encaissement touriste par carte via checkout hébergé ; payouts partenaires via SaaS Pay après validation |
 | Réservateur | Blocage dans nos tables, anti-double réservation | Connexion aux systèmes des hôtels, permis RDB réels |
 | Assistant de voyage | Programme du jour + alertes + questions | Notifications WhatsApp/SMS, hors ligne |
 | Suivi de voyage | Événements simulés (vol retardé, météo, panne) et réorganisation | Vraies API de vols et de météo |
@@ -133,8 +135,59 @@ Règle : **les Tables Workpeg sont la source de vérité**. Le Peg pousse chaque
 
 ### Étape 5 : le paiement
 - **Pourquoi :** sans acompte, rien n'est confirmé.
-- **Comment :** le touriste choisit Mobile Money ou carte. Pour la démo, un **simulateur de paiement** confirme après quelques secondes. Le financier enregistre l'acompte, crée la facture, et passe le voyage en `confirmé`.
-- **Technos :** simulateur dans le backend (vraie intégration MTN MoMo / Airtel / Flutterwave en production = feuille de route), tables `payments`, `invoices`.
+- **Comment :** le touriste paie l'acompte par carte via le checkout hébergé du prestataire. Pour la démo, un **simulateur de paiement** confirme après quelques secondes. Le financier enregistre l'acompte, crée la facture, et passe le voyage en `confirmé`. Le paiement des partenaires est un flux séparé, décrit ci-dessous.
+- **Technos :** simulateur dans le backend ; Flutterwave Checkout est le premier candidat pour l'encaissement carte, sous réserve d'approbation du compte ; SaaS Pay est envisagé séparément pour les payouts. Tables `payments`, `invoices` et future entité de payout.
+
+## Plan d'implémentation : encaisser par carte, payer les partenaires, connecter les touristes
+
+### État vérifié dans le dépôt
+- Le backend a déjà un adaptateur Flutterwave pour créer un lien de paiement hébergé et vérifier le webhook ; en configuration locale, le simulateur reste le défaut (`backend/src/payments/`, `backend/src/routes/tourist.ts`).
+- Le contrat de paiement et les factures sont en USD uniquement. L'adaptateur envoie `USD` et n'envoie pas de `payment_options` pour imposer le choix carte. L'interface propose carte et Mobile Money, mais le choix n'est pas transmis au checkout Flutterwave.
+- Le formulaire carte maison demande PAN/CVC, mais ces données ne sont pas envoyées au backend : seul un résumé non sensible est conservé. Ne pas mettre ce formulaire en production comme un vrai paiement. L'onboarding « paiement » enregistre lui aussi des métadonnées, pas une carte débitable.
+- Il n'existe pas encore de service, table ou webhook de payout. Le contrat `payments` représente les encaissements, pas les paiements sortants.
+- Le dépôt ne contient pas de parcours SIM/eSIM. Les prix de devis sont actuellement en USD ; le payout vers d'autres devises nécessitera un montant et une devise de destination explicites.
+
+### Architecture cible
+
+**A. Encaissement du touriste — carte bancaire**
+1. Après acceptation du devis, créer l'acompte/facture comme aujourd'hui, puis créer une tentative avec une référence interne unique.
+2. Afficher « Payer par carte » et rediriger vers le checkout hébergé du prestataire, configuré pour n'accepter que la carte sur ce parcours. Garder PAN/CVC hors de Safari OS ; ne proposer une carte enregistrée que via un token conforme fourni par le prestataire.
+3. Le backend crée le checkout, puis ne confirme l'encaissement qu'après vérification serveur du webhook/statut, de la référence, du montant exact dû et de la devise. Le traitement doit être idempotent : une requête répétée ou un webhook rejoué ne crée pas de double débit et ne confirme ni facture ni voyage deux fois.
+4. Afficher les états « en attente / payé / refusé / expiré », permettre une nouvelle tentative sans double débit et garder une confirmation consultable par le touriste et l'opérateur.
+5. Utiliser Flutterwave Checkout comme premier candidat, car l'adaptateur et le webhook existent déjà ([documentation des moyens de paiement](https://developer.flutterwave.com/docs/collections-inflow/payment-methods)). Avant production, vérifier sur le compte Safari OS l'acceptation de cartes internationales, les devises de présentation et de règlement, les frais, remboursements et délais. Si le compte ou le corridor ne convient pas, choisir un PSP de collecte approuvé sans coupler cette décision à SaaS Pay.
+
+**B. Payouts — SaaS Pay vers les partenaires**
+1. Construire un flux distinct (`PayoutProvider`/`PayoutService`) : un encaissement client réussi ne déclenche jamais automatiquement un transfert à un partenaire.
+2. L'opérateur sélectionne un payable partenaire approuvé (à créer, distinct de la facture du touriste), vérifie le bénéficiaire et valide explicitement le pays, le moyen de réception (banque ou Mobile Money), le montant, la devise, les frais et le taux de change.
+3. Créer une entité/table `partner_payouts` distincte de `payments`, liée à un nouveau payable partenaire (ou à une réservation approuvée) — pas à la facture du touriste — avec référence idempotente, partenaire, montants source/destination, devises ISO, unités mineures correctes par devise, frais/FX affichés, identifiant du prestataire, état, dates et historique d'audit. Garder les coordonnées bancaires et justificatifs sensibles chez le prestataire si possible ; ne pas les recopier dans Workpeg ou les journaux.
+4. Envoyer le payout après validation humaine et confirmation que le solde de règlement est disponible. Mettre à jour son état uniquement à partir d'une réponse/webhook vérifié du prestataire ; réconcilier les payouts avec le relevé et permettre le rapprochement manuel.
+5. Gérer les retries sans doublon, les délais asynchrones, refus, annulations, retours/réversals et les écarts de change. Prévoir un transfert manuel documenté comme solution de secours au lancement.
+
+**Vérifications bloquantes avant d'intégrer « SaaS Pay »**
+- Obtenir le nom légal exact du prestataire et le lien de sa documentation/API : « SaaS Pay » ne suffit pas à identifier un produit ou ses capacités. Comparer les routes demandées à la [documentation Flutterwave Payouts](https://developer.flutterwave.com/docs/payout-outflow/introduction) comme solution de repli technique, sans présumer que le compte Safari OS y est habilité.
+- Obtenir par écrit les corridors autorisés depuis le Rwanda vers les pays des partenaires réellement visés, les devises de départ et d'arrivée, et les rails disponibles (banque/MTN MoMo/Airtel Money).
+- Confirmer l'ouverture du compte entreprise Safari OS, le préfinancement ou la source de fonds, les plafonds, frais fixes/variables, taux FX, délai de règlement et minimum de transfert.
+- Valider sandbox, idempotency keys, signature des webhooks, consultation de statut, annulation/remboursement, relevés, support, exigences KYB/KYC et conservation des données.
+- Faire confirmer par le prestataire et un conseiller comptable/juridique les obligations de change, de paiement, de lutte anti-fraude et de facturation dans les pays source/destination. Ne lancer aucun payout automatique avant cette validation.
+
+### Solution SIM recommandée pour un voyage au Rwanda
+- **Avant le départ (MVP)** : proposer une eSIM internationale de données via un lien/QR d'un revendeur de confiance, avec vérification de compatibilité, prix/durée/volume clairement indiqués et consignes d'installation avant le vol. Une API partenaire eSIM (par exemple [Airalo Partners](https://partners.airalo.com/solutions/resellers)) pourra remplacer le lien après validation commerciale. Préciser qu'une eSIM de voyage peut être data-only et ne garantit pas un numéro rwandais pour les appels/SMS.
+- **À l'arrivée** : offrir une option « je veux un numéro local » et diriger le voyageur vers un point de vente agréé MTN/Airtel, avec passeport ou document d'entrée. D'après la [réglementation RURA sur l'enregistrement SIM](https://www.rura.rw/fileadmin/user_upload/RURA/Documents/Sectors/ICT/Regulatory_Instruments/ICT_Regulations_and_Guidelines/Regulation_Governing_SIM_Card_Registration_in_Rwanda.pdf), l'enregistrement d'un visiteur implique vérification d'identité/biométrie et présence ; l'eSIM MTN est également activée en centre de service selon [MTN Rwanda](https://www.mtn.co.rw/helppersonal/what-are-the-benefits-of-the-e-sim/). Confirmer avec l'opérateur si l'aéroport est un point agréé avant de promettre une remise sur place.
+- **Téléphone non compatible eSIM** : même parcours, mais SIM physique achetée et activée directement par l'opérateur. Safari OS peut afficher les adresses et heures des points agréés, sans enregistrer le passeport ni effectuer le KYC.
+- **Continuité du voyage** : rendre disponibles avant le départ un itinéraire, l'adresse du premier hébergement et les contacts d'urgence consultables hors ligne, afin que le voyageur ne dépende pas d'une connexion à l'atterrissage.
+
+### Ordre de livraison et critères d'acceptation
+1. **Décisions fournisseur** : recevoir les docs SaaS Pay et les corridors réels ; obtenir l'approbation du PSP carte ; relever les tarifs/FX ; choisir le partenaire eSIM et confirmer les points SIM locaux. Tant que les réponses manquent, garder le payout manuel et l'eSIM en lien externe.
+2. **Encaissement carte (MVP)** : simplifier le choix à la carte pour le touriste international ; rediriger vers un checkout hébergé configuré pour la carte ; supprimer les champs PAN/CVC maison et ne pas enregistrer de carte à l'onboarding. Réussite : paiement de test approuvé, refusé et annulé bien reflétés ; montant/devise/référence validés ; webhook rejoué sans double confirmation ; aucun PAN/CVC dans Safari OS, ses requêtes API, Workpeg ou les logs.
+3. **Payout sandbox** : ajouter le modèle, l'adaptateur SaaS Pay et l'écran opérateur d'approbation. Réussite : un paiement test vers un bénéficiaire d'un corridor confirmé, puis un échec et un retry idempotent ; états et frais réconciliables ; aucun transfert déclenché par un agent seul.
+4. **Pilote réel contrôlé** : commencer par un seul pays/corridor et des plafonds bas, validation humaine à deux personnes au-delà d'un seuil défini par Safari OS, comparaison avec le relevé et procédure de secours avant élargissement.
+5. **SIM/eSIM** : publier d'abord le lien eSIM et le guide local ; intégrer l'API/vente dans Safari OS seulement après accord partenaire. Réussite : le voyageur vérifie la compatibilité, reçoit des instructions compréhensibles avant l'arrivée, sait comment acheter une SIM physique locale et retrouve hors ligne ses contacts essentiels.
+
+### Décisions et informations encore attendues
+- Quel est le lien exact du SaaS Pay envisagé, et quels pays africains seront les premiers bénéficiaires ?
+- Les touristes doivent-ils payer en USD (comme les devis actuels) ou voir/payer un montant en devise locale ? Quelle devise Safari OS recevra-t-il réellement après règlement ?
+- Qui sont les bénéficiaires des payouts (hôtels, guides, chauffeurs, agences) et quelles devises/méthodes utilisent-ils ?
+- Safari OS veut-il vendre l'eSIM dans le panier (marge/support/remboursement) ou seulement recommander un fournisseur au lancement ?
 
 ### Étape 6 : le réservateur bloque tout
 - **Pourquoi :** un voyage payé doit avoir ses hôtels, véhicule, chauffeur, guide et permis réservés, sans double réservation.

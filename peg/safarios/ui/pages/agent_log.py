@@ -11,26 +11,18 @@ in front of a jury.
 """
 from workpeg.ui import ( App, Button, Column, Container, Expanded, Icon,
     Padding, Row, State, Table, TableCell, TableHeader, TableRow, Text,
-    biz_url, http, navigate, set_interval, set_title, store, workpeg,
+    biz_url, http, navigate, set_interval, set_title, store,
 )
 
 from components import ( EmptyState, ErrorNote, LoadingState, LogStatusTag,
     PageHeader, StatusTag, WhenText,
 )
-BACKEND_URL = "http://localhost:8787"
-SYNC_TOKEN = "dev-sync-change-me"
-
-# The table namespace every table of this Peg is created with (Admin page).
-# Scoping the read to it keeps another Peg's table of the same alias out.
-NAMESPACE = "safari-os"
-
-# How many rows this page reads. Every read of data people create is windowed.
-LIMIT = 500
+BACKEND_URL = ""
+SYNC_TOKEN = ""
 POLL_MS = 20000
 
 
 class AgentLogPage(App):
-    tables = State({})
     logs = State([])
     since = State("")
     loading = State(True)
@@ -68,14 +60,6 @@ class AgentLogPage(App):
         await self.load()
 
     async def load(self):
-        try:
-            found = await workpeg.get_tables(NAMESPACE)
-            by_alias = {}
-            for table in found:
-                by_alias[table.get("alias", "")] = table["uuid"]
-            self.tables = by_alias
-        except Exception as e:
-            self.error = self.friendly_error(e.message)
         self.loading = False
         await self.poll()
 
@@ -110,15 +94,12 @@ class AgentLogPage(App):
                 self.since = cursor
             self.status = "live"
             self.error = ""
-        except Exception as e:
+        except Exception:
             self.status = "down"
-            self.error = self.readable(e.message)
+            self.error = self.readable("")
 
     def readable(self, message):
-        if message == "":
-            return ("The backend did not answer. The rows below are the last "
-                    "ones it sent; check that it is running.")
-        return message
+        return "The backend did not answer. Showing the last rows it sent."
 
     async def retry(self):
         self.loading = True
@@ -139,7 +120,7 @@ class AgentLogPage(App):
                 PageHeader(
                     "Agent log",
                     "Every tool call the agents make, newest first, refreshed "
-                    "every two seconds.",
+                    "every twenty seconds.",
                     Button("Clear", variant="outline-gray", icon="trash",
                            on_click=self.clear),
                 ),
@@ -159,13 +140,12 @@ class AgentLogPage(App):
                 self.log_list(),
                 gap=24,
             )
-
     def status_line(self):
         if self.status == "no-backend":
             return Container(
                 Row(
                     Icon("alert-triangle", size=16),
-                    Expanded(Text("No backend URL in the settings table, so "
+                    Expanded(Text("The backend is not configured in this Peg build, so "
                                   "the log cannot be read. The agents write "
                                   "into the backend's read copy, not into "
                                   "Workpeg.", variant="muted")),
@@ -190,7 +170,7 @@ class AgentLogPage(App):
         else:
             return Row(
                 StatusTag("available"),
-                Text(f"Polling {self.backend()}/api/agent-logs every 2 s "
+                Text(f"Polling {self.backend()}/api/agent-logs every 20 s "
                      f"({self.polls} polls, {len(self.logs)} entries held)",
                      variant="muted"),
                 gap=8, align="center",
@@ -200,10 +180,7 @@ class AgentLogPage(App):
         if len(self.logs) == 0:
             return EmptyState(
                 "activity", "No agent activity yet",
-                "Send a request from the tourist app, or press a button on the "
-                "Simulator page, and the tool calls appear here.",
-                Button("Open Simulator", variant="outline-gray",
-                       on_click=self.go_simulator),
+                "Send a real request from the tourist app, and the tool calls appear here.",
             )
         else:
             return Table(
@@ -231,6 +208,3 @@ class AgentLogPage(App):
                 footer=Text(f"{len(self.logs)} entries, newest first",
                             variant="caption"),
             )
-
-    def go_simulator(self):
-        navigate(biz_url("/simulator"))

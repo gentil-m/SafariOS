@@ -14,15 +14,23 @@ import {
   assistantQuestionBodySchema,
   type CreatePaymentResponse,
   createPaymentBodySchema,
+  createPaymentResponseSchema,
   discoverRequestSchema,
   discoverResponseSchema,
   flutterwaveWebhookSchema,
+  type TripDiscoveryStreamEvent,
   type TripRequestBody,
   todayProgrammeSchema,
+  touristSitesSearchRequestSchema,
+  touristSitesSearchResponseSchema,
+  travelReadinessRequestSchema,
+  travelReadinessResponseSchema,
+  tripDiscoveryStreamEventSchema,
   tripMessageBodySchema,
   tripMessageResponseSchema,
   tripRequestBodySchema,
   tripRequestResponseSchema,
+  tripRequestsResponseSchema,
   tripViewSchema,
   webhookAckSchema,
 } from '@safarios/shared';
@@ -36,6 +44,42 @@ import { validationHook } from './validation';
 export const touristRoutes = new Hono<AppEnv>();
 
 const discoverHits = new Map<string, number[]>();
+const TRIP_STREAM_MAX_EVENTS = 24;
+const TRIP_STREAM_MAX_EVENT_BYTES = 32 * 1024;
+const TRIP_STREAM_MAX_TOTAL_BYTES = 256 * 1024;
+const tripStreamEncoder = new TextEncoder();
+
+function tripStreamFrame(event: TripDiscoveryStreamEvent): Uint8Array {
+  const parsed = tripDiscoveryStreamEventSchema.parse(event);
+  const frame = `event: ${parsed.type}\ndata: ${JSON.stringify(parsed)}\n\n`;
+  const encoded = tripStreamEncoder.encode(frame);
+  if (encoded.byteLength > TRIP_STREAM_MAX_EVENT_BYTES) {
+    throw new Error('Trip discovery stream event exceeded its size limit.');
+  }
+  return encoded;
+}
+
+function safeTripStreamError(error: unknown): TripDiscoveryStreamEvent {
+  const apiError = toApiError(error);
+  const rawDetails = apiError.details;
+  const details =
+    typeof rawDetails === 'object' &&
+    rawDetails !== null &&
+    !Array.isArray(rawDetails) &&
+    'provider' in rawDetails &&
+    rawDetails.provider === 'bedrock'
+      ? rawDetails
+      : undefined;
+  return {
+    type: 'error',
+    status: apiError.status,
+    error: {
+      code: apiError.code,
+      message: apiError.message.slice(0, 800),
+      ...(details === undefined ? {} : { details }),
+    },
+  };
+}
 
 function allowDiscover(ip: string): boolean {
   const now = Date.now();
@@ -60,14 +104,140 @@ touristRoutes.post(
     const ip = c.req.header('cf-connecting-ip') ?? 'local';
     if (!allowDiscover(ip)) throw ApiError.rateLimited('Too many place lookups. Wait a minute.');
     const body = c.req.valid('json');
-    const outcome = await c.var.services.discover.discover(body);
+    const outcome = await c.var.services.discover.discover(body, { requestId: c.var.requestId });
     return c.json(discoverResponseSchema.parse(outcome));
+  },
+);
+
+/* ------------------------------------------------------------------------- */
+/* POST /api/trips/discover — Bedrock is required, with no deterministic fallback */
+/* ------------------------------------------------------------------------- */
+
+touristRoutes.post(
+  '/trips/discover',
+  zValidator('json', discoverRequestSchema, validationHook),
+  async (c) => {
+    const ip = c.req.header('cf-connecting-ip') ?? 'local';
+    if (!allowDiscover(ip)) throw ApiError.rateLimited('Too many place lookups. Wait a minute.');
+    const body = c.req.valid('json');
+    const outcome = await c.var.services.tripDiscover.discover(body, {
+      requestId: c.var.requestId,
+    });
+    return c.json(discoverResponseSchema.parse(outcome));
+  },
+);
+
+/* ------------------------------------------------------------------------- */
+/* POST /api/trips/discover/stream — bounded SSE progress for the Trip UI     */
+/* ------------------------------------------------------------------------- */
+
+touristRoutes.post(
+  '/trips/discover/stream',
+  zValidator('json', discoverRequestSchema, validationHook),
+  async (c) => {
+    const ip = c.req.header('cf-connecting-ip') ?? 'local';
+    if (!allowDiscover(ip)) throw ApiError.rateLimited('Too many place lookups. Wait a minute.');
+    const body = c.req.valid('json');
+    const services = c.var.services;
+    const requestId = c.var.requestId;
+    const abortController = new AbortController();
+    const requestSignal = c.req.raw.signal;
+    const abortFromRequest = (): void => abortController.abort(requestSignal.reason);
+    if (requestSignal.aborted) abortFromRequest();
+    else requestSignal.addEventListener('abort', abortFromRequest, { once: true });
+
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        let eventCount = 0;
+        let totalBytes = 0;
+        const send = (event: TripDiscoveryStreamEvent): void => {
+          if (cancelled || abortController.signal.aborted) return;
+          if (eventCount >= TRIP_STREAM_MAX_EVENTS) {
+            throw new Error('Trip discovery stream exceeded its event limit.');
+          }
+          const frame = tripStreamFrame(event);
+          if (totalBytes + frame.byteLength > TRIP_STREAM_MAX_TOTAL_BYTES) {
+            throw new Error('Trip discovery stream exceeded its byte limit.');
+          }
+          eventCount += 1;
+          totalBytes += frame.byteLength;
+          controller.enqueue(frame);
+        };
+
+        void (async () => {
+          try {
+            await services.tripDiscover.discover(body, {
+              signal: abortController.signal,
+              requestId,
+              onEvent: send,
+            });
+          } catch (error) {
+            if (!cancelled && !abortController.signal.aborted) {
+              try {
+                send(safeTripStreamError(error));
+              } catch {
+                // The stream is intentionally bounded; a full or cancelled stream is not recoverable.
+              }
+            }
+          } finally {
+            requestSignal.removeEventListener('abort', abortFromRequest);
+            if (!cancelled) {
+              try {
+                controller.close();
+              } catch {
+                // A concurrent client cancellation already closed the readable side.
+              }
+            }
+          }
+        })();
+      },
+      cancel(reason) {
+        cancelled = true;
+        abortController.abort(reason);
+        requestSignal.removeEventListener('abort', abortFromRequest);
+      },
+    });
+
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        'cache-control': 'no-cache, no-transform',
+        'content-type': 'text/event-stream; charset=utf-8',
+        'x-content-type-options': 'nosniff',
+      },
+    });
   },
 );
 
 /* ------------------------------------------------------------------------- */
 /* POST /api/trips/request                                                   */
 /* ------------------------------------------------------------------------- */
+
+touristRoutes.post(
+  '/tourist-sites/search',
+  zValidator('json', touristSitesSearchRequestSchema, validationHook),
+  async (c) => {
+    const ip = c.req.header('cf-connecting-ip') ?? 'local';
+    if (!allowDiscover(ip)) {
+      throw ApiError.rateLimited('Too many place lookups. Wait a minute.');
+    }
+    const result = await c.var.services.touristSites.search(c.req.valid('json'));
+    c.header('cache-control', 'no-store');
+    return c.json(touristSitesSearchResponseSchema.parse(result));
+  },
+);
+
+touristRoutes.post(
+  '/travel-readiness',
+  zValidator('json', travelReadinessRequestSchema, validationHook),
+  async (c) => {
+    const accountRef = await c.var.services.auth.authenticate(c.req.raw);
+    const result = await c.var.services.travelReadiness.search(accountRef, c.req.valid('json'));
+    c.header('cache-control', 'no-store');
+    return c.json(travelReadinessResponseSchema.parse(result));
+  },
+);
 
 touristRoutes.post(
   '/trips/request',
@@ -80,6 +250,20 @@ touristRoutes.post(
     return c.json(tripRequestResponseSchema.parse(outcome), 201);
   },
 );
+
+/* ------------------------------------------------------------------------- */
+/* GET /api/trips/requests — authenticated customer's own request queue       */
+/* ------------------------------------------------------------------------- */
+
+touristRoutes.get('/trips/requests', async (c) => {
+  const services = c.var.services;
+  const accountRef = await services.auth.authenticate(c.req.raw);
+  const account = await services.auth.me(accountRef);
+  await services.replica.ensureSeed();
+  const requests = await services.trips.listRequestsForAccount(accountRef, account.email);
+  c.header('cache-control', 'no-store');
+  return c.json(tripRequestsResponseSchema.parse({ requests }));
+});
 
 /* ------------------------------------------------------------------------- */
 /* GET /api/trips/:ref                                                       */
@@ -154,15 +338,13 @@ touristRoutes.post(
     const email =
       typeof customer?.['email'] === 'string' ? customer['email'] : 'traveller@example.com';
 
-    const cardholder =
-      body.card === undefined ? undefined : body.card.cardholderName.trim();
     const payment = await services.payments.createPayment({
       trip,
       invoice,
       method: body.method,
       phone: body.phone,
       customer: {
-        name: cardholder !== undefined && cardholder !== '' ? cardholder : name,
+        name,
         email,
         ...(body.phone === undefined ? {} : { phone: body.phone }),
       },
@@ -198,6 +380,23 @@ touristRoutes.post(
     return c.json(response, 201);
   },
 );
+
+/* ------------------------------------------------------------------------- */
+/* GET /api/trips/:ref/payments/:paymentRef                                  */
+/* ------------------------------------------------------------------------- */
+
+touristRoutes.get('/trips/:ref/payments/:paymentRef', async (c) => {
+  const url = new URL(c.req.url);
+  const services = c.var.services;
+  await services.replica.ensureSeed();
+  const trip = await services.trips.requireTrip(c.req.param('ref'), readTripToken(c.req.raw, url));
+  const paymentRow = await services.replica.getRow('payments', c.req.param('paymentRef'));
+  if (paymentRow === null || paymentRow['trip_ref'] !== trip.ref) {
+    throw ApiError.notFound('Payment not found for this trip.');
+  }
+  const response = await services.payments.getPaymentStatus(c.req.param('paymentRef'));
+  return c.json(createPaymentResponseSchema.parse(response));
+});
 
 /* ------------------------------------------------------------------------- */
 /* GET /api/trips/:ref/today                                                 */

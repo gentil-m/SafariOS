@@ -21,11 +21,14 @@ const TEST_SECRETS = {
   FLW_PUBLIC_KEY: 'FLWPUBK_TEST-000000000000000000000000000000000000-X',
   FLW_SECRET_KEY: 'FLWSECK_TEST-000000000000000000000000000000000000-X',
   FLW_WEBHOOK_HASH: 'test-flutterwave-webhook-hash',
+  SASPAY_API_KEY: 'sk_test_safarios-test-key',
   AUTH_JWT_SECRET: 'test-auth-jwt-secret-0123456789abcd',
   GOOGLE_CLIENT_ID: 'test-google-client-id.apps.googleusercontent.com',
   GOOGLE_CLIENT_SECRET: 'test-google-client-secret',
   GOOGLE_REDIRECT_URI: 'http://localhost:5173/api/auth/google/callback',
   GOOGLE_TOKEN_ENCRYPTION_KEY: 'test-google-token-encryption-key-32b',
+  WORKPEG_PERMISSION_SECRET: 'test-workpeg-permission-secret',
+  WORKPEG_KEY_ENCRYPTION_KEY: 'a'.repeat(64),
   TELEGRAM_BOT_TOKEN: 'test-telegram-bot-token',
   TELEGRAM_WEBHOOK_SECRET: 'test-telegram-webhook-secret',
 } as const;
@@ -42,6 +45,11 @@ const TEST_SECRETS = {
  * model stub it does not care about.
  */
 const TEST_VARS = {
+  // Keep the suite isolated from production integrations even when production defaults change.
+  DATA_MODE: 'local-seed',
+  DEMO_MODE: 'true',
+  PAYMENT_PROVIDER: 'simulator',
+  ORDER_APPLIER: 'local',
   AGENT_RUNNER: 'stub',
   AWS_REGION: 'us-east-1',
   BEDROCK_MODEL_ID: 'global.xai.grok-4.7',

@@ -6,7 +6,7 @@
  * a title from a ref and never invents a note: if the API did not send it, it is not shown.
  */
 import type { TripStepView } from '@safarios/shared';
-import { timeRange } from '../lib/format';
+import { timeRange, touristFacingLabel } from '../lib/format';
 import { Pill } from './ui';
 
 const KIND_LABEL: Record<TripStepView['kind'], string> = {
@@ -32,7 +32,7 @@ export function StepItem({ step }: { step: TripStepView }) {
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">
           <Pill tone={KIND_TONE[step.kind]}>{KIND_LABEL[step.kind]}</Pill>
-          <p className="font-semibold leading-snug text-ink">{step.title}</p>
+          <p className="font-semibold leading-snug text-ink">{touristFacingLabel(step.title)}</p>
         </div>
         {step.description === null ? null : (
           <p className="mt-0.5 text-sm text-ink-soft">{step.description}</p>

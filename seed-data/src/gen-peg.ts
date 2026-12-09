@@ -1,5 +1,5 @@
 /**
- * Peg seed generator — writes `peg/safarios/ui/generated/seed.py` from the validated JSON.
+ * Peg seed generator — writes a local-only Python loader outside the submitted Peg package.
  *
  * ADR 002 (docs/adr/002-peg-generator-seed-rows.md) is binding: the Peg's Python subset only
  * allows module-level constants whose value is a **string, number or boolean**. A module-level
@@ -8,8 +8,9 @@
  * here:
  *  - one class per module, with one method per table returning a **literal list of dicts**;
  *  - scalar module constants, used from methods of the same module;
- *  - a `Component` that the Admin page places as a widget (cross-class instance calls are not
- *    supported, so the loader lives in this class and calls its own `seed_rows_*` methods).
+ *  - a development/test-only `Component` (cross-class instance calls are not supported, so the
+ *    loader lives in this class and calls its own `seed_rows_*` methods). It is not mounted in
+ *    the recruiter-facing Admin UI.
  *
  * Determinism: rows are sorted by `ref` and columns follow the contract's column order, so the
  * same JSON always produces byte-identical Python. `--check` exits 1 when the committed file is
@@ -21,11 +22,11 @@ import { TABLE_ALIASES, TABLES, type TableAlias, workpegColumns } from '@safario
 import { REPO_ROOT } from './seed-files';
 import { validateSeed } from './validate';
 
-/** Where the generated module lives, relative to the repo root. */
-export const GENERATED_DIR = join(REPO_ROOT, 'peg', 'safarios', 'ui', 'generated');
+/** Where the local-only generated module lives, outside the submitted Peg package. */
+export const GENERATED_DIR = join(REPO_ROOT, 'seed-data', 'generated');
 /** Absolute path of the generated module. */
 export const GENERATED_FILE = join(GENERATED_DIR, 'seed.py');
-/** Absolute path of the package marker the Peg needs beside the module. */
+/** The package marker kept beside the local-only generated module. */
 export const GENERATED_INIT = join(GENERATED_DIR, '__init__.py');
 
 /** Marker line the ADR mandates; also what the tests grep for. */
@@ -35,7 +36,7 @@ export const GENERATED_HEADER =
 /** Seed format version. Bump when the row shape changes; the Peg shows it on the Admin page. */
 const SEED_VERSION = '1';
 
-/** Python keyword-free class name the Admin page imports. */
+/** Python keyword-free class name for the unmounted development/test helper. */
 export const SEED_CLASS = 'SeedData';
 
 /* ------------------------------------------------------------------------- */
@@ -199,9 +200,8 @@ export function buildPython(
   body.push('See docs/adr/002-peg-generator-seed-rows.md: data lives in methods that return');
   body.push('literal lists, never in module-level structures.');
   body.push('');
-  body.push(`The Admin page imports ${SEED_CLASS} and places it as a widget; its "Load demo data"`);
-  body.push('button bulk-inserts every table with add_rows, skipping rows whose ref already');
-  body.push('exists, so loading twice never creates a duplicate ref (via.key refuses ambiguity).');
+  body.push(`${SEED_CLASS} is a development/test helper and is not mounted in the Admin UI.`);
+  body.push('Do not load these sample rows into the recruiter-facing Workpeg business.');
   body.push('"""');
   body.push(GENERATED_HEADER);
   body.push('from workpeg.ui import Button, Column, Component, Row, Spinner, State, Text, workpeg');
@@ -210,7 +210,7 @@ export function buildPython(
   body.push('');
   body.push('');
   body.push(`class ${SEED_CLASS}(Component):`);
-  body.push('    """Load the validated seed-data JSON into the Workpeg tables."""');
+  body.push('    """Development/test-only sample loader; do not mount in the live Peg."""');
   body.push('');
   body.push('    busy = State(False)');
   body.push('    status = State("")');
@@ -288,7 +288,7 @@ export function buildPython(
 /* Entry point                                                               */
 /* ------------------------------------------------------------------------- */
 
-/** The `__init__.py` that makes `generated` importable from the Peg's `main.py`. */
+/** The `__init__.py` that keeps the local generator output importable for tests. */
 const INIT_SOURCE = `"""Generated seed package. Created by seed-data/src/gen-peg.ts; do not edit."""
 `;
 

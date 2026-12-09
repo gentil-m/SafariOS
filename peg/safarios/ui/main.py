@@ -45,8 +45,8 @@ class Landing(App):
                     navigate("/b/" + biz)
                 else:
                     self.no_business = True
-            except Exception as e:
-                self.error = e.message
+            except Exception:
+                self.error = "Could not open this business. Check your access and try again."
 
     def again(self):
         reload()

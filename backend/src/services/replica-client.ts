@@ -58,6 +58,18 @@ export class ReplicaClient {
     return result.row;
   }
 
+  /** Reserves one pending payment per invoice in the replica's atomic request handler. */
+  async reservePayment(row: Record<string, unknown>): Promise<{
+    created: boolean;
+    row: Record<string, unknown>;
+  }> {
+    return callDo<{ created: boolean; row: Record<string, unknown> }>(
+      this.stub,
+      REPLICA_ROUTES.reservePayment,
+      { row },
+    );
+  }
+
   async remove(table: TableAlias, ref: string): Promise<void> {
     await callDo<{ ok: true }>(this.stub, REPLICA_ROUTES.remove, { table, ref });
   }

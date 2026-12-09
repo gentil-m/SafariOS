@@ -111,13 +111,130 @@ type Attempt =
       readonly message: string;
       readonly status: number | null;
       readonly retryAfterMs: number;
+      readonly diagnostic?: NonNullable<LlmTurnFailure['diagnostic']>;
     }
   | {
       readonly kind: 'fatal';
       readonly reason: LlmFailureReason;
       readonly message: string;
       readonly status: number | null;
+      readonly diagnostic?: NonNullable<LlmTurnFailure['diagnostic']>;
     };
+
+const SAFE_BEDROCK_ERROR_CODES = new Set([
+  'AccessDeniedException',
+  'ExpiredTokenException',
+  'InvalidSignatureException',
+  'ModelNotReadyException',
+  'NotAuthorizedException',
+  'ResourceNotFoundException',
+  'ServiceQuotaExceededException',
+  'ServiceUnavailableException',
+  'ThrottlingException',
+  'UnrecognizedClientException',
+  'ValidationException',
+]);
+
+const SAFE_NETWORK_CAUSE_CODES = new Set([
+  'CERT_HAS_EXPIRED',
+  'ECONNABORTED',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ENOTFOUND',
+  'ETIMEDOUT',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_SOCKET',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+]);
+
+const SAFE_ERROR_NAMES = new Set([
+  'AbortError',
+  'ConnectTimeoutError',
+  'DOMException',
+  'Error',
+  'FetchError',
+  'HeadersTimeoutError',
+  'NetworkError',
+  'SocketError',
+  'SystemError',
+  'TimeoutError',
+  'TypeError',
+]);
+
+function objectRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : null;
+}
+
+function safeAwsErrorCode(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const code = value.trim().split('#').at(-1)?.split(':')[0];
+  return code !== undefined && SAFE_BEDROCK_ERROR_CODES.has(code) ? code : undefined;
+}
+
+function safeAwsRequestId(headers: { get(name: string): string | null }): string | undefined {
+  const value = headers.get('x-amzn-requestid') ?? headers.get('x-amzn-request-id');
+  return value !== null && /^[A-Za-z0-9-]{8,128}$/.test(value) ? value : undefined;
+}
+
+function awsErrorCodeFromBody(body: string): string | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body) as unknown;
+  } catch {
+    return undefined;
+  }
+  const record = objectRecord(parsed);
+  if (record === null) return undefined;
+  return safeAwsErrorCode(record['__type'] ?? record['code'] ?? record['Code']);
+}
+
+function safeErrorName(value: unknown): string {
+  return typeof value === 'string' && SAFE_ERROR_NAMES.has(value) ? value : 'Error';
+}
+
+function safeNetworkCauseCode(value: unknown): string | undefined {
+  return typeof value === 'string' && SAFE_NETWORK_CAUSE_CODES.has(value) ? value : undefined;
+}
+
+function networkDiagnostic(
+  error: unknown,
+  stage: 'fetch' | 'response_body',
+): NonNullable<LlmTurnFailure['diagnostic']> {
+  let current = error;
+  let errorName = 'Error';
+  let causeName: string | undefined;
+  let causeCode: string | undefined;
+  const visited = new Set<object>();
+
+  for (let depth = 0; depth < 3; depth += 1) {
+    const record = objectRecord(current);
+    if (record === null) break;
+    if (visited.has(record)) break;
+    visited.add(record);
+
+    const name = safeErrorName(record['name']);
+    if (depth === 0) errorName = name;
+    else if (causeName === undefined) causeName = name;
+
+    if (causeCode === undefined) {
+      causeCode = safeNetworkCauseCode(record['code']);
+    }
+    current = record['cause'];
+  }
+
+  return {
+    stage,
+    errorName,
+    ...(causeName === undefined ? {} : { causeName }),
+    ...(causeCode === undefined ? {} : { causeCode }),
+  };
+}
 
 export function converseEndpoint(region: string, modelId: string): string {
   const encoded = encodeURIComponent(modelId);
@@ -442,7 +559,7 @@ export class BedrockClient {
 
   constructor(options: BedrockClientOptions) {
     this.config = options.config;
-    this.fetchImpl = options.fetchImpl ?? (fetch as unknown as FetchLike);
+    this.fetchImpl = options.fetchImpl ?? ((url, init) => fetch(url, init));
     this.sleep = options.sleep ?? defaultSleep;
     this.sigClient =
       this.config.accessKeyId !== null && this.config.secretAccessKey !== null
@@ -639,6 +756,7 @@ export class BedrockClient {
           message: result.message,
           status: result.status,
           usedFallbackModel,
+          ...(result.diagnostic === undefined ? {} : { diagnostic: result.diagnostic }),
         };
         if (result.kind === 'fatal') {
           fatal = true;
@@ -679,7 +797,11 @@ export class BedrockClient {
       ...(system.length > 0 ? { system } : {}),
       inferenceConfig: {
         maxTokens: this.config.maxOutputTokens,
-        temperature: temperatureForAgent(request.agent, this.config.temperature),
+        // Grok 4.x on Bedrock rejects sampling controls: sending `temperature`/`topP` is an
+        // instant HTTP 400 ("This model doesn't support the temperature field").
+        ...(grok
+          ? {}
+          : { temperature: temperatureForAgent(request.agent, this.config.temperature) }),
       },
       ...(reasoning !== null
         ? { additionalModelRequestFields: { reasoning_effort: reasoning } }
@@ -694,10 +816,18 @@ export class BedrockClient {
     let status = 0;
     let text = '';
     let retryAfterMs = 0;
+    let stage: 'fetch' | 'response_body' = 'fetch';
+    let awsRequestId: string | undefined;
+    let awsErrorCode: string | undefined;
+    let responseOk: boolean | undefined;
 
     try {
       const response = await this.postJson(url, JSON.stringify(body), controller.signal);
       status = response.status;
+      responseOk = response.ok;
+      stage = 'response_body';
+      awsRequestId = safeAwsRequestId(response.headers);
+      awsErrorCode = safeAwsErrorCode(response.headers.get('x-amzn-errortype'));
       retryAfterMs = parseRetryAfter(
         response.headers.get('retry-after'),
         now(),
@@ -705,30 +835,48 @@ export class BedrockClient {
       );
       text = await response.text();
       if (!response.ok) {
+        awsErrorCode ??= awsErrorCodeFromBody(text);
+        const diagnostic = {
+          stage,
+          ...(awsRequestId === undefined ? {} : { awsRequestId }),
+          ...(awsErrorCode === undefined ? {} : { awsErrorCode }),
+        };
         const retryable = status === 429 || status === 408 || status >= 500 || status === 424;
         return {
           kind: status === 401 || status === 403 ? 'fatal' : retryable ? 'retryable' : 'fatal',
           reason: 'http_error',
           message: `Bedrock responded ${String(status)}: ${truncate(text, 300)}`,
           status,
+          diagnostic,
           retryAfterMs,
         };
       }
     } catch (error) {
+      const baseDiagnostic = networkDiagnostic(error, stage);
+      const diagnostic = {
+        ...baseDiagnostic,
+        ...(awsRequestId === undefined ? {} : { awsRequestId }),
+        ...(awsErrorCode === undefined ? {} : { awsErrorCode }),
+      };
       if (timedOut) {
         return {
           kind: 'retryable',
           reason: 'timeout',
           message: `The model did not answer within ${String(this.config.timeoutMs)} ms.`,
-          status: null,
+          status: status === 0 ? null : status,
+          diagnostic,
           retryAfterMs: 0,
         };
       }
+      const responseBodyUnavailable = responseOk === false;
       return {
         kind: 'retryable',
-        reason: 'network_error',
-        message: `Network error calling Bedrock: ${error instanceof Error ? error.message : String(error)}`,
-        status: null,
+        reason: responseBodyUnavailable ? 'http_error' : 'network_error',
+        message: responseBodyUnavailable
+          ? `Bedrock returned HTTP ${String(status)} but its error body could not be read.`
+          : 'Network error calling Bedrock.',
+        status: status === 0 ? null : status,
+        diagnostic,
         retryAfterMs: 0,
       };
     } finally {

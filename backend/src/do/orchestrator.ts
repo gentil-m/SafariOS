@@ -217,18 +217,18 @@ export class OrchestratorDO implements DurableObject {
   private readonly ctx: DurableObjectState;
   private readonly sql: SqlStorage;
   private readonly env: Env;
-  private readonly runner: AgentRunner;
+  private runner: AgentRunner;
   private readonly logger: Logger;
   /** Applies the low-risk orders this DO's runs create, when no Peg is open (`ORDER_APPLIER`). */
   private readonly applier: OrderApplier | null;
   /** The write port the platform uses to persist a planned itinerary (`null` for the stub). */
-  private readonly writer: WorkpegWriter | null;
+  private writer: WorkpegWriter | null;
   private readonly replica: ReplicaClient;
   /**
    * The LLM with its token counters (`null` for the stub runner). Kept so a step can persist what it
    * spent and so `GET /usage` can report it — the budget guard is worthless if nothing can read it.
    */
-  private readonly llm: BudgetedLlm | null;
+  private llm: BudgetedLlm | null;
 
   constructor(ctx: DurableObjectState, env: Env, runner?: AgentRunner) {
     this.ctx = ctx;
@@ -1061,7 +1061,7 @@ export class OrchestratorDO implements DurableObject {
         });
         return;
       }
-      const sent = await createTelegramClient(telegram.botToken, telegramFetch()).sendMessage(
+      const sent = await createTelegramClient(telegram.botToken, telegramFetch()).sendRichMessage(
         chat.chatId,
         text,
       );

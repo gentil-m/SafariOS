@@ -12,6 +12,7 @@ import {
   acceptQuote,
   askAssistant,
   createPayment,
+  getPaymentStatus,
   getToday,
   getTrip,
   isAccessError,
@@ -23,15 +24,16 @@ import {
 import { saveAuthSession } from '../lib/auth-session';
 import {
   apiErrorBody,
-  buildAuthUser,
   buildAcceptQuoteResponse,
   buildAgentLogsResponse,
   buildAssistantAnswer,
+  buildAuthUser,
   buildCreatePaymentResponse,
   buildTodayProgramme,
   buildTripRequestResponse,
   buildTripView,
   installFetchMock,
+  PAYMENT_REF,
   resetFetchMock,
   TRIP_REF,
   TRIP_TOKEN,
@@ -194,7 +196,7 @@ describe('createPayment', () => {
     resetFetchMock();
   });
 
-  it('keeps the Flutterwave checkout URL when the provider is real', async () => {
+  it('keeps the hosted checkout URL when the provider is real', async () => {
     installFetchMock([
       {
         method: 'POST',
@@ -203,8 +205,8 @@ describe('createPayment', () => {
           status: 201,
           json: buildCreatePaymentResponse({
             simulated: false,
-            provider: 'flutterwave',
-            checkoutUrl: 'https://checkout.flutterwave.example/pay/123',
+            provider: 'saspay',
+            checkoutUrl: 'https://pay.saspay.me/checkout/123',
           }),
         }),
       },
@@ -212,15 +214,33 @@ describe('createPayment', () => {
 
     const result = await createPayment(TRIP_REF, TRIP_TOKEN, {
       method: 'card',
-      card: {
-        cardholderName: 'Sarah Miller',
-        last4: '4242',
-        expMonth: '12',
-        expYear: '28',
-        billing: { street: '1 KG 9 Ave', city: 'Kigali', postal: '00000', country: 'RW' },
-      },
     });
-    expect(result.checkoutUrl).toBe('https://checkout.flutterwave.example/pay/123');
+    expect(result.checkoutUrl).toBe('https://pay.saspay.me/checkout/123');
+    resetFetchMock();
+  });
+});
+
+describe('getPaymentStatus', () => {
+  it('sends the trip token and parses the server-verified payment state', async () => {
+    const mock = installFetchMock([
+      {
+        method: 'GET',
+        path: `/api/trips/${TRIP_REF}/payments/${PAYMENT_REF}`,
+        respond: () => ({
+          json: buildCreatePaymentResponse({
+            status: 'pending',
+            provider: 'saspay',
+            simulated: false,
+          }),
+        }),
+      },
+    ]);
+
+    const result = await getPaymentStatus(TRIP_REF, TRIP_TOKEN, PAYMENT_REF);
+
+    expect(result.provider).toBe('saspay');
+    expect(result.status).toBe('pending');
+    expect(mock.callsTo(`/payments/${PAYMENT_REF}`)[0]?.headers['x-trip-token']).toBe(TRIP_TOKEN);
     resetFetchMock();
   });
 });

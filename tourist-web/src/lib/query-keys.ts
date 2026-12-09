@@ -6,6 +6,8 @@
  */
 export const queryKeys = {
   trip: (tripRef: string) => ['trip', tripRef] as const,
+  tripRequests: ['trip-requests'] as const,
+  payment: (tripRef: string, paymentRef: string) => ['payment', tripRef, paymentRef] as const,
   today: (tripRef: string) => ['today', tripRef] as const,
   agentLogs: (tripRef: string) => ['agent-logs', tripRef] as const,
 };

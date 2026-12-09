@@ -8,17 +8,17 @@
     "enabled": true
   },
   "vars": {
-    "DATA_MODE": "local-seed",
-    "DEMO_MODE": "true",
-    "PAYMENT_PROVIDER": "simulator",
-    "ALLOWED_ORIGINS": "http://localhost:5173,http://localhost:5174,http://localhost:8788",
+    "DATA_MODE": "workpeg",
+    "DEMO_MODE": "false",
+    "PAYMENT_PROVIDER": "saspay",
+    "ALLOWED_ORIGINS": "https://safari-os.dev.workpeg.com",
     "WORKPEG_INBOUND_URL": "https://api.workpeg.com/v1/inbound/rows/",
     "AWS_REGION": "us-east-1",
     "BEDROCK_MODEL_ID": "global.xai.grok-4.7",
     "AGENT_RUNNER": "real",
-    "ORDER_APPLIER": "local",
+    "ORDER_APPLIER": "operator",
     "AGENT_LOG_LEVEL": "info",
-    "PUBLIC_APP_ORIGIN": "http://localhost:5173"
+    "PUBLIC_APP_ORIGIN": "https://safari-os.dev.workpeg.com"
   },
   // Tourist accounts (D1). Apply locally with:
   //   wrangler d1 migrations apply AUTH_DB --local
@@ -37,18 +37,21 @@
       "migrations_dir": "migrations"
     }
   ],
+  // GEOAPIFY_API_KEY is optional and intentionally omitted from `required`; the tourist
+  // search endpoint returns an actionable configuration error when it is not set.
   "secrets": {
     "required": [
-      "WORKPEG_INBOUND_KEYS",
       "SYNC_TOKEN",
       "FLW_PUBLIC_KEY",
       "FLW_SECRET_KEY",
       "FLW_WEBHOOK_HASH",
+      "SASPAY_API_KEY",
       "AWS_BEARER_TOKEN_BEDROCK",
       "AUTH_JWT_SECRET",
       "TELEGRAM_BOT_TOKEN",
       "TELEGRAM_WEBHOOK_SECRET",
       "WORKPEG_PERMISSION_SECRET",
+      "WORKPEG_KEY_ENCRYPTION_KEY",
       "GOOGLE_CLIENT_ID",
       "GOOGLE_CLIENT_SECRET",
       "GOOGLE_REDIRECT_URI",

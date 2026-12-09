@@ -7,7 +7,8 @@
  * banner's *absence*.
  */
 
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { Route, Routes } from 'react-router';
 import { describe, expect, it } from 'vitest';
 import { markReachable, markUnreachable } from '../lib/connection';
@@ -20,6 +21,7 @@ function ShellWithStub() {
     <Routes>
       <Route element={<AppShell />}>
         <Route index element={<p>stub page</p>} />
+        <Route path="requests" element={<p>requests stub</p>} />
       </Route>
     </Routes>
   );
@@ -31,10 +33,135 @@ describe('AppShell — connection banner', () => {
 
     // The shell renders its page, and the offline wording is nowhere to be found.
     expect(await screen.findByText('stub page')).toBeInTheDocument();
+    const sidebarNav = screen.getByRole('navigation', { name: 'Dashboard sidebar' });
+    const sidebarGroups = Array.from(sidebarNav.children).map((section) =>
+      section.firstElementChild?.textContent?.trim(),
+    );
+    expect(sidebarGroups).toEqual([
+      'Command',
+      'Planning',
+      'Commercial',
+      'On trip',
+      'Account',
+      'Other',
+    ]);
+    const otherSection = sidebarNav.lastElementChild;
+    expect(otherSection).not.toBeNull();
+    expect(
+      within(otherSection as HTMLElement)
+        .getAllByRole('link', { hidden: true })
+        .map((link) => link.getAttribute('href')),
+    ).toEqual(['/about', '/terms', '/privacy']);
     expect(screen.getAllByRole('link', { name: 'Settings' }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole('link', { name: 'Sites' }).length).toBeGreaterThan(0);
+    const destinations = screen.getAllByRole('link').map((link) => link.getAttribute('href'));
+    for (const destination of [
+      '/',
+      '/about',
+      '/trip',
+      '/requests',
+      '/sites',
+      '/chat',
+      '/quote',
+      '/pay',
+      '/current-travel',
+      '/live',
+      '/settings',
+      '/terms',
+      '/privacy',
+    ]) {
+      expect(destinations).toContain(destination);
+    }
+    expect(screen.getByRole('link', { name: 'Terms' })).toHaveAttribute('href', '/terms');
+    expect(screen.getByRole('link', { name: 'Privacy' })).toHaveAttribute('href', '/privacy');
+    expect(screen.getByRole('link', { name: 'Quote & itinerary' })).toHaveAttribute(
+      'href',
+      '/quote',
+    );
+    expect(screen.getByRole('link', { name: 'Payments' })).toHaveAttribute('href', '/pay');
+    expect(screen.getByRole('link', { name: 'Live operations' })).toHaveAttribute('href', '/live');
+    expect(destinations).not.toContain('/auth/callback');
+    expect(destinations).not.toContain('/onboarding/google');
+    expect(destinations).not.toContain('/onboarding/profile');
+    expect(destinations).not.toContain('/onboarding/payment');
+    expect(destinations).not.toContain('/onboarding/companion');
+    expect(destinations).not.toContain('/onboarding/legal');
+    expect(destinations).not.toContain('/invalid-link');
+    expect(destinations).not.toContain('*');
     await waitFor(() => {
       expect(screen.queryByText('We cannot reach Safari OS right now')).not.toBeInTheDocument();
     });
+  });
+
+  it('lets Planning, Commercial, Account, and Other sidebar groups collapse and expand', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<ShellWithStub />, { withSession: false, route: '/' });
+
+    const sidebarContent = within(screen.getByRole('navigation', { name: 'Dashboard sidebar' }));
+    const planning = sidebarContent.getByRole('button', { name: 'Planning' });
+    const commercial = sidebarContent.getByRole('button', { name: 'Commercial' });
+    const account = sidebarContent.getByRole('button', { name: 'Account' });
+    const other = sidebarContent.getByRole('button', { name: 'Other' });
+
+    expect(planning).toHaveAttribute('aria-controls', 'sidebar-trip-links');
+    expect(planning).toHaveAttribute('aria-expanded', 'false');
+    expect(sidebarContent.queryByRole('link', { name: 'Trip planner' })).not.toBeInTheDocument();
+    await user.click(planning);
+    expect(planning).toHaveAttribute('aria-expanded', 'true');
+    expect(sidebarContent.getByRole('link', { name: 'Trip planner' })).toBeInTheDocument();
+    await user.click(planning);
+    expect(planning).toHaveAttribute('aria-expanded', 'false');
+
+    expect(commercial).toHaveAttribute('aria-controls', 'sidebar-finance-links');
+    expect(commercial).toHaveAttribute('aria-expanded', 'true');
+    expect(sidebarContent.getByRole('link', { name: 'Quote & itinerary' })).toBeInTheDocument();
+    await user.click(commercial);
+    expect(commercial).toHaveAttribute('aria-expanded', 'false');
+    expect(
+      sidebarContent.queryByRole('link', { name: 'Quote & itinerary' }),
+    ).not.toBeInTheDocument();
+    await user.click(commercial);
+    expect(commercial).toHaveAttribute('aria-expanded', 'true');
+    expect(sidebarContent.getByRole('link', { name: 'Quote & itinerary' })).toBeInTheDocument();
+
+    expect(account).toHaveAttribute('aria-controls', 'sidebar-account-links');
+    expect(account).toHaveAttribute('aria-expanded', 'true');
+    expect(sidebarContent.getByRole('link', { name: 'Settings' })).toBeInTheDocument();
+    await user.click(account);
+    expect(account).toHaveAttribute('aria-expanded', 'false');
+    expect(sidebarContent.queryByRole('link', { name: 'Settings' })).not.toBeInTheDocument();
+
+    expect(other).toHaveAttribute('aria-controls', 'sidebar-other-links');
+    expect(other).toHaveAttribute('aria-expanded', 'false');
+    expect(sidebarContent.queryByRole('link', { name: 'About' })).not.toBeInTheDocument();
+    await user.click(other);
+    expect(other).toHaveAttribute('aria-expanded', 'true');
+    expect(sidebarContent.getByRole('link', { name: 'About' })).toBeInTheDocument();
+    await user.click(other);
+    expect(other).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('shows trip-specific destinations when an active trip session exists', async () => {
+    renderWithProviders(<ShellWithStub />, { withSession: true, route: '/' });
+
+    expect(await screen.findByRole('link', { name: 'Quote & itinerary' })).toHaveAttribute(
+      'href',
+      '/quote',
+    );
+    expect(screen.getByRole('link', { name: 'Payments' })).toHaveAttribute('href', '/pay');
+    expect(screen.getByRole('link', { name: 'Live operations' })).toHaveAttribute('href', '/live');
+  });
+
+  it('keeps the requests workspace focused on requests by hiding trip activity', async () => {
+    renderWithProviders(<ShellWithStub />, { withSession: true, route: '/requests' });
+
+    expect(await screen.findByText('requests stub')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Agents at work' })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Current travel' })).toHaveAttribute(
+      'href',
+      '/current-travel',
+    );
+    expect(screen.getByRole('link', { name: 'Requests' })).toHaveAttribute('href', '/requests');
   });
 
   it('pins the signed-in companion at the bottom of the sidebar', async () => {

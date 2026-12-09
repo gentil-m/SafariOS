@@ -125,7 +125,7 @@ export const paymentUpdatedPayloadSchema = z.object({
   status: paymentStatusSchema,
   amountCents: centsSchema,
   method: z.enum(['momo', 'card', 'cash', 'bank']),
-  provider: z.enum(['simulator', 'flutterwave', 'manual']),
+  provider: z.enum(['simulator', 'flutterwave', 'saspay', 'manual']),
 });
 export type PaymentUpdatedPayload = z.infer<typeof paymentUpdatedPayloadSchema>;
 

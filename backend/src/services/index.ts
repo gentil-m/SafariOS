@@ -18,14 +18,18 @@ import { PaymentService } from '../payments/service';
 import { loadInboundKeys } from '../workpeg/inbound-keys';
 import { AgentLogService } from './agent-logs';
 import { AuthService } from './auth/service';
-import { DiscoverService } from './discover/service';
-import { EventPublisher } from './events';
 import { GoogleCalendarSyncService } from './calendar/google-sync';
+import { DiscoverService } from './discover/service';
+import { TripDiscoveryService } from './discover/trip-discovery';
+import { EventPublisher } from './events';
 import { OperatorService } from './operator';
 import { ReplicaClient } from './replica-client';
 import { SimulatorService } from './simulator';
 import { SyncService } from './sync';
+import { TouristSitesService } from './tourist-sites';
+import { TravelReadinessService } from './travel-readiness';
 import { TripService } from './trips/service';
+import { VoiceSessionService } from './voice/session';
 
 const DEFAULT_PUBLIC_APP_ORIGIN = 'http://localhost:5173';
 
@@ -78,7 +82,10 @@ export async function buildServices(env: Env): Promise<AppServices> {
     events,
     orchestrator,
     trips: new TripService({ replica, events, config, env, writer, calendar }),
+    travelReadiness: new TravelReadinessService(env.AUTH_DB, config.amadeus),
+    touristSites: new TouristSitesService(config.geoapifyApiKey),
     discover: new DiscoverService(config),
+    tripDiscover: new TripDiscoveryService(config),
     sync: new SyncService({ replica, events, orchestrator }),
     operator: new OperatorService({ replica }),
     simulators: new SimulatorService({ replica, events, orchestrator }),
@@ -86,5 +93,6 @@ export async function buildServices(env: Env): Promise<AppServices> {
     payments: new PaymentService({ replica, events, config, orchestrator }),
     auth,
     calendar,
+    voice: new VoiceSessionService(config),
   };
 }

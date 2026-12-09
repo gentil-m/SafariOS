@@ -1,5 +1,11 @@
 # Runbook de démonstration — Safari OS
 
+> **Mise à jour du 9 décembre 2026 — statut actuel :** ce runbook décrit l'ancienne démo
+> locale `local-seed`; il ne prouve pas une connexion Workpeg. Le Peg recruteur ne contient
+> plus de seed ni de simulateur. Ne lancez jamais `demo-reset` ou les lignes de données
+> fictives dans le business Workpeg réel. La permission entrante et le Worker public ne sont
+> pas encore activés.
+>
 > **But de ce document.** Quelqu'un qui n'a jamais lancé ce projet doit pouvoir, en le lisant, mettre
 > les trois applications debout et jouer les 5 minutes devant un jury sans improviser.
 >
@@ -310,13 +316,14 @@ Ce que le script fait : il remplace les **22 tables** par le contenu de `seed-da
 exécutions donnent le même état. Vérifié : après un trajet créé + un incident simulé (9 trajets, 4
 incidents, 24 ordres), un reset ramène à 8 / 3 / 5.
 
-Ce qu'il **ne peut pas** faire — à faire à la main dans le Peg, il l'imprime en clair :
+Ces anciennes étapes Peg ne sont **pas** à exécuter dans le business Workpeg recruteur :
 
 1. Admin → Setup → **Create the 22 tables** ;
-2. Admin → Setup → **Load demo data** ;
-3. Admin → Settings : `backend_url` = `http://127.0.0.1:8787`, `sync_token` = le secret du Worker ;
-4. Admin → Settings : `auto_apply_low_risk_orders = "true"` ;
-5. (mode `workpeg` seulement) Admin → Keys : une clé entrante par table.
+2. Ne chargez aucune donnée de démonstration ;
+3. N'enregistrez pas d'URL de service ou de secret dans la table Settings ;
+4. L'auto-application reste désactivée ; chaque ordre exige un clic explicite ;
+5. La permission `agent_writes` ne devient utilisable qu'après approbation Workpeg et
+   enregistrement du callback signé sur un Worker public.
 
 **Ce que le reset ne nettoie pas** (mesuré) : les **runs de l'orchestrateur**. Chaque Durable Object
 `OrchestratorDO` garde sa table `runs` (une instance par trajet), et aucune route HTTP ne la vide.
@@ -585,11 +592,12 @@ mesuré : tous les chauffeurs occupés, `find_free_driver` ne trouve personne, l
 **À faire :** `demo-reset`, puis vérifier que le trajet de Sarah est bien à 13 étapes. **Prévention :**
 toujours le même `--persist-to .wrangler/demo`, et supprimer ce dossier avant une démo importante.
 
-### 6.8 Le Peg affiche « no backend_url in the settings table »
+### 6.8 Le Peg n'affiche aucun touriste
 
-La table `settings` du Peg n'a pas été remplie, ou `backend_url` est vide (le seed le laisse vide).
-**À faire :** Admin → Settings → saisir `backend_url` et `sync_token`, puis « Check now ».
-**Prévention :** c'est l'étape 3 de la checklist du reset ; la faire à chaque fois.
+L'ancienne version Workpeg est rejetée et le Worker public/callback n'est pas provisionné.
+**À faire :** ne chargez pas de seed; faire approuver la nouvelle version, provisionner le
+Worker et la permission entrante, puis créer de vrais comptes touristes. Aucun secret ne doit
+être saisi dans Admin → Settings.
 
 ### 6.9 Le Peg refuse avec « lacks the inbound scope »
 
@@ -623,8 +631,8 @@ La cause la plus fréquente : **wrangler n'est pas lancé** (`npm run dev:api` d
       ~0,07 $ — le smoke ne fait que 3 runs, contre 4 pour un parcours joué à la main). Si ça échoue ici, ça échouera sur scène.
 - [ ] **4. Reset.** `pnpm --filter @safarios/scripts demo:reset` → `RESET OK`, 239 lignes.
 - [ ] **5. Les trois processus**, dans l'ordre du §2.4, et `/health` répond.
-- [ ] **6. Le Peg, à la main** : tables créées, demo data chargée, `backend_url` + `sync_token`,
-      `auto_apply_low_risk_orders = true`, « Check now » vert.
+- [ ] **6. Workpeg réel** : version approuvée/installée, tables créées, callback inbound actif,
+      backend public configuré, et uniquement des dossiers touristes réels.
 - [ ] **7. Un trajet de test** depuis l'app touriste, jusqu'au devis. Il doit apparaître en 60-75 s.
       Puis **reset** (le trajet de test ne doit pas rester).
 - [ ] **8. Un incident de test** (`flight-delay`) puis **reset**. Vérifier que l'incident se résout.
@@ -698,7 +706,7 @@ bout en bout. L'étape de révision est le seul élément du script qui échoue 
 |---|---|---|---|
 | 1 | Une écriture vers `api.workpeg.com` | Aucune donnée n'arrive dans les tables Workpeg | mode `local-seed`, ne pas montrer le Peg comme source de vérité |
 | 2 | Le Peg approuvé, ouvert, dans une vraie session | Pas de `--fake-cloud`, pas de Workpeg AI | montrer le Peg en `ui serve` (page seule) et le dire |
-| 3 | Le scope `inbound` octroyé | `create_inbound_key` → 403 | idem 1 |
+| 3 | La permission `agent_writes` et le callback Workpeg approuvés | La clé du grant n'arrive pas au Worker | Aucun envoi vers Workpeg; ne pas créer/copier de clé manuellement |
 | 4 | Les trois applications ensemble, une seule fois | Interférences inconnues (CORS, ports, sessions) | les répéter **au moins une fois** avant le 11 déc. |
 | 5 | `DATA_MODE=workpeg` de bout en bout | Réplica vide → aucun devis (mesuré : `quote: null`, `reason: pending`) | **le reset remplit le réplica par snapshot**, ce qui rend ce mode utilisable sans Peg ; mesuré : devis v1 à 5 889,38 $ après seed par snapshot |
 | 6 | Flutterwave sandbox | Paiement réel indisponible | simulateur (`PAYMENT_PROVIDER=simulator`, valeur par défaut) |

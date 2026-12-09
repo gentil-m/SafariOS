@@ -7,10 +7,10 @@
  *  - **failure**: the tourist is told nothing was charged and can try again.
  */
 
-import { asCents, demoCardPaymentDetails } from '@safarios/shared';
+import { asCents } from '@safarios/shared';
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   apiErrorBody,
   buildAgentLogsResponse,
@@ -18,6 +18,7 @@ import {
   buildQuoteView,
   buildTripView,
   installFetchMock,
+  PAYMENT_REF,
   resetFetchMock,
   TRIP_REF,
 } from '../test/fixtures';
@@ -26,22 +27,6 @@ import { PayPage } from './pay';
 
 const acceptedTrip = () =>
   buildTripView({ status: 'accepted', quote: buildQuoteView({ status: 'accepted' }) });
-
-async function fillCardForm(
-  user: ReturnType<typeof userEvent.setup>,
-): Promise<ReturnType<typeof demoCardPaymentDetails>> {
-  const card = demoCardPaymentDetails();
-  await user.click(await screen.findByRole('radio', { name: /^Card/ }));
-  await user.type(screen.getByLabelText('Name on card'), card.cardholderName);
-  await user.type(screen.getByLabelText('Card number'), '4242424242424242');
-  await user.type(screen.getByLabelText('Expiry'), `${card.expMonth}${card.expYear}`);
-  await user.type(screen.getByLabelText('Security code (CVC)'), '123');
-  await user.type(screen.getByLabelText('Street address'), card.billing.street);
-  await user.type(screen.getByLabelText('City'), card.billing.city);
-  await user.type(screen.getByLabelText('Postal code'), card.billing.postal);
-  await user.type(screen.getByLabelText('Country'), card.billing.country);
-  return card;
-}
 
 const BASE_ROUTES = [
   {
@@ -98,13 +83,14 @@ describe('PayPage', () => {
         method: 'POST',
         path: `/api/trips/${TRIP_REF}/payments`,
         respond: () => {
-          // The simulator confirms a few seconds later, not in the same tick: the pending state
-          // must be visible first, and the settled state must arrive as data.
-          setTimeout(() => {
-            paid = true;
-          }, 300);
+          // Keep the trip pending until the UI has rendered its waiting state.
           return { status: 201, json: buildCreatePaymentResponse() };
         },
+      },
+      {
+        method: 'GET',
+        path: `/api/trips/${TRIP_REF}/payments/${PAYMENT_REF}`,
+        respond: () => ({ json: buildCreatePaymentResponse() }),
       },
       ...BASE_ROUTES,
     ]);
@@ -115,7 +101,8 @@ describe('PayPage', () => {
     await user.click(screen.getByRole('button', { name: 'Pay $1,766.81' }));
 
     // The pending state explains itself instead of looking like an error.
-    expect(await screen.findByText('The simulator is confirming the payment…')).toBeInTheDocument();
+    expect(await screen.findByText('Confirming your payment…')).toBeInTheDocument();
+    paid = true;
     // Then the settlement arrives as data (the 2 s settle poll), and the page changes on its own.
     expect(
       await screen.findByText('Deposit received — your trip is confirmed', undefined, {
@@ -129,7 +116,7 @@ describe('PayPage', () => {
     resetFetchMock();
   }, 20_000);
 
-  it('blocks a card payment until the form is complete', async () => {
+  it('sends card entry to the hosted checkout without collecting card data in Safari OS', async () => {
     const mock = installFetchMock([
       { method: 'GET', path: `/api/trips/${TRIP_REF}`, respond: () => ({ json: acceptedTrip() }) },
       ...BASE_ROUTES,
@@ -138,15 +125,15 @@ describe('PayPage', () => {
     renderWithProviders(<PayPage />, { route: '/pay' });
 
     await user.click(await screen.findByRole('radio', { name: /^Card/ }));
-    await user.click(screen.getByRole('button', { name: 'Pay $1,766.81' }));
-
-    expect(await screen.findByText(/name as it appears on the card/i)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/enter your card details only on saspay’s secure hosted checkout/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText('Card number')).not.toBeInTheDocument();
     expect(mock.callsTo('/payments')).toHaveLength(0);
     resetFetchMock();
   });
 
-  it('opens the Flutterwave checkout and keeps waiting for the provider', async () => {
-    const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
+  it('offers the SasPay hosted checkout and keeps checking the verified status', async () => {
     const mock = installFetchMock([
       { method: 'GET', path: `/api/trips/${TRIP_REF}`, respond: () => ({ json: acceptedTrip() }) },
       {
@@ -155,10 +142,24 @@ describe('PayPage', () => {
         respond: () => ({
           status: 201,
           json: buildCreatePaymentResponse({
+            status: 'pending',
             method: 'card',
             simulated: false,
-            provider: 'flutterwave',
-            checkoutUrl: 'https://checkout.flutterwave.example/pay/abc',
+            provider: 'saspay',
+            checkoutUrl: 'https://pay.saspay.me/checkout/abc',
+          }),
+        }),
+      },
+      {
+        method: 'GET',
+        path: `/api/trips/${TRIP_REF}/payments/${PAYMENT_REF}`,
+        respond: () => ({
+          json: buildCreatePaymentResponse({
+            status: 'pending',
+            method: 'card',
+            simulated: false,
+            provider: 'saspay',
+            checkoutUrl: 'https://pay.saspay.me/checkout/abc',
           }),
         }),
       },
@@ -168,21 +169,14 @@ describe('PayPage', () => {
     renderWithProviders(<PayPage />, { route: '/pay' });
 
     expect(await screen.findByText('$1,766.81')).toBeInTheDocument();
-    const card = await fillCardForm(user);
+    await user.click(await screen.findByRole('radio', { name: /^Card/ }));
     await user.click(screen.getByRole('button', { name: 'Pay $1,766.81' }));
 
-    expect(await screen.findByText('Waiting for the payment provider…')).toBeInTheDocument();
-    expect(screen.getByText(/•••• •••• •••• 4242/)).toBeInTheDocument();
-    expect(openSpy).toHaveBeenCalledWith(
-      'https://checkout.flutterwave.example/pay/abc',
-      '_blank',
-      'noopener',
-    );
-    // Never the raw provider payload.
-    expect(screen.queryByText(/flutterwave\.example/)).not.toBeInTheDocument();
+    expect(
+      await screen.findByRole('link', { name: 'Continue to secure checkout' }),
+    ).toHaveAttribute('href', 'https://pay.saspay.me/checkout/abc');
     const [call] = mock.callsTo('/payments');
-    expect(call?.body).toEqual({ method: 'card', card });
-    openSpy.mockRestore();
+    expect(call?.body).toEqual({ method: 'card' });
     resetFetchMock();
   }, 20_000);
 

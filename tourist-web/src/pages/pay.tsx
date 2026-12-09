@@ -1,25 +1,22 @@
 /**
  * Pay — the deposit (§B.4).
  *
- * Two payment paths exist in the contract and both are first-class here:
+ * The simulator and hosted-provider paths are both first-class here:
  *
  *  - **simulated** (`simulated: true`): the built-in simulator confirms on its own after a few
  *    seconds. That is the demo path, so it gets a proper waiting state with progress — not an
  *    error, and never a raw provider payload on screen.
- *  - **Flutterwave** (`simulated: false` with a `checkoutUrl`): we send the tourist to the hosted
- *    checkout and wait for the webhook to settle it. The page keeps polling the trip view so it
- *    flips to "paid" without asking the tourist to come back to a stale tab.
+ *  - **Hosted checkout** (`simulated: false` with a `checkoutUrl`): card details are entered on the
+ *    provider's page, and the page polls the server-verified payment state after the tourist returns.
  *
- * There is no `GET /payments/:ref` in the contract (§11), so settlement is observed through the
- * trip's own status plus the `payment_updated` realtime event, which invalidates the trip query.
- * Until the trip reaches `confirmed`, this page polls slowly as a belt-and-braces fallback.
+ * A redirect is not proof of payment. The payment-status endpoint re-verifies with the provider;
+ * successful verification settles the invoice and trip on the server.
  */
 
 import type { Cents, CreatePaymentResponse, PaymentMethod, QuoteView } from '@safarios/shared';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router';
-import { PaymentCardForm, PaymentCardMaskedSummary } from '../components/payment-card-form';
+import { Link, useNavigate, useSearchParams } from 'react-router';
 import { TripError, TripLoading } from '../components/trip-load-fallback';
 import {
   Banner,
@@ -31,18 +28,10 @@ import {
   SectionTitle,
   TextInput,
 } from '../components/ui';
-import { useCreatePayment, useTripQuery } from '../hooks/use-trip-queries';
+import { useCreatePayment, usePaymentStatusQuery, useTripQuery } from '../hooks/use-trip-queries';
 import { isApiError } from '../lib/api';
 import { money, TRIP_STATUS_LABELS } from '../lib/format';
 import { queryKeys } from '../lib/query-keys';
-import {
-  buildCardCreatePaymentBody,
-  demoCardPaymentForm,
-  emptyCardPaymentForm,
-  type CardPaymentField,
-  type CardPaymentFieldErrors,
-  type CardPaymentFormValues,
-} from '../lib/card-payment';
 import { useTripSession } from '../lib/trip-session-context';
 
 /** The simulator confirms in a few seconds; poll gently until the trip settles. */
@@ -103,15 +92,13 @@ export function PayPage() {
   const trip = useTripQuery();
   const createPayment = useCreatePayment();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const returnedPaymentRef = searchParams.get('paymentRef');
+  const paymentStatus = usePaymentStatusQuery(returnedPaymentRef);
 
   const [method, setMethod] = useState<PayMethod>('momo');
   const [phone, setPhone] = useState('');
   const [phoneError, setPhoneError] = useState<string | null>(null);
-  const [cardForm, setCardForm] = useState<CardPaymentFormValues>(() =>
-    import.meta.env.DEV ? demoCardPaymentForm() : emptyCardPaymentForm(),
-  );
-  const [cardErrors, setCardErrors] = useState<CardPaymentFieldErrors>({});
-  const [cardLast4, setCardLast4] = useState<string | null>(null);
   const [payment, setPayment] = useState<CreatePaymentResponse | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [startedAt, setStartedAt] = useState<number | null>(null);
@@ -119,17 +106,28 @@ export function PayPage() {
   const tripRef = session?.tripRef ?? null;
 
   const tripStatus = trip.data?.status ?? null;
+  const activePayment = paymentStatus.data ?? payment;
   const settled =
-    tripStatus === 'confirmed' || tripStatus === 'in_progress' || tripStatus === 'completed';
+    activePayment?.status === 'succeeded' ||
+    tripStatus === 'confirmed' ||
+    tripStatus === 'in_progress' ||
+    tripStatus === 'completed';
 
-  useSettlePolling(payment !== null, settled, tripRef);
+  useSettlePolling(activePayment?.status === 'pending', settled, tripRef);
 
   // A quiet second counter, so "waiting for the network" never looks like a frozen page.
   useEffect(() => {
-    if (payment === null || settled || startedAt === null) return;
+    if (
+      activePayment === null ||
+      activePayment.status !== 'pending' ||
+      settled ||
+      startedAt === null
+    ) {
+      return;
+    }
     const timer = setInterval(() => setElapsed(Date.now() - startedAt), 500);
     return () => clearInterval(timer);
-  }, [payment, settled, startedAt]);
+  }, [activePayment, settled, startedAt]);
 
   if (session === null) {
     return (
@@ -144,56 +142,43 @@ export function PayPage() {
 
   if (trip.isPending) return <TripLoading label="Loading your deposit…" />;
   if (trip.isError) return <TripError query={trip} title="We could not load the payment page" />;
+  if (returnedPaymentRef !== null && paymentStatus.isPending) {
+    return <TripLoading label="Checking your payment with SasPay…" />;
+  }
+  if (returnedPaymentRef !== null && paymentStatus.isError && payment === null) {
+    return (
+      <Banner tone="warning" title="We could not verify the payment yet">
+        No new payment will be started automatically. Refresh this page to ask SasPay for the latest
+        status.
+      </Banner>
+    );
+  }
 
   const quote = trip.data.quote;
-  const stage = resolveStage({ settled, payment, quote });
-
-  function updateCardField(key: CardPaymentField, value: string): void {
-    setCardForm((current) => ({ ...current, [key]: value }));
-    setCardErrors((current) => {
-      if (current[key] === undefined) return current;
-      const next = { ...current };
-      delete next[key];
-      return next;
-    });
-  }
+  const stage = resolveStage({ settled, payment: activePayment, quote });
 
   async function handlePay(): Promise<void> {
     setFailure(null);
     setPhoneError(null);
-    setCardErrors({});
     if (method === 'momo' && phone.trim().length < 6) {
       setPhoneError('Enter the Mobile Money number, including the country code.');
       return;
     }
-    let paymentBody: Parameters<typeof createPayment.mutateAsync>[0];
-    if (method === 'card') {
-      const built = buildCardCreatePaymentBody(cardForm);
-      if (!built.ok) {
-        setCardErrors(built.errors);
-        return;
-      }
-      paymentBody = built.body;
-    } else {
-      paymentBody = { method: 'momo', phone: phone.trim() };
-    }
+    const paymentBody =
+      method === 'momo'
+        ? { method: 'momo' as const, phone: phone.trim() }
+        : { method: 'card' as const };
     try {
       const response = await createPayment.mutateAsync(paymentBody);
-      if (method === 'card' && paymentBody.method === 'card' && paymentBody.card !== undefined) {
-        setCardLast4(paymentBody.card.last4);
-        setCardForm(import.meta.env.DEV ? demoCardPaymentForm() : emptyCardPaymentForm());
-      }
       setPayment(response);
       setStartedAt(Date.now());
       setElapsed(0);
-      // Flutterwave: hand over to the hosted checkout. The tab is left open on purpose so the
-      // tourist can come back; the webhook settles the payment either way.
-      if (response.checkoutUrl !== null) window.open(response.checkoutUrl, '_blank', 'noopener');
+      navigate(`/pay?paymentRef=${encodeURIComponent(response.paymentRef)}`, { replace: true });
     } catch (error) {
       setFailure(
         isApiError(error)
           ? error.message
-          : 'The payment could not be started. Nothing was charged — please try again.',
+          : 'We could not confirm whether checkout started. Check the payment status before trying again.',
       );
     }
   }
@@ -247,13 +232,12 @@ export function PayPage() {
         payment={stage.payment}
         elapsedMs={elapsed}
         depositCents={stage.payment.amountCents}
-        cardLast4={cardLast4}
         onRetry={() => {
           setPayment(null);
           setStartedAt(null);
-          setCardLast4(null);
+          navigate('/pay', { replace: true });
         }}
-        timedOut={elapsed > SETTLE_TIMEOUT_MS}
+        timedOut={stage.payment.status === 'pending' && elapsed > SETTLE_TIMEOUT_MS}
       />
     );
   }
@@ -294,9 +278,6 @@ export function PayPage() {
           setPhone(value);
           setPhoneError(null);
         }}
-        cardForm={cardForm}
-        cardErrors={cardErrors}
-        onCardFieldChange={updateCardField}
         submitting={createPayment.isPending}
         onSubmit={() => void handlePay()}
       />
@@ -313,9 +294,6 @@ function PaymentForm({
   phone,
   phoneError,
   onPhoneChange,
-  cardForm,
-  cardErrors,
-  onCardFieldChange,
   submitting,
   onSubmit,
 }: {
@@ -325,9 +303,6 @@ function PaymentForm({
   phone: string;
   phoneError: string | null;
   onPhoneChange: (value: string) => void;
-  cardForm: CardPaymentFormValues;
-  cardErrors: CardPaymentFieldErrors;
-  onCardFieldChange: (key: CardPaymentField, value: string) => void;
   submitting: boolean;
   onSubmit: () => void;
 }) {
@@ -376,22 +351,15 @@ function PaymentForm({
           )}
         </Field>
       ) : (
-        <PaymentCardForm
-          values={cardForm}
-          errors={cardErrors}
-          disabled={submitting}
-          onChange={onCardFieldChange}
-        />
+        <p className="rounded-xl bg-surface-muted p-3 text-sm text-ink-soft">
+          You’ll enter your card details only on SasPay’s secure hosted checkout. Safari OS never
+          receives or stores your card number or security code.
+        </p>
       )}
 
       <Button busy={submitting} onClick={onSubmit} className="w-full">
         {submitting ? 'Starting the payment…' : `Pay ${money(depositCents)}`}
       </Button>
-      <p className="text-xs text-ink-soft">
-        In this environment payments run on the Safari OS simulator (or Flutterwave test mode). No
-        real money moves. Only the last four digits and billing address are sent to the server —
-        never the full card number or CVC.
-      </p>
     </Card>
   );
 }
@@ -440,37 +408,37 @@ function PaymentPending({
   payment,
   elapsedMs,
   depositCents,
-  cardLast4,
   timedOut,
   onRetry,
 }: {
   payment: CreatePaymentResponse;
   elapsedMs: number;
   depositCents: Cents;
-  cardLast4: string | null;
   timedOut: boolean;
   onRetry: () => void;
 }) {
   const seconds = Math.max(0, Math.floor(elapsedMs / 1000));
   const simulated = payment.simulated;
+  const failed = payment.status === 'failed';
   return (
     <div className="flex flex-col gap-4">
       <header className="flex flex-col gap-1">
-        <h1 className="text-xl font-black tracking-tight">Confirming your deposit</h1>
+        <h1 className="text-xl font-black tracking-tight">
+          {failed ? 'Payment not completed' : 'Confirming your deposit'}
+        </h1>
         <p className="text-sm text-ink-soft">
           {money(depositCents)} · {payment.method === 'momo' ? 'Mobile Money' : 'Card'}
-          {payment.method === 'card' && cardLast4 !== null ? ` · •••• ${cardLast4}` : null}
         </p>
       </header>
 
-      {payment.method === 'card' && cardLast4 !== null ? (
-        <PaymentCardMaskedSummary last4={cardLast4} />
-      ) : null}
-
-      {timedOut ? (
+      {failed ? (
+        <Banner tone="error" title="SasPay did not confirm this payment">
+          Nothing was recorded as paid. You can try another payment method.
+        </Banner>
+      ) : timedOut ? (
         <Banner tone="warning" title="This is taking longer than usual">
-          Your payment is still pending; nothing has been lost. Check your phone for the prompt, or
-          start again — a duplicate charge is not possible while this one is pending.
+          Your payment is still pending; nothing has been lost. Do not start another payment while
+          SasPay is checking this one.
         </Banner>
       ) : (
         <Card className="flex flex-col gap-3" role="status" live="polite">
@@ -480,15 +448,13 @@ function PaymentPending({
               className="size-4 animate-spin rounded-full border-2 border-brand border-t-transparent"
             />
             <p className="font-semibold">
-              {simulated
-                ? 'The simulator is confirming the payment…'
-                : 'Waiting for the payment provider…'}
+              {simulated ? 'Confirming your payment…' : 'Waiting for the payment provider…'}
             </p>
           </div>
           <p className="text-sm text-ink-soft">
             {simulated
-              ? 'In this demo the built-in simulator approves the payment after a few seconds. You can stay on this page — it updates by itself.'
-              : 'If you completed the payment in the other tab, this page will notice within a couple of seconds. You can close it: the confirmation is also sent by email.'}
+              ? 'This can take a few seconds. Stay on this page — it updates automatically when the deposit is confirmed.'
+              : 'Complete the payment on SasPay’s secure page. This page checks the verified payment status automatically.'}
           </p>
           <p className="text-xs tabular-nums text-ink-soft">Waiting {String(seconds)}s…</p>
           <div className="h-1.5 overflow-hidden rounded-full bg-surface-muted">
@@ -501,10 +467,24 @@ function PaymentPending({
       )}
 
       <div className="flex flex-wrap items-center gap-3">
-        <Pill tone="accent">Pending · {payment.paymentRef.slice(0, 12)}…</Pill>
-        <Button variant="secondary" onClick={onRetry}>
-          Start a different payment
-        </Button>
+        <Pill tone={failed ? 'danger' : 'accent'}>
+          {failed ? 'Not paid' : 'Pending'} · {payment.paymentRef.slice(0, 12)}…
+        </Pill>
+        {payment.checkoutUrl === null || failed ? null : (
+          <a
+            href={payment.checkoutUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex min-h-11 items-center justify-center rounded-xl bg-brand px-4 font-semibold text-white hover:bg-brand-strong"
+          >
+            Continue to secure checkout
+          </a>
+        )}
+        {failed ? (
+          <Button variant="secondary" onClick={onRetry}>
+            Try another payment
+          </Button>
+        ) : null}
         <Link to="/live" className="text-sm font-semibold text-brand underline">
           Go to my trip
         </Link>

@@ -15,15 +15,12 @@ import {
   formatUsd,
   newInvoiceRef,
   newPaymentRef,
-  parseItinerary,
   readPricingSettings,
 } from '@safarios/shared';
 import { readTable } from '../../data/rows';
 import { loadCatalogue, loadTrip } from '../../domain/catalogue';
-import { describeItineraryProse } from '../planner';
 import {
   computeItineraryQuote,
-  explainQuoteDeterministically,
   type QuoteContext,
   routeNotOfferedMessage,
 } from '../../domain/quote';
@@ -36,6 +33,7 @@ import {
   createAgent,
   type LlmRunner,
 } from '../harness';
+import { describeItineraryProse } from '../planner';
 import { promptSource } from './prompt.generated';
 import { financeTools, storeQuoteVersion } from './tools';
 

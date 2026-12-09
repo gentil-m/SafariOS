@@ -291,11 +291,9 @@ describe('settings', () => {
     expect(settings.get('margin_pct')).toBe('15');
     expect(settings.get('tax_pct')).toBe('18');
     expect(settings.get('deposit_pct')).toBe('30');
-    expect(settings.get('auto_apply_low_risk_orders')).toBe('true');
+    expect(settings.get('auto_apply_low_risk_orders')).toBe('false');
     expect(settings.get('max_driving_minutes_per_day')).toBe('360');
     expect(settings.get('early_trek_before')).toBe('08:00');
-    expect(settings.get('backend_url')).toBe('');
-    expect(settings.get('sync_token')).toBe('');
   });
 });
 

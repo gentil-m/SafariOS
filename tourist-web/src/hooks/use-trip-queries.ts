@@ -12,6 +12,7 @@ import type {
   CreatePaymentResponse,
   TodayProgramme,
   TripRequestResponse,
+  TripRequestsResponse,
   TripView,
 } from '@safarios/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -19,8 +20,10 @@ import {
   acceptQuote,
   askAssistant,
   createPayment,
+  getPaymentStatus,
   getToday,
   getTrip,
+  getTripRequests,
   requestTrip,
   sendTripMessage,
 } from '../lib/api';
@@ -28,12 +31,12 @@ import { queryKeys } from '../lib/query-keys';
 import { useTripSession } from '../lib/trip-session-context';
 
 /** The trip view. `enabled` only when both ref and token are known. */
-export function useTripQuery() {
+export function useTripQuery(enabled = true) {
   const { session } = useTripSession();
   return useQuery<TripView>({
     queryKey: queryKeys.trip(session?.tripRef ?? 'none'),
     queryFn: ({ signal }) => getTrip(session?.tripRef ?? '', session?.tripToken ?? '', signal),
-    enabled: session !== null,
+    enabled: session !== null && enabled,
     // The realtime layer invalidates on events; a slow background refresh covers a dead socket
     // and a lost event, without ever flashing an empty screen (previous data is kept).
     refetchInterval: 30_000,
@@ -56,6 +59,16 @@ export function useTodayQuery() {
 export function useRequestTrip() {
   return useMutation<TripRequestResponse, unknown, Parameters<typeof requestTrip>[0]>({
     mutationFn: requestTrip,
+  });
+}
+
+/** Lists requests belonging to the signed-in tourist account. */
+export function useTripRequestsQuery(enabled = true) {
+  return useQuery<TripRequestsResponse>({
+    queryKey: queryKeys.tripRequests,
+    queryFn: ({ signal }) => getTripRequests(signal),
+    enabled,
+    refetchOnWindowFocus: true,
   });
 }
 
@@ -104,6 +117,20 @@ export function useCreatePayment() {
       if (session === null) return;
       void queryClient.invalidateQueries({ queryKey: queryKeys.trip(session.tripRef) });
     },
+  });
+}
+
+/** Rechecks a payment after SasPay sends the tourist back to the app. */
+export function usePaymentStatusQuery(paymentRef: string | null) {
+  const { session } = useTripSession();
+  return useQuery<CreatePaymentResponse>({
+    queryKey: queryKeys.payment(session?.tripRef ?? 'none', paymentRef ?? 'none'),
+    queryFn: ({ signal }) => {
+      if (session === null || paymentRef === null) throw new Error('No payment session');
+      return getPaymentStatus(session.tripRef, session.tripToken, paymentRef, signal);
+    },
+    enabled: session !== null && paymentRef !== null,
+    refetchInterval: (query) => (query.state.data?.status === 'pending' ? 2500 : false),
   });
 }
 

@@ -282,11 +282,10 @@ than the VAT rate are demo values by construction, not claims about the world.
 
 ```bash
 pnpm --filter seed-data validate   # schema + integrity report; exits 1 on any error
-pnpm gen                           # rewrite peg/safarios/ui/generated/seed.py
+pnpm gen                           # write seed-data/generated/seed.py (local-only)
 pnpm gen --check                   # exit 1 if the committed seed.py is stale (CI guard)
 pnpm --filter seed-data test       # 93 tests: contract, integrity, itineraries, faults, generator
 ```
 
-The generated Python is verified by a real `workpeg ui build` against a throwaway probe Peg in
-`/tmp` — see the handoff note. `--check` and the `committed file` test make a hand-edited or
-forgotten `seed.py` fail CI rather than the demo.
+The generated Python is local tooling only and is not included in the Workpeg package.
+`--check` and the `committed file` test make a hand-edited or forgotten `seed.py` fail CI.

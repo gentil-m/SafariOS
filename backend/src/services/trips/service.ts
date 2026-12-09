@@ -30,6 +30,7 @@ import {
   newStepRef,
   newTripRef,
   type PaymentMethod,
+  type PaymentRow,
   type QuoteRow,
   readRuntimeSettings,
   type TripRequestBody,
@@ -191,6 +192,54 @@ export class TripService {
     return { tripRef, tripToken: token, runId: run.runId };
   }
 
+  /**
+   * Adds a completed tourist account to the Peg CRM even when they have not requested a trip yet.
+   * The CRM stores contact details only; payment methods and companion/onboarding data stay in D1.
+   * Reusing the account ref and checking email make this safe to retry and avoid a second customer
+   * row when a trip request already created the same person.
+   */
+  async syncTouristCustomer(user: {
+    accountRef: string;
+    email: string;
+    fullName: string;
+    country: string;
+    phone: string | null;
+    createdAt: string;
+    onboardingCompleted: boolean;
+  }): Promise<void> {
+    if (!user.onboardingCompleted) return;
+
+    try {
+      await this.replica.ensureSeed();
+      const existing = await this.replica.rows('customers', {
+        filter: { email: user.email },
+        limit: 1,
+      });
+      if (existing[0] !== undefined) return;
+
+      const now = nowIso();
+      await this.appendRow<CustomerRow>('customers', {
+        ref: user.accountRef,
+        created_at: user.createdAt,
+        updated_at: now,
+        source: 'tourist',
+        name: user.fullName,
+        email: user.email,
+        phone: user.phone,
+        country: user.country,
+        preferences: null,
+        notes: null,
+        first_source: 'web',
+      });
+    } catch (error) {
+      // CRM mirroring must not prevent a tourist from signing in or finishing onboarding.
+      this.logger.log('warn', 'syncing tourist account to CRM failed', {
+        accountRef: user.accountRef,
+        message: error instanceof Error ? error.message : 'unknown error',
+      });
+    }
+  }
+
   private async upsertCustomer(body: TripRequestBody, now: string): Promise<CustomerRow> {
     const existing = await this.replica.rows('customers', {
       filter: { email: body.customer.email },
@@ -255,6 +304,49 @@ export class TripService {
     return buildTripView(await this.projectionInput(trip));
   }
 
+  /**
+   * Lists only trip files attached to the authenticated account's customer record. Older
+   * requests may predate account/CRM linking, so match the verified account email as well.
+   */
+  async listRequestsForAccount(accountRef: string, email: string) {
+    const normalisedEmail = email.trim().toLowerCase();
+    const accountCustomer = await this.replica.getRow('customers', accountRef);
+    const emailCustomers = await this.replica.rows('customers', { filter: { email } });
+    const customerRefs = new Set<string>();
+
+    for (const customer of [...emailCustomers, ...(accountCustomer === null ? [] : [accountCustomer])]) {
+      if (
+        typeof customer['ref'] === 'string' &&
+        typeof customer['email'] === 'string' &&
+        customer['email'].trim().toLowerCase() === normalisedEmail
+      ) {
+        customerRefs.add(customer['ref']);
+      }
+    }
+
+    if (customerRefs.size === 0) return [];
+
+    const tripRows = await Promise.all(
+      [...customerRefs].map((customerRef) =>
+        this.replica.rows('trips', {
+          filter: { customer_ref: customerRef },
+          orderBy: 'updated_at',
+        }),
+      ),
+    );
+    const uniqueTrips = new Map<string, Record<string, unknown>>();
+    for (const row of tripRows.flat()) {
+      if (typeof row['ref'] === 'string') uniqueTrips.set(row['ref'], row);
+    }
+
+    const newestFirst = [...uniqueTrips.values()]
+      .sort((left, right) => String(right['updated_at']).localeCompare(String(left['updated_at'])))
+      .slice(0, 100);
+    return Promise.all(
+      newestFirst.map(async (row) => buildTripView(await this.projectionInput(parseRow('trips', row)))),
+    );
+  }
+
   /** Gathers every row a projection needs, with one query per table. */
   async projectionInput(trip: TripRow): Promise<TripProjectionInput> {
     const [
@@ -267,6 +359,7 @@ export class TripService {
       accommodations,
       drivers,
       guides,
+      parks,
       locations,
       operator,
     ] = await Promise.all([
@@ -279,6 +372,7 @@ export class TripService {
       this.replica.rows('accommodations'),
       this.replica.rows('drivers'),
       this.replica.rows('guides'),
+      this.replica.rows('parks'),
       this.replica.rows('locations'),
       this.replica.rows('settings'),
     ]);
@@ -304,13 +398,53 @@ export class TripService {
       accommodations: accommodations.map((row) => parseRow('accommodations', row)),
       drivers: drivers.map((row) => parseRow('drivers', row)),
       guides: guides.map((row) => parseRow('guides', row)),
+      parks: parks.map((row) => parseRow('parks', row)),
       // Only what a refusal needs to name a place; the whole row is not part of the projection.
       locations: locations.map((row) => ({
         ref: String(row['ref'] ?? ''),
         name: String(row['name'] ?? ''),
         kind: String(row['kind'] ?? ''),
+        lat: typeof row['lat'] === 'number' ? row['lat'] : null,
+        lng: typeof row['lng'] === 'number' ? row['lng'] : null,
       })),
       operator: operatorFromSettings(operator),
+    };
+  }
+
+  /** Private-chat snapshot for Telegram's read-only status, itinerary, quote, and map commands. */
+  async telegramSnapshot(tripRef: string): Promise<{
+    view: ReturnType<typeof buildTripView>;
+    invoices: readonly { status: string; amountCents: Cents; dueDate: string }[];
+    payments: readonly { status: string; amountCents: Cents; method: string }[];
+    mapPoints: readonly { name: string; lat: number | null; lng: number | null }[];
+  } | null> {
+    const row = await this.replica.getRow('trips', tripRef);
+    if (row === null) return null;
+    const trip = parseRow('trips', row);
+    const input = await this.projectionInput(trip);
+    const [invoiceRows, paymentRows] = await Promise.all([
+      this.replica.rows('invoices', { filter: { trip_ref: tripRef } }),
+      this.replica.rows('payments', { filter: { trip_ref: tripRef } }),
+    ]);
+    return {
+      view: buildTripView(input),
+      invoices: invoiceRows.map((item) => {
+        const invoice = parseRow('invoices', item) as InvoiceRow;
+        return {
+          status: invoice.status,
+          amountCents: invoice.amount_usd,
+          dueDate: invoice.due_date,
+        };
+      }),
+      payments: paymentRows.map((item) => {
+        const payment = parseRow('payments', item) as PaymentRow;
+        return {
+          status: payment.status,
+          amountCents: payment.amount_usd,
+          method: payment.method,
+        };
+      }),
+      mapPoints: telegramMapPoints(input),
     };
   }
 
@@ -639,7 +773,7 @@ export class TripService {
     invoiceRef: string;
     amountCents: Cents;
     method: PaymentMethod;
-    provider: 'simulator' | 'flutterwave';
+    provider: 'simulator' | 'flutterwave' | 'saspay';
     providerTxRef: string | null;
     paymentRef?: string;
   }): Promise<{ ref: string }> {
@@ -684,9 +818,9 @@ export class TripService {
    * same stable `Idempotency-Key`, minus the "do I already have it locally" question, which the
    * caller has already answered.
    *
-   * The honest limit: a deployment in `workpeg` mode must still load the demo tables, mint one
-   * inbound key per table and grant the `inbound` scope, exactly as `docs/demo-runbook.md` lists —
-   * without them every push reports `no_key` in the log and the Peg shows nothing.
+   * A live deployment needs the owner-created Workpeg tables, an approved `agent_writes` grant,
+   * and the registered permission callback. Workpeg delivers grant keys server-to-server; the
+   * Worker confirms and encrypts them in KV. No demo rows or manually minted keys are used.
    */
   async appendRow<T>(
     table: Parameters<ReplicaClient['append']>[0],
@@ -811,6 +945,42 @@ export class TripService {
 /* ------------------------------------------------------------------------- */
 /* Pure helpers                                                              */
 /* ------------------------------------------------------------------------- */
+
+function telegramMapPoints(
+  input: TripProjectionInput,
+): { name: string; lat: number | null; lng: number | null }[] {
+  const refsOrNames: string[] = [];
+  const add = (value: string | null | undefined) => {
+    const place = value?.trim() ?? '';
+    if (place !== '' && !refsOrNames.includes(place)) refsOrNames.push(place);
+  };
+  for (const step of input.steps) {
+    if (step.kind === 'transfer') {
+      const route = input.trajets.find((item) => item.ref === step.trajet_ref);
+      if (route !== undefined) {
+        add(route.depart);
+        add(route.arrivee);
+      }
+    } else if (step.kind === 'activity') {
+      const activity = input.activities.find((item) => item.ref === step.activity_ref);
+      const park = input.parks?.find((item) => item.ref === activity?.park_ref);
+      add(activity?.location_ref ?? park?.location_ref);
+    } else {
+      add(input.accommodations.find((item) => item.ref === step.accommodation_ref)?.location_ref);
+    }
+  }
+  const locations = input.locations;
+  return refsOrNames.slice(0, 10).map((value) => {
+    const location =
+      locations.find((item) => item.ref === value) ??
+      locations.find((item) => item.name.trim().toLowerCase() === value.trim().toLowerCase());
+    return {
+      name: location?.name ?? value,
+      lat: location?.lat ?? null,
+      lng: location?.lng ?? null,
+    };
+  });
+}
 
 /** A short, human title from the tourist's own words (never invented content). */
 function deriveTitle(text: string): string {

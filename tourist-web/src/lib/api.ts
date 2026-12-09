@@ -32,14 +32,27 @@ import {
   type DiscoverResponse,
   discoverResponseSchema,
   type TodayProgramme,
+  type TouristSitesSearchRequest,
+  type TouristSitesSearchResponse,
+  type TravelReadinessRequest,
+  type TravelReadinessResponse,
   type TripMessageResponse,
   type TripRequestBody,
   type TripRequestResponse,
+  type TripRequestsResponse,
   type TripView,
   todayProgrammeSchema,
+  touristSitesSearchResponseSchema,
+  travelReadinessResponseSchema,
   tripMessageResponseSchema,
   tripRequestResponseSchema,
+  tripRequestsResponseSchema,
   tripViewSchema,
+  type VoiceLanguage,
+  type VoiceSessionResponse,
+  type VoiceStatusResponse,
+  voiceSessionResponseSchema,
+  voiceStatusResponseSchema,
 } from '@safarios/shared';
 import { loadAuthToken } from './auth-session';
 import { API_BASE_URL } from './config';
@@ -207,13 +220,95 @@ export async function request<T>(
 /* ------------------------------------------------------------------------- */
 
 /** `POST /api/discover` → map, photos, facts and a spoken reply. No trip is created. */
-export function discoverPlace(body: DiscoverRequest): Promise<DiscoverResponse> {
-  return request({ method: 'POST', path: '/api/discover', body }, discoverResponseSchema);
+export function discoverPlace(
+  body: DiscoverRequest,
+  signal?: AbortSignal,
+): Promise<DiscoverResponse> {
+  return request(
+    { method: 'POST', path: '/api/discover', body, ...(signal === undefined ? {} : { signal }) },
+    discoverResponseSchema,
+  );
+}
+
+/** `POST /api/travel-readiness` → search-only flight offers plus official Rwanda visa checks. */
+export function searchTravelReadiness(
+  body: TravelReadinessRequest,
+  signal?: AbortSignal,
+): Promise<TravelReadinessResponse> {
+  return request(
+    {
+      method: 'POST',
+      path: '/api/travel-readiness',
+      body,
+      ...(signal === undefined ? {} : { signal }),
+    },
+    travelReadinessResponseSchema,
+  );
+}
+
+/** `POST /api/trips/discover` → Bedrock-led place resolution and sourced Commons photos. */
+export function discoverTripPlace(
+  body: DiscoverRequest,
+  signal?: AbortSignal,
+): Promise<DiscoverResponse> {
+  return request(
+    {
+      method: 'POST',
+      path: '/api/trips/discover',
+      body,
+      ...(signal === undefined ? {} : { signal }),
+    },
+    discoverResponseSchema,
+  );
+}
+
+/** `POST /api/tourist-sites/search` → Geoapify site results and sourced travel context. */
+export function searchTouristSites(
+  body: TouristSitesSearchRequest,
+  signal?: AbortSignal,
+): Promise<TouristSitesSearchResponse> {
+  return request(
+    {
+      method: 'POST',
+      path: '/api/tourist-sites/search',
+      body,
+      ...(signal === undefined ? {} : { signal }),
+    },
+    touristSitesSearchResponseSchema,
+  );
+}
+
+/** `GET /api/voice/status` → whether a configured Nova Sonic gateway can accept a call. */
+export function getVoiceStatus(signal?: AbortSignal): Promise<VoiceStatusResponse> {
+  return request(
+    {
+      method: 'GET',
+      path: '/api/voice/status',
+      ...(signal === undefined ? {} : { signal }),
+    },
+    voiceStatusResponseSchema,
+  );
+}
+
+/** `POST /api/voice/session` → a short-lived, signed gateway URL for one call. */
+export function createVoiceSession(language: VoiceLanguage): Promise<VoiceSessionResponse> {
+  return request(
+    { method: 'POST', path: '/api/voice/session', body: { language } },
+    voiceSessionResponseSchema,
+  );
 }
 
 /** `POST /api/trips/request` → the trip ref and the token that unlocks it. */
 export function requestTrip(body: TripRequestBody): Promise<TripRequestResponse> {
   return request({ method: 'POST', path: '/api/trips/request', body }, tripRequestResponseSchema);
+}
+
+/** `GET /api/trips/requests` → this authenticated tourist's requests and live statuses. */
+export function getTripRequests(signal?: AbortSignal): Promise<TripRequestsResponse> {
+  return request(
+    { method: 'GET', path: '/api/trips/requests', ...(signal === undefined ? {} : { signal }) },
+    tripRequestsResponseSchema,
+  );
 }
 
 /** `GET /api/trips/:ref` → the whole trip view the Quote and MyTrip pages render. */
@@ -283,6 +378,24 @@ export function createPayment(
       path: `/api/trips/${encodeURIComponent(tripRef)}/payments`,
       tripToken,
       body,
+    },
+    createPaymentResponseSchema,
+  );
+}
+
+/** `GET /api/trips/:ref/payments/:paymentRef` → server-verified payment state. */
+export function getPaymentStatus(
+  tripRef: string,
+  tripToken: string,
+  paymentRef: string,
+  signal?: AbortSignal,
+): Promise<CreatePaymentResponse> {
+  return request(
+    {
+      method: 'GET',
+      path: `/api/trips/${encodeURIComponent(tripRef)}/payments/${encodeURIComponent(paymentRef)}`,
+      tripToken,
+      ...(signal === undefined ? {} : { signal }),
     },
     createPaymentResponseSchema,
   );

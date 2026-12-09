@@ -26,6 +26,7 @@ export const API_ERROR_CODES = [
   'budget_exceeded',
   'payment_failed',
   'upstream_error',
+  'service_unavailable',
   'internal_error',
 ] as const;
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
@@ -77,6 +78,7 @@ export const API_ERROR_STATUS: Record<ApiErrorCode, number> = {
   budget_exceeded: 422,
   payment_failed: 402,
   upstream_error: 502,
+  service_unavailable: 503,
   internal_error: 500,
 };
 

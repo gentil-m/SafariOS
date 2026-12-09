@@ -20,7 +20,6 @@
  */
 
 import { env, runDurableObjectAlarm } from 'cloudflare:test';
-import { formatUsd } from '@safarios/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { setScriptedLlm } from '../src/agents/test-seams';
 import { apiJson, orchestratorStub, replicaRows, resetReplica, syncHeaders } from './helpers';
@@ -331,9 +330,8 @@ describe('the demo, end to end, with the model scripted at the fetch boundary', 
     // and Finance prices that itinerary (never the model's words).
     const revisionLogs = await actionLog(response.body.runId);
     const priced = revisionLogs.find((entry) => entry.tool === 'compute_quote');
-    const pricedTotal = (
-      priced?.output as { output?: { totalCents?: number | null } } | undefined
-    )?.output?.totalCents;
+    const pricedTotal = (priced?.output as { output?: { totalCents?: number | null } } | undefined)
+      ?.output?.totalCents;
     expect(pricedTotal).not.toBeNull();
     expect(pricedTotal).toBeLessThan(v1QuoteTotalCents);
     expect(view.body.quote?.totalCents).toBe(pricedTotal);

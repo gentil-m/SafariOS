@@ -16,13 +16,31 @@ import {
   resetConnectionState,
   subscribeConnection,
 } from '../lib/connection';
-import { dateRange, longDay, money, shortDay, timeOfDay, timeRange } from '../lib/format';
+import {
+  dateRange,
+  longDay,
+  money,
+  shortDay,
+  timeOfDay,
+  timeRange,
+  touristFacingLabel,
+} from '../lib/format';
 import { clearTripSession, loadTripSession, saveTripSession } from '../lib/session';
-import { TRIP_REF, TRIP_TOKEN } from '../test/fixtures';
+import { SEED_CATALOGUE_TRIP_REF, TRIP_REF, TRIP_TOKEN } from '../test/fixtures';
 
 afterEach(() => {
   resetConnectionState();
   vi.restoreAllMocks();
+});
+
+describe('touristFacingLabel', () => {
+  it('hides raw location refs and demo markers', () => {
+    expect(touristFacingLabel('Akagera Plains Lodge (demo)')).toBe('Akagera Plains Lodge');
+    expect(touristFacingLabel('loc_01M3TC5HZ80000000000000001')).toBe('Place to confirm');
+    expect(
+      touristFacingLabel('loc_01M3TC5HZ80000000000000001 → loc_01M3TC5RT00000000000000008'),
+    ).toBe('Place to confirm → Place to confirm');
+  });
 });
 
 describe('money', () => {
@@ -58,11 +76,30 @@ describe('dates', () => {
 });
 
 describe('trip session', () => {
-  it('round-trips through localStorage', () => {
-    saveTripSession({ tripRef: TRIP_REF, tripToken: TRIP_TOKEN });
-    expect(loadTripSession()).toEqual({ tripRef: TRIP_REF, tripToken: TRIP_TOKEN });
+  it('drops seed catalogue trip refs from storage', () => {
+    saveTripSession({ tripRef: SEED_CATALOGUE_TRIP_REF, tripToken: TRIP_TOKEN });
+    expect(loadTripSession()).toBeNull();
+    expect(localStorage.getItem('safarios.trip')).toBeNull();
+  });
+
+  it('round-trips a client-owned session through localStorage', () => {
+    saveTripSession({ tripRef: TRIP_REF, tripToken: TRIP_TOKEN, clientOwned: true });
+    expect(loadTripSession()).toEqual({
+      tripRef: TRIP_REF,
+      tripToken: TRIP_TOKEN,
+      clientOwned: true,
+    });
     clearTripSession();
     expect(loadTripSession()).toBeNull();
+  });
+
+  it('clears legacy sessions that lack clientOwned on read', () => {
+    localStorage.setItem(
+      'safarios.trip',
+      JSON.stringify({ tripRef: TRIP_REF, tripToken: TRIP_TOKEN }),
+    );
+    expect(loadTripSession()).toBeNull();
+    expect(localStorage.getItem('safarios.trip')).toBeNull();
   });
 
   it('ignores a malformed or short token instead of poisoning every request', () => {

@@ -181,6 +181,15 @@ export interface LlmTurnFailure {
   /** HTTP status of the last attempt, when there was one. */
   readonly status: number | null;
   readonly usedFallbackModel: boolean;
+  /** Sanitized transport/provider metadata; never contains request or response bodies. */
+  readonly diagnostic?: {
+    readonly stage: 'fetch' | 'response_body';
+    readonly errorName?: string;
+    readonly causeName?: string;
+    readonly causeCode?: string;
+    readonly awsRequestId?: string;
+    readonly awsErrorCode?: string;
+  };
 }
 
 /* ------------------------------------------------------------------------- */
@@ -295,7 +304,7 @@ export class OpenRouterClient {
 
   constructor(options: OpenRouterClientOptions) {
     this.config = options.config;
-    this.fetchImpl = options.fetchImpl ?? (fetch as unknown as FetchLike);
+    this.fetchImpl = options.fetchImpl ?? ((url, init) => fetch(url, init));
     this.sleep = options.sleep ?? defaultSleep;
   }
 

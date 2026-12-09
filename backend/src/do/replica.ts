@@ -134,6 +134,8 @@ export class ReplicaDO implements DurableObject {
         return Response.json(await this.delta(await request.json()));
       case REPLICA_ROUTES.append:
         return Response.json(await this.append(await request.json()));
+      case REPLICA_ROUTES.reservePayment:
+        return Response.json(this.reservePayment(await request.json()));
       case REPLICA_ROUTES.remove:
         return Response.json(await this.remove(await request.json()));
       case REPLICA_ROUTES.get:
@@ -239,6 +241,50 @@ export class ReplicaDO implements DurableObject {
     this.upsert(alias, String(row['ref']), row, syncState, timestamp);
     this.markSync(alias, 'delta', this.countOf(alias));
     return { ok: true, row };
+  }
+
+  /**
+   * Atomically reserves the single pending payment attempt for an invoice.
+   *
+   * SasPay checkout-session creation has no provider idempotency header. Reserving inside this
+   * Durable Object before the network call prevents concurrent Worker requests from creating
+   * parallel hosted sessions for the same invoice.
+   */
+  reservePayment(payload: unknown): {
+    created: boolean;
+    row: Record<string, unknown>;
+  } {
+    if (!isRecord(payload)) throw new TypeError('reservePayment expects a body object.');
+    const timestamp = nowIsoSafe();
+    const row = normaliseRow('payments', payload['row'], timestamp);
+    if (row === null) throw new TypeError('reservePayment: row is not a valid payments row.');
+    const invoiceRef = row['invoice_ref'];
+    if (typeof invoiceRef !== 'string') {
+      throw new TypeError('reservePayment expects a payment invoice_ref.');
+    }
+
+    const records = this.sql
+      .exec<{ json: string }>('SELECT json FROM rows WHERE alias = ?', 'payments')
+      .toArray();
+    for (const record of records) {
+      let existing: unknown;
+      try {
+        existing = JSON.parse(record.json) as unknown;
+      } catch {
+        continue;
+      }
+      if (
+        isRecord(existing) &&
+        existing['invoice_ref'] === invoiceRef &&
+        existing['status'] === 'pending'
+      ) {
+        return { created: false, row: existing };
+      }
+    }
+
+    this.upsert('payments', String(row['ref']), row, 'pending', timestamp);
+    this.markSync('payments', 'delta', this.countOf('payments'));
+    return { created: true, row };
   }
 
   /** Removes a row (used when an order deletes one, or by the demo reset). */

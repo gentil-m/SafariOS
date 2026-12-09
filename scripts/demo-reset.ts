@@ -37,12 +37,9 @@
  *  - **It refuses to guess.** A non-zero `rejected` count, a stored count that differs from what was
  *    sent, or an unreachable backend each exits non-zero with the reason in plain words.
  *
- * What it deliberately does NOT do: anything inside the Peg. Loading the Peg's own copy of the demo
- * data, filling `backend_url` / `sync_token`, confirming `auto_apply_low_risk_orders` and (in
- * `workpeg` mode) minting inbound keys are operator actions in the Peg's own session. This process
- * has no Workpeg server key — the inbound keys it would need are exactly what R3 says it cannot
- * mint — so pretending to do them would be a lie printed to the person about to run the demo. It
- * prints them as a checklist instead.
+ * What it deliberately does NOT do: anything inside Workpeg. This is local demo tooling only;
+ * it must never seed the recruiter-facing Workpeg business or ask an operator to store backend
+ * credentials in the settings table. The Workpeg Peg package contains no demo loader.
  *
  * Never prints a secret. The sync token is read from `--token`, `SYNC_TOKEN`, `backend/.dev.vars` or
  * the repo `.env`, and only the *source* of it is ever echoed.
@@ -380,42 +377,22 @@ function usd(cents: number | null): string {
 /* ------------------------------------------------------------------------- */
 
 /**
- * What a human must still do, in the Peg, by hand.
- *
- * Printed on every run — including `--check` — because the person reading it is about to walk on
- * stage, and because this process genuinely cannot do any of it: it has no Workpeg credential, and
- * the Peg's session belongs to the browser.
+ * Workpeg activation is deliberately not part of this local demo-reset tool. Never seed or
+ * configure the recruiter-facing Workpeg business through this script.
  */
-function printPegChecklist(tables: ReadonlyMap<string, SeedTable>, dataMode: string): void {
-  const autoApply = seedSetting(tables.get('settings')?.rows ?? [], 'auto_apply_low_risk_orders');
+function printPegChecklist(dataMode: string): void {
   out('');
-  out('  ── IN THE PEG, BY HAND (this script cannot do any of it: no Workpeg credential) ──');
+  out('  ── WORKPEG: LIVE ACTIVATION STATUS ──');
   out('');
-  out('   1. Admin → Setup → "Create the 22 tables"   (idempotent; skips the ones that exist)');
-  out('   2. Admin → Setup → "Load demo data"         (upserts by ref; needs step 1 first)');
-  out('   3. Admin → Settings → Backend connection:');
-  out('        backend_url = the URL of this backend (e.g. http://127.0.0.1:8787)');
-  out('        sync_token  = the Worker secret SYNC_TOKEN (type it; nothing prints it)');
-  out(
-    '      Without these two the Agent log, Agent orders, Simulator and Inbox pages cannot reach',
-  );
-  out('      the backend and will say so — the seed ships both values empty.');
-  out(
-    `   4. Admin → Settings → auto_apply_low_risk_orders = "true"   (the seed says "${String(
-      autoApply,
-    )}", but the Peg holds its own copy of this row)`,
-  );
+  out('   This command changes only the local backend replica; it does not touch Workpeg.');
+  out('   Do not load demo seed rows into the recruiter-facing Workpeg business.');
+  out('   Backend credentials are not stored in Workpeg settings; auto-apply stays disabled.');
   if (dataMode === 'workpeg') {
     out('');
-    out('   5. WORKPEG DATA MODE ONLY — Admin → Keys: mint one inbound key per table');
-    out('      (trips, customers, quotes, bookings, invoices, payments, channel_messages,');
-    out('      incidents, agent_orders, agent_logs, trip_steps) and put them in the Worker');
-    out('      secret WORKPEG_INBOUND_KEYS. Needs the `inbound` scope granted to the business;');
-    out('      a 403 "lacks the inbound scope" means the grant is missing, not the code.');
-    out('      Revoke stale keys only AFTER the new ones are in the Worker secret.');
+    out('   Live writes require Workpeg to approve agent_writes and register the signed callback');
+    out('   on a deployed Worker before the operator grants that permission in the Peg.');
   }
   out('');
-  out(`   Data mode reported by the backend: ${dataMode}`);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -516,7 +493,7 @@ function reportDrift(health: Health, seeds: ReadonlyMap<string, SeedTable>): nev
       : `  ${String(drift)} table(s) differ from the seed. Run without --check to restore.`,
   );
   printFacts(demoFacts(seeds));
-  printPegChecklist(seeds, health.dataMode);
+  printPegChecklist(health.dataMode);
   process.exit(EXIT_OK);
 }
 
@@ -746,7 +723,7 @@ async function main(): Promise<void> {
     )} orchestrator instance(s) cleared, no run left running.`,
   );
   printFacts(demoFacts(seeds));
-  printPegChecklist(seeds, after.body.dataMode);
+  printPegChecklist(after.body.dataMode);
   out('');
   out('[demo-reset] Next: the 30-minute pre-flight checklist in docs/demo-runbook.md.');
   process.exit(EXIT_OK);

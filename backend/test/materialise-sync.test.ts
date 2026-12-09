@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
 import type { Itinerary } from '@safarios/shared';
+import { describe, expect, it } from 'vitest';
 import { syncExistingStepsFromItinerary } from '../src/agents/materialise';
 
 describe('syncExistingStepsFromItinerary', () => {
@@ -38,10 +38,10 @@ describe('syncExistingStepsFromItinerary', () => {
       activityByRef: new Map(),
       accommodationByRef: new Map([['acc_budget', { ref: 'acc_budget', name: 'Budget' } as never]]),
       writer: {
-        appendRecord: async () => ({ deduplicated: false }),
+        appendRecord: async () => ({ ref: 'stp_created', deduplicated: false }),
         appendOrder: async (order) => {
           orders.push({ patch: order.patch });
-          return { deduplicated: false };
+          return { ref: 'ord_created', deduplicated: false };
         },
       },
       logger: { log: () => {} },

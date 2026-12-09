@@ -275,7 +275,7 @@ export const PAYMENT_METHODS = ['momo', 'card', 'cash', 'bank'] as const;
 export const paymentMethodSchema = z.enum(PAYMENT_METHODS);
 export type PaymentMethod = z.infer<typeof paymentMethodSchema>;
 
-export const PAYMENT_PROVIDERS = ['simulator', 'flutterwave', 'manual'] as const;
+export const PAYMENT_PROVIDERS = ['simulator', 'flutterwave', 'saspay', 'manual'] as const;
 export const paymentProviderSchema = z.enum(PAYMENT_PROVIDERS);
 export type PaymentProvider = z.infer<typeof paymentProviderSchema>;
 
@@ -1088,9 +1088,9 @@ export const agentLogsTable = defineTable({
 export type AgentLogRow = z.infer<typeof agentLogsTable.rowSchema>;
 
 /**
- * Key/value configuration. Values are strings: numbers, booleans and JSON are encoded
- * (e.g. `auto_apply_low_risk_orders = "true"`). Known keys are listed in
- * `SETTING_KEYS` and decoded by `../settings.ts`.
+ * Operator settings only. Service endpoints and credentials are runtime secrets and must
+ * never be stored in this staff-readable table. Values are strings; known keys are listed
+ * in `SETTING_KEYS` and decoded by `../settings.ts`.
  */
 export const settingsTable = defineTable({
   alias: 'settings',

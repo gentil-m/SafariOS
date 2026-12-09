@@ -5,24 +5,30 @@
   "type": "module",
   "description": "Safari OS backend: Hono on Cloudflare Workers + Durable Objects (replica, realtime hub, orchestrator)",
   "scripts": {
-    "dev": "wrangler dev --ip 127.0.0.1 --port 8787",
+    "dev": "wrangler dev --config wrangler.local.jsonc --ip 127.0.0.1 --port 8787",
     "deploy": "wrangler deploy",
     "gen:seed": "node scripts/gen-seed-index.mjs",
     "gen:templates": "node scripts/gen-templates.mjs",
     "gen": "node scripts/gen-seed-index.mjs && node scripts/gen-templates.mjs",
     "typecheck": "node scripts/gen-seed-index.mjs && node scripts/gen-templates.mjs && tsc -p tsconfig.json",
     "test": "node scripts/gen-seed-index.mjs && node scripts/gen-templates.mjs && vitest run",
+    "voice:dev": "node --env-file-if-exists=.dev.vars voice-gateway/server.mjs",
+    "test:voice": "node --test voice-gateway/*.test.mjs",
     "test:watch": "vitest",
     "dry-run": "wrangler deploy --dry-run --outdir dist"
   },
   "dependencies": {
+    "@aws-sdk/client-bedrock-runtime": "^3.1187.0",
+    "@aws-sdk/credential-provider-node": "^3.972.101",
     "@hono/zod-validator": "0.9.1",
     "@safarios/agents": "0.0.0",
     "@safarios/shared": "0.0.0",
+    "@smithy/node-http-handler": "^4.14.2",
     "aws4fetch": "^1.0.20",
     "hono": "4.13.19",
     "jose": "^6.1.0",
     "worker-mailer": "^1.3.1",
+    "ws": "^8.23.1",
     "zod": "4.6.7"
   },
   "devDependencies": {

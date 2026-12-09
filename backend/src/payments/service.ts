@@ -29,7 +29,8 @@ import { addDaysToDate, kigaliDateOf, nowIso } from '../lib/time';
 import type { EventPublisher } from '../services/events';
 import type { ReplicaClient } from '../services/replica-client';
 import { FlutterwavePaymentProvider } from './flutterwave';
-import type { ChargeResult, PaymentProvider, VerificationResult } from './provider';
+import type { ChargeResult, PaymentProvider, ProviderName, VerificationResult } from './provider';
+import { SasPayPaymentProvider } from './saspay';
 import { SIMULATED_CONFIRM_DELAY_MS, SimulatorPaymentProvider } from './simulator';
 
 export interface CreatePaymentInput {
@@ -45,7 +46,7 @@ export interface CreatePaymentOutput {
   readonly status: 'pending' | 'succeeded' | 'failed';
   readonly amountCents: Cents;
   readonly method: PaymentMethod;
-  readonly provider: 'simulator' | 'flutterwave' | 'manual';
+  readonly provider: ProviderName | 'manual';
   readonly checkoutUrl: string | null;
   readonly simulated: boolean;
 }
@@ -85,7 +86,7 @@ export class PaymentService {
   }
 
   /** Which provider this deployment uses. */
-  get providerName(): 'simulator' | 'flutterwave' {
+  get providerName(): ProviderName {
     return this.provider.name;
   }
 
@@ -107,6 +108,79 @@ export class PaymentService {
       });
     }
 
+    const now = nowIso();
+    const pendingRow: PaymentRow = {
+      ref: paymentRef,
+      created_at: now,
+      updated_at: now,
+      source: 'tourist',
+      trip_ref: input.trip.ref as PaymentRow['trip_ref'],
+      invoice_ref: input.invoice.ref as PaymentRow['invoice_ref'],
+      amount_usd: amountCents,
+      method: input.method,
+      provider: this.provider.name,
+      provider_tx_ref: null,
+      status: 'pending',
+    };
+    let reservation = await this.replica.reservePayment(
+      pendingRow as unknown as Record<string, unknown>,
+    );
+    if (!reservation.created) {
+      const existing = parseRow('payments', reservation.row);
+      if (existing.status === 'pending' && existing.provider === 'simulator') {
+        throw ApiError.conflict(
+          'A payment for this invoice is already being processed. Wait before trying again.',
+          { paymentRef: existing.ref },
+        );
+      }
+
+      const current =
+        existing.status === 'pending'
+          ? await this.confirmPayment({ paymentRef: existing.ref })
+          : { status: existing.status, payment: existing };
+      if (current.status === 'succeeded' && current.payment !== null) {
+        return {
+          paymentRef: current.payment.ref,
+          status: 'succeeded',
+          amountCents: current.payment.amount_usd as Cents,
+          method: current.payment.method,
+          provider: current.payment.provider as ProviderName,
+          checkoutUrl: null,
+          simulated: current.payment.provider === 'simulator',
+        };
+      }
+      if (current.status === 'pending' && current.payment !== null) {
+        const provider = this.providerFor(current.payment);
+        const checkoutUrl =
+          current.payment.provider_tx_ref === null
+            ? null
+            : ((await provider.getCheckoutUrl?.(current.payment.provider_tx_ref)) ?? null);
+        if (checkoutUrl !== null) {
+          return {
+            paymentRef: current.payment.ref,
+            status: 'pending',
+            amountCents: current.payment.amount_usd as Cents,
+            method: current.payment.method,
+            provider: current.payment.provider as ProviderName,
+            checkoutUrl,
+            simulated: false,
+          };
+        }
+        throw ApiError.conflict(
+          'A payment for this invoice is already being checked. Wait for its status before trying again.',
+          { paymentRef: current.payment.ref },
+        );
+      }
+
+      // The earlier attempt became terminal while we checked it. Try to reserve this request once.
+      reservation = await this.replica.reservePayment(
+        pendingRow as unknown as Record<string, unknown>,
+      );
+      if (!reservation.created) {
+        throw ApiError.conflict('Another payment attempt is already active for this invoice.');
+      }
+    }
+
     let charge: ChargeResult;
     try {
       charge = await this.provider.createCharge({
@@ -117,28 +191,19 @@ export class PaymentService {
         method: input.method,
         currency: 'USD',
         customer: input.customer,
-        redirectUrl: this.redirectUrl(input.trip.ref),
+        redirectUrl: this.redirectUrl(paymentRef),
       });
     } catch (error) {
-      // Nothing was charged: no row, so the tourist can retry cleanly.
+      // The session creation response may have been lost after the provider created it. Keep the
+      // pending row so a retry cannot silently create a second checkout session.
       throw error instanceof ApiError
         ? error
         : new ApiError('payment_failed', 'The payment provider could not start the charge.');
     }
 
-    const now = nowIso();
-    await this.replica.append('payments', {
-      ref: paymentRef,
-      created_at: now,
-      updated_at: now,
-      source: 'tourist',
-      trip_ref: input.trip.ref,
-      invoice_ref: input.invoice.ref,
-      amount_usd: amountCents,
-      method: input.method,
-      provider: charge.provider,
-      provider_tx_ref: charge.providerTxRef,
+    await this.updatePayment(pendingRow, {
       status: 'pending',
+      providerTxRef: charge.providerTxRef,
     });
 
     return {
@@ -162,16 +227,22 @@ export class PaymentService {
     providerTxRef?: string | undefined;
     /** Set only by the simulator path, which has nothing to verify remotely. */
     trusted?: boolean;
-  }): Promise<{ status: 'succeeded' | 'failed'; payment: PaymentRow | null }> {
+  }): Promise<{ status: 'pending' | 'succeeded' | 'failed'; payment: PaymentRow | null }> {
     const row = await this.replica.getRow('payments', input.paymentRef);
     if (row === null) throw ApiError.notFound('Payment not found.');
     const payment = parseRow('payments', row);
     if (payment.status === 'succeeded') {
       return { status: 'succeeded', payment };
     }
+    if (payment.status === 'failed') {
+      return { status: 'failed', payment };
+    }
 
     const verification = await this.verify(payment, input);
 
+    if (verification.status === 'pending') {
+      return { status: 'pending', payment };
+    }
     if (!verification.ok || verification.status !== 'succeeded') {
       await this.markFailed(payment, verification.reason);
       return { status: 'failed', payment: { ...payment, status: 'failed' } };
@@ -211,6 +282,33 @@ export class PaymentService {
     });
 
     return { status: 'succeeded', payment: confirmed };
+  }
+
+  /** Rechecks a pending payment and returns its current hosted checkout link, if any. */
+  async getPaymentStatus(paymentRef: string): Promise<CreatePaymentOutput> {
+    const row = await this.replica.getRow('payments', paymentRef);
+    if (row === null) throw ApiError.notFound('Payment not found.');
+    const storedPayment = parseRow('payments', row);
+    const result =
+      storedPayment.status === 'pending' && storedPayment.provider === 'simulator'
+        ? { status: 'pending' as const, payment: storedPayment }
+        : await this.confirmPayment({ paymentRef });
+    if (result.payment === null) throw ApiError.notFound('Payment not found.');
+    const payment = result.payment;
+    let checkoutUrl: string | null = null;
+    if (result.status === 'pending' && payment.provider_tx_ref !== null) {
+      const provider = this.providerFor(payment);
+      checkoutUrl = (await provider.getCheckoutUrl?.(payment.provider_tx_ref)) ?? null;
+    }
+    return {
+      paymentRef: payment.ref,
+      status: result.status,
+      amountCents: payment.amount_usd as Cents,
+      method: payment.method,
+      provider: payment.provider as ProviderName,
+      checkoutUrl,
+      simulated: payment.provider === 'simulator',
+    };
   }
 
   /** Records a failed payment (provider said no, or verification did not match). */
@@ -306,8 +404,19 @@ export class PaymentService {
         providerTxRef: payment.provider_tx_ref,
       };
     }
+    if (payment.provider_tx_ref === null) {
+      return {
+        ok: false,
+        status: 'pending',
+        reason: 'The provider has not returned a checkout reference yet.',
+        amountCents: null,
+        currency: null,
+        txRef: payment.ref,
+        providerTxRef: null,
+      };
+    }
     const reference = input.providerTxRef ?? payment.provider_tx_ref ?? payment.ref;
-    return this.provider.verify({
+    return this.providerFor(payment).verify({
       providerTxRef: reference,
       txRef: payment.ref,
       expectedAmountCents: payment.amount_usd as Cents,
@@ -379,15 +488,45 @@ export class PaymentService {
     });
   }
 
-  private redirectUrl(tripRef: string): string | undefined {
-    const base = this.config.publicBaseUrl;
+  private providerFor(payment: PaymentRow): PaymentProvider {
+    if (payment.provider === 'saspay') {
+      if (this.config.saspay === null) {
+        throw new ApiError(
+          'upstream_error',
+          'SASPAY_API_KEY is not configured on this deployment.',
+        );
+      }
+      return new SasPayPaymentProvider(this.config.saspay);
+    }
+    if (payment.provider === 'flutterwave') {
+      if (this.config.flutterwave === null) {
+        throw new ApiError('upstream_error', 'Flutterwave credentials are not configured.');
+      }
+      return new FlutterwavePaymentProvider(this.config.flutterwave);
+    }
+    if (payment.provider === 'simulator') return new SimulatorPaymentProvider();
+    throw ApiError.conflict('This payment method cannot be verified automatically.');
+  }
+
+  private redirectUrl(paymentRef: string): string | undefined {
+    const base = this.config.publicAppOrigin;
     if (base === null) return undefined;
-    return `${base.replace(/\/$/, '')}/api/trips/${tripRef}`;
+    try {
+      const url = new URL('/pay', base);
+      url.searchParams.set('paymentRef', paymentRef);
+      return url.toString();
+    } catch {
+      return undefined;
+    }
   }
 }
 
 /** Selects the provider from `PAYMENT_PROVIDER`, falling back to the simulator when unconfigured. */
 export function buildProvider(config: Config): PaymentProvider {
+  if (config.paymentProvider === 'saspay') {
+    if (config.saspay === null) return new UnconfiguredSasPayProvider();
+    return new SasPayPaymentProvider(config.saspay);
+  }
   if (config.paymentProvider === 'flutterwave') {
     if (config.flutterwave === null) {
       // A misconfigured deployment must not break the demo: the simulator is the documented
@@ -397,6 +536,32 @@ export function buildProvider(config: Config): PaymentProvider {
     return new FlutterwavePaymentProvider(config.flutterwave);
   }
   return new SimulatorPaymentProvider();
+}
+
+/** Fail closed: a missing SasPay key must never fall back to simulated successful payments. */
+class UnconfiguredSasPayProvider implements PaymentProvider {
+  readonly name = 'saspay' as const;
+  readonly simulated = false;
+
+  async createCharge(): Promise<ChargeResult> {
+    throw new ApiError('upstream_error', 'SASPAY_API_KEY is not configured on this deployment.');
+  }
+
+  async verify(): Promise<VerificationResult> {
+    return {
+      ok: false,
+      status: 'pending',
+      reason: 'SASPAY_API_KEY is not configured on this deployment.',
+      amountCents: null,
+      currency: null,
+      txRef: null,
+      providerTxRef: null,
+    };
+  }
+
+  verifyWebhookSignature(): { readonly ok: boolean; readonly reason: string | null } {
+    return { ok: false, reason: 'SASPAY_API_KEY is not configured on this deployment.' };
+  }
 }
 
 /**

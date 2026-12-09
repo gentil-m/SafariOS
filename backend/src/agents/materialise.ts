@@ -33,8 +33,8 @@ import {
   type ItineraryStep,
   newStepRef,
   parseItinerary,
-  stepRefSchema,
   type StepStatus,
+  stepRefSchema,
   type TrajetRow,
   type TripStepRow,
 } from '@safarios/shared';
@@ -81,7 +81,12 @@ export async function materialisePlan(input: MaterialiseInput): Promise<Material
     input.logger.log('warn', 'the planned itinerary could not be parsed; no steps written', {
       tripRef: input.tripRef,
     });
-    return { created: 0, synced: 0, skipped: true, reason: 'the planned itinerary is not a valid Itinerary' };
+    return {
+      created: 0,
+      synced: 0,
+      skipped: true,
+      reason: 'the planned itinerary is not a valid Itinerary',
+    };
   }
   if (itinerary.days.length === 0) {
     return { created: 0, synced: 0, skipped: true, reason: 'the planned itinerary has no day' };
@@ -172,7 +177,7 @@ export async function materialisePlan(input: MaterialiseInput): Promise<Material
   const tripRow = await input.replica.getRow('trips', input.tripRef);
   if (tripRow !== null) {
     const existingTitle = typeof tripRow['title'] === 'string' ? tripRow['title'] : null;
-  const title = tripTitleFromItinerary(alignedItinerary, existingTitle);
+    const title = tripTitleFromItinerary(alignedItinerary, existingTitle);
     await input.replica.append(
       'trips',
       {
@@ -228,13 +233,28 @@ export function alignItineraryWithTripSteps(
           ...step,
           id: row.ref,
           ...(row.start_at !== null ? { startAt: row.start_at } : {}),
-          ...(row.end_at !== null ? { endAt: row.end_at } : {}),
+          ...(row.start_at !== null && row.end_at !== null
+            ? {
+                durationMinutes: transferDurationMinutes(
+                  row.start_at,
+                  row.end_at,
+                  step.durationMinutes,
+                ),
+              }
+            : {}),
         };
       }
       return { ...step, id: row.ref };
     }),
   }));
   return { ...itinerary, days };
+}
+
+function transferDurationMinutes(startAt: string, endAt: string, fallback: number): number {
+  const start = Date.parse(startAt);
+  const end = Date.parse(endAt);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return fallback;
+  return Math.max(1, Math.round((end - start) / 60_000));
 }
 
 function tripTitleFromItinerary(itinerary: Itinerary, existingTitle: string | null): string {
@@ -277,7 +297,6 @@ export async function syncExistingStepsFromItinerary(input: {
   }
 
   let synced = 0;
-  const pairs = Math.min(sortedExisting.length, planned.length);
   const existingByRef = new Map(sortedExisting.map((row) => [row.ref, row]));
   for (let index = 0; index < planned.length; index += 1) {
     const plan = planned[index];

@@ -165,6 +165,26 @@ describe('trip token', () => {
   });
 });
 
+describe('travel-readiness search', () => {
+  it('requires an authenticated tourist before querying the flight provider', async () => {
+    const response = await api('/api/travel-readiness', {
+      method: 'POST',
+      json: {
+        originIata: 'CDG',
+        departureDate: '2026-12-10',
+        returnDate: '2026-12-16',
+        adults: 2,
+        passportNationality: 'FR',
+        passportType: 'ordinary',
+      },
+    });
+
+    expect(response.status).toBe(401);
+    const body = (await response.json()) as { error: { code: string } };
+    expect(body.error.code).toBe('unauthorized');
+  });
+});
+
 describe('CORS', () => {
   it('answers a preflight from an allowed origin', async () => {
     const response = await api('/api/trips/request', {

@@ -1,9 +1,10 @@
+import { newTripRef, parseItinerary, type TripStepRow } from '@safarios/shared';
 import { describe, expect, it } from 'vitest';
-import { parseItinerary, type TripStepRow } from '@safarios/shared';
 import { alignItineraryWithTripSteps } from '../src/agents/materialise';
 
 describe('alignItineraryWithTripSteps', () => {
   it('rewrites step ids and transfer times from trip_steps', () => {
+    const tripRef = newTripRef();
     const itinerary = parseItinerary({
       templateRef: 'tpl_x',
       templateName: 'Lake Kivu',
@@ -35,7 +36,7 @@ describe('alignItineraryWithTripSteps', () => {
         created_at: '2026-12-05T00:00:00.000Z',
         updated_at: '2026-12-05T00:00:00.000Z',
         source: 'agent',
-        trip_ref: 'trp_test',
+        trip_ref: tripRef,
         day: 1,
         seq: 1,
         kind: 'transfer',
@@ -57,7 +58,7 @@ describe('alignItineraryWithTripSteps', () => {
     expect(step?.kind).toBe('transfer');
     if (step?.kind === 'transfer') {
       expect(step.startAt).toBe('2026-12-05T10:30:00.000Z');
-      expect(step.endAt).toBe('2026-12-05T10:55:00.000Z');
+      expect(step.durationMinutes).toBe(25);
     }
   });
 });

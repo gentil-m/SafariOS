@@ -4,10 +4,10 @@
 
 # Durable Objects / démo
 SYNC_TOKEN=<jeton long aléatoire>
-# Per-table keys and/or "*" from Workpeg permission callback (stored in WORKPEG_KV when set).
-WORKPEG_INBOUND_KEYS={"*":"wpin_..."}
-# HMAC secret Workpeg gives once for POST /api/v1/workpeg/permissions
+# Workpeg gives this HMAC secret once after it registers the permission callback.
 WORKPEG_PERMISSION_SECRET=
+# Generate with `openssl rand -hex 32`; used only for application-level encryption in KV.
+WORKPEG_KEY_ENCRYPTION_KEY=<64-caracteres-hex>
 
 # Amazon Bedrock (xAI Grok 4.7 par défaut ; Mistral toujours supporté) — une des deux options d'auth :
 
@@ -32,10 +32,19 @@ ORDER_APPLIER=local
 AGENT_LOG_LEVEL=info
 AGENT_TOKEN_BUDGET=250000
 
+# SasPay (sandbox). Keep API keys in .dev.vars locally and Wrangler secrets in production.
+SASPAY_API_KEY=
+
 # Flutterwave (sandbox)
 FLW_PUBLIC_KEY=
 FLW_SECRET_KEY=
 FLW_WEBHOOK_HASH=
+
+# Flight search (optional, search only; never books a ticket).
+# Create credentials with Amadeus for Developers. Production is opt-in; default is test.
+# AMADEUS_CLIENT_ID=
+# AMADEUS_CLIENT_SECRET=
+# AMADEUS_ENVIRONMENT=test
 
 # Comptes touristes (D1 : binding AUTH_DB, base safarios-auth).
 # Chaîne aléatoire d'au moins 32 caractères. Ne jamais committer la vraie valeur.
@@ -46,8 +55,8 @@ PUBLIC_APP_ORIGIN=http://localhost:5173
 
 # Google OAuth (connexion touriste + Google Calendar). Console : API & Services → Credentials.
 # Redirect URI (via proxy Vite) : http://localhost:5173/api/auth/google/callback
-GOOGLE_CLIENT_ID=453197298259-uolgqtena5gqob6qb1aq94nlaj0tu0oi.apps.googleusercontent.com
-GOOGLE_CLIENT_SECRET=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
+GOOGLE_CLIENT_ID=<client-id>
+GOOGLE_CLIENT_SECRET=<client-secret>
 GOOGLE_REDIRECT_URI=http://localhost:5173/api/auth/google/callback
 GOOGLE_TOKEN_ENCRYPTION_KEY=<chaine-aleatoire-32-caracteres-minimum>
 
@@ -56,3 +65,7 @@ GOOGLE_TOKEN_ENCRYPTION_KEY=<chaine-aleatoire-32-caracteres-minimum>
 # TELEGRAM_BOT_TOKEN=
 # TELEGRAM_WEBHOOK_SECRET=
 # TELEGRAM_BOT_USERNAME=
+
+# Recherche de sites touristiques (optionnelle pour le reste de l’application).
+# Ajouter la vraie valeur uniquement dans backend/.dev.vars, jamais dans cet exemple.
+# GEOAPIFY_API_KEY=<clé Geoapify>

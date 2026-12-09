@@ -465,43 +465,6 @@ class HelpNote(Component):
         )
 
 
-class KeyPanel(Component):
-    """An inbound key shown ONCE, with a copy button.
-
-    `create_inbound_key` resolves with the secret exactly once; the Admin page
-    keeps it in State only until the operator hides it. It is never written to
-    a row, a cookie or a persisted State (a compiled page is public JavaScript).
-    """
-
-    def __init__(self, label, secret, on_hide, on_copy):
-        self.label = label
-        self.secret = secret
-        self.on_hide = on_hide
-        self.on_copy = on_copy
-
-    def build(self):
-        return Container(
-            Column(
-                Row(
-                    Icon("key", size=16),
-                    Text(f"Inbound key for {self.label}", weight="semibold"),
-                    gap=8, align="center",
-                ),
-                Text("Copy it into the backend secret store now. Workpeg shows "
-                     "it once and never again.", variant="muted"),
-                Input(TextInput(value=self.secret), label="Key", hint="wpin_…"),
-                Row(
-                    Button("Copy key", variant="outline-gray", icon="copy",
-                           on_click=self.on_copy),
-                    Button("Hide", variant="ghost-gray", on_click=self.on_hide),
-                    gap=8,
-                ),
-                gap=16,
-            ),
-            variant="card", padding=24,
-        )
-
-
 class RowEditor(Component):
     """The read-modify-write editor. Every update in this Peg goes through it.
 
@@ -571,8 +534,8 @@ class RowEditor(Component):
             await workpeg.update_row(self.table, self.row_id, {"data": data})
             toast("Saved", kind="success")
             self.on_done()
-        except Exception as e:
-            self.error = e.message
+        except Exception:
+            self.error = "Could not save this record. Check your access and try again."
         self.saving = False
 
     def editor_for(self, field):
@@ -775,8 +738,8 @@ class NewRecord(Component):
             toast("Created", kind="success")
             self.draft = {}
             self.on_done()
-        except Exception as e:
-            self.error = e.message
+        except Exception:
+            self.error = "Could not create this record. Check your access and try again."
         self.saving = False
 
     def editor_for(self, field):

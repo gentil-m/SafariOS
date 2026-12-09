@@ -1,17 +1,17 @@
 /**
  * Dashboard shell — portfolio-style raised chrome on a dark canvas; solid panels in routes.
  */
+import { useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router';
 import { useConnection } from '../hooks/use-connection';
-import { useAuth } from '../lib/auth-context';
 import { AI_PETS, petAssetUrl } from '../lib/ai-pet-catalog';
-import { DASHBOARD_NAV, NAV_GROUP_LABEL, navItemsForSession } from '../lib/dashboard-nav';
-import { useTripSession } from '../lib/trip-session-context';
-import { BrandLockup, BrandLogo } from './brand-logo';
-import { AgentActivityPanel } from './agent-activity-panel';
-import { StatusStrip } from './dashboard/status-strip';
-import { GlassChrome } from './glass-surface';
+import { useAuth } from '../lib/auth-context';
+import { DASHBOARD_NAV, NAV_GROUP_LABEL } from '../lib/dashboard-nav';
 import { backdropForPath } from '../lib/page-backdrops';
+import { useTripSession } from '../lib/trip-session-context';
+import { AgentActivityPanel } from './agent-activity-panel';
+import { BrandLockup, BrandLogo } from './brand-logo';
+import { GlassChrome } from './glass-surface';
 import { PageBackdrop } from './page-backdrop';
 import { Banner } from './ui';
 
@@ -37,6 +37,13 @@ function AccountLinks() {
   }
   return (
     <div className="flex items-center gap-2">
+      <img
+        src={user.avatarUrl ?? '/avatars/default-tourist.svg'}
+        alt=""
+        width={32}
+        height={32}
+        className="size-8 shrink-0 rounded-[2px] bg-surface-muted object-cover"
+      />
       <p className="max-w-[12rem] truncate text-sm font-semibold text-ink">
         <span className="sr-only">Signed in as </span>
         {user.fullName}
@@ -99,8 +106,12 @@ export function AppShell() {
   const { session } = useTripSession();
   const reachable = useConnection();
   const location = useLocation();
-  const items = navItemsForSession(session !== null);
-  const groups = ['command', 'trip', 'finance', 'live', 'account'] as const;
+  const items = DASHBOARD_NAV;
+  const groups = ['command', 'trip', 'finance', 'live', 'account', 'other'] as const;
+  const [planningExpanded, setPlanningExpanded] = useState(false);
+  const [commercialExpanded, setCommercialExpanded] = useState(true);
+  const [accountExpanded, setAccountExpanded] = useState(true);
+  const [otherExpanded, setOtherExpanded] = useState(false);
 
   const backdrop = backdropForPath(location.pathname);
   const tripCockpit = location.pathname === '/trip';
@@ -128,20 +139,70 @@ export function AppShell() {
             >
               <BrandLockup size="md" />
             </NavLink>
-            <p className="mt-2 font-mono text-[10px] tracking-[0.12em] text-ink-soft uppercase">
-              Trip command
-            </p>
           </div>
-          <nav className="flex flex-1 flex-col gap-5 overflow-y-auto px-3 py-4">
+          <nav
+            aria-label="Dashboard sidebar"
+            className="flex flex-1 flex-col gap-5 overflow-y-auto px-3 py-4"
+          >
             {groups.map((group) => {
               const groupItems = items.filter((item) => item.group === group);
               if (groupItems.length === 0) return null;
+              const isCollapsible =
+                group === 'trip' ||
+                group === 'finance' ||
+                group === 'account' ||
+                group === 'other';
+              const isExpanded =
+                group === 'trip'
+                  ? planningExpanded
+                  : group === 'finance'
+                    ? commercialExpanded
+                    : group === 'account'
+                      ? accountExpanded
+                      : otherExpanded;
+              const controlsId = `sidebar-${group}-links`;
               return (
                 <div key={group}>
-                  <p className="px-2 pb-1.5 font-mono text-[10px] tracking-[0.14em] text-ink-faint uppercase">
-                    {NAV_GROUP_LABEL[group]}
-                  </p>
-                  <ul className="flex flex-col gap-0.5">
+                  {isCollapsible ? (
+                    <button
+                      type="button"
+                      aria-expanded={isExpanded}
+                      aria-controls={controlsId}
+                      onClick={() => {
+                        if (group === 'trip') setPlanningExpanded((expanded) => !expanded);
+                        else if (group === 'finance') setCommercialExpanded((expanded) => !expanded);
+                        else if (group === 'account') setAccountExpanded((expanded) => !expanded);
+                        else setOtherExpanded((expanded) => !expanded);
+                      }}
+                      className="flex w-full items-center justify-between px-2 pb-1.5 text-left font-mono text-[10px] tracking-[0.14em] text-ink-faint uppercase hover:text-ink-soft"
+                    >
+                      {NAV_GROUP_LABEL[group]}
+                      <svg
+                        aria-hidden="true"
+                        focusable="false"
+                        viewBox="0 0 16 16"
+                        className={`size-3 transition-transform ${isExpanded ? '' : 'rotate-180'}`}
+                      >
+                        <path
+                          d="m4 6 4 4 4-4"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          strokeWidth="1.5"
+                        />
+                      </svg>
+                    </button>
+                  ) : (
+                    <p className="px-2 pb-1.5 font-mono text-[10px] tracking-[0.14em] text-ink-faint uppercase">
+                      {NAV_GROUP_LABEL[group]}
+                    </p>
+                  )}
+                  <ul
+                    id={isCollapsible ? controlsId : undefined}
+                    hidden={isCollapsible && !isExpanded}
+                    className="flex flex-col gap-0.5"
+                  >
                     {groupItems.map((item) => (
                       <li key={item.to}>
                         <NavLink
@@ -172,25 +233,20 @@ export function AppShell() {
             as="header"
             className={`z-30 shrink-0 border-b${tripCockpit ? ' trip-cockpit-header' : ''}`}
           >
-            <div className="flex flex-col gap-2.5 px-4 py-3">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex min-w-0 items-center gap-3">
-                  <BrandLogo size="sm" className="lg:hidden" />
-                  <div className="min-w-0">
-                    <p className="eyebrow text-[10px]">{breadcrumbLabel(location.pathname)}</p>
-                    <p className="font-display text-xl font-normal tracking-tight text-ink sm:text-2xl">
-                      Safari OS
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <AccountLinks />
-                  <span className="text-xs font-semibold text-ink-soft lg:hidden">Safari OS</span>
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+              <div className="flex min-w-0 items-center gap-3">
+                <BrandLogo size="sm" className="lg:hidden" />
+                <div className="min-w-0">
+                  <p className="eyebrow text-[10px]">{breadcrumbLabel(location.pathname)}</p>
+                  <p className="font-display text-xl font-normal tracking-tight text-ink sm:text-2xl">
+                    Safari OS
+                  </p>
                 </div>
               </div>
-              {location.pathname === '/chat' || location.pathname === '/trip' ? null : (
-                <StatusStrip />
-              )}
+              <div className="flex items-center gap-2">
+                <AccountLinks />
+                <span className="text-xs font-semibold text-ink-soft lg:hidden">Safari OS</span>
+              </div>
             </div>
           </GlassChrome>
 
@@ -220,7 +276,7 @@ export function AppShell() {
                 <Outlet />
               </div>
             </main>
-            {session === null ? null : (
+            {session === null || location.pathname === '/requests' ? null : (
               <GlassChrome
                 as="aside"
                 className="hidden h-full min-h-0 w-[19rem] shrink-0 flex-col overflow-y-auto overscroll-y-contain border-l px-3 py-4 xl:flex"

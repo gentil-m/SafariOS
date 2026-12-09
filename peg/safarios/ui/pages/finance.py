@@ -30,6 +30,7 @@ LIMIT = 500
 
 class FinancePage(App):
     tables = State({})
+    subscribed_tables = State([])
     quotes = State([])
     invoices = State([])
     payments = State([])
@@ -68,7 +69,6 @@ class FinancePage(App):
     async def on_mount(self):
         store.page_title = "Finance"
         set_title("Finance")
-        on_table_change(self.changed)
         await self.load()
 
     async def changed(self, event):
@@ -81,21 +81,44 @@ class FinancePage(App):
             for table in found:
                 by_alias[table.get("alias", "")] = table["uuid"]
             self.tables = by_alias
+            for alias in [
+                "quotes", "invoices", "payments", "trips", "customers",
+                "bookings",
+            ]:
+                uuid = by_alias.get(alias, "")
+                if uuid != "" and uuid not in self.subscribed_tables:
+                    on_table_change(self.changed, table=uuid)
+                    self.subscribed_tables = self.subscribed_tables + [uuid]
             self.quotes = await self.fetch("quotes")
             self.invoices = await self.fetch("invoices")
-            self.payments = await self.fetch("payments")
+            self.payments = await self.fetch_all("payments")
             self.trips = await self.fetch("trips")
             self.customers = await self.fetch("customers")
             self.bookings = await self.fetch("bookings")
             self.error = ""
-        except Exception as e:
-            self.error = e.message
+        except Exception:
+            self.error = "Could not load finance records. Check your access and try again."
         self.loading = False
 
     async def fetch(self, alias):
         if self.tables.get(alias, "") == "":
             return []
         return await workpeg.get_rows(self.tables.get(alias, ""), limit=LIMIT)
+
+    async def fetch_all(self, alias):
+        uuid = self.tables.get(alias, "")
+        if uuid == "":
+            return []
+        rows = []
+        offset = 0
+        while True:
+            page = await workpeg.get_rows(uuid, limit=LIMIT, offset=offset)
+            for row in page:
+                rows.append(row)
+            if len(page) < LIMIT:
+                break
+            offset = offset + LIMIT
+        return rows
 
     async def retry(self):
         self.loading = True
@@ -175,8 +198,8 @@ class FinancePage(App):
             toast("Invoice issued", kind="success")
             self.inv_open = False
             await self.load()
-        except Exception as e:
-            self.inv_error = e.message
+        except Exception:
+            self.inv_error = "The invoice could not be issued. Check your access and try again."
         self.inv_saving = False
 
     def next_number(self):
@@ -359,6 +382,10 @@ class FinancePage(App):
         self.pay_error = ""
         invoice = next((i for i in self.invoices
                         if i["data"].get("ref", "") == self.pay_invoice), None)
+        if invoice is None:
+            self.pay_error = "That invoice is no longer available. Refresh and try again."
+            self.pay_saving = False
+            return
         now = self.now_iso()
         data = {}
         data["ref"] = self.new_ref("pay")
@@ -375,40 +402,31 @@ class FinancePage(App):
         try:
             await workpeg.add_row(self.tables.get("payments", ""),
                                   {"data": data, "position": clock.now()})
-            await self.settle_invoice(self.pay_invoice, self.as_cents(self.pay_amount))
+            await self.settle_invoice(self.pay_invoice, invoice["id"])
             toast("Payment recorded", kind="success")
             self.pay_open = False
             await self.load()
-        except Exception as e:
-            self.pay_error = e.message
+        except Exception:
+            self.pay_error = "The payment could not be recorded. Check your access and try again."
         self.pay_saving = False
 
-    async def paid_of_invoice(self, invoice_ref):
-        uuid = self.tables.get("payments", "")
-        if uuid == "":
-            return 0
-        rows = await workpeg.get_rows(uuid, limit=LIMIT)
-        total = 0
-        for row in rows:
-            if row["data"].get("invoice_ref", "") != invoice_ref:
-                pass
-            elif row["data"].get("status", "") == "succeeded":
-                total = total + row["data"].get("amount_usd", 0)
-        return total
-
-    async def settle_invoice(self, invoice_ref, extra_cents):
-        """Mark the invoice paid only after re-reading it and totalling payments."""
+    async def settle_invoice(self, invoice_ref, invoice_id):
+        """Mark paid from all succeeded payments, then re-read the invoice before writing."""
         inv_uuid = self.tables.get("invoices", "")
         if inv_uuid == "":
             return
-        inv_rows = await workpeg.get_rows(inv_uuid, limit=LIMIT)
-        invoice = next((r for r in inv_rows
-                        if r["data"].get("ref", "") == invoice_ref), None)
+        paid = 0
+        for payment in await self.fetch_all("payments"):
+            if payment["data"].get("invoice_ref", "") == invoice_ref:
+                if payment["data"].get("status", "") == "succeeded":
+                    paid = paid + payment["data"].get("amount_usd", 0)
+        invoice = await workpeg.get_row(inv_uuid, invoice_id)
         if invoice is None:
             return
-        paid = await self.paid_of_invoice(invoice_ref) + extra_cents
         amount = invoice["data"].get("amount_usd", 0)
         if paid < amount:
+            return
+        if invoice["data"].get("status", "") == "paid":
             return
         data = {}
         for key in invoice["data"]:
@@ -655,7 +673,7 @@ class FinancePage(App):
         elif self.tables.get("invoices", "") == "":
             return EmptyState(
                 "cash", "No finance tables in this business",
-                "Open Admin and run Table setup once, then load the demo data.",
+                "Open Admin and create the Workpeg tables. Finance records appear here when real bookings and payments exist.",
                 Button("Open Admin", variant="outline-gray",
                        on_click=self.go_admin),
             )

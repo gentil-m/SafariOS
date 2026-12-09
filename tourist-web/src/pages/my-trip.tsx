@@ -66,6 +66,9 @@ export function MyTripPage() {
         <Link className="font-semibold text-brand underline" to="/trip">
           Describe my trip →
         </Link>
+        <Link className="font-semibold text-brand underline" to="/requests">
+          View my travel requests →
+        </Link>
       </EmptyState>
     );
   }

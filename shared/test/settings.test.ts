@@ -25,8 +25,6 @@ describe('settings — decoding', () => {
     expect(settings.earlyTrekBefore).toBe(DEFAULT_EARLY_TREK_BEFORE);
     // Auto-apply is OFF unless the operator turns it on (decision of 17 Nov 2026).
     expect(settings.autoApplyLowRiskOrders).toBe(false);
-    expect(settings.backendUrl).toBeNull();
-    expect(settings.syncToken).toBeNull();
   });
 
   it('reads rows in the Workpeg table shape', () => {
@@ -91,11 +89,9 @@ describe('settings — encoding', () => {
       marginPct: 20 as RuntimeSettings['marginPct'],
       taxPct: 18 as RuntimeSettings['taxPct'],
       depositPct: 25 as RuntimeSettings['depositPct'],
-      autoApplyLowRiskOrders: true,
+      autoApplyLowRiskOrders: false,
       maxDrivingMinutesPerDay: 300,
       earlyTrekBefore: '07:30',
-      backendUrl: 'https://api.example.com',
-      syncToken: 'a-very-long-random-sync-token',
     };
     const rows = encodeSettings(settings, {
       timestamp: '2026-12-11T05:00:00.000Z',

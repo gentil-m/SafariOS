@@ -16,6 +16,7 @@
  *  - `POST /api/auth/telegram/link`         → telegramLinkResponseSchema
  *  - `POST /api/auth/telegram/unlink`       → telegramUnlinkResponseSchema
  *  - `POST /api/discover`                   discoverRequestSchema → discoverResponseSchema
+ *  - `POST /api/travel-readiness`           travelReadinessRequestSchema → travelReadinessResponseSchema
  *  - `POST /api/trips/request`              tripRequestBodySchema → tripRequestResponseSchema
  *  - `GET  /api/trips/:ref`                 → tripViewSchema
  *  - `POST /api/trips/:ref/messages`        tripMessageBodySchema → tripMessageResponseSchema
@@ -40,12 +41,15 @@
  *  - `GET  /ws`                             realtimeQuerySchema → (events.ts envelope stream)
  */
 export * from './auth';
-export * from './settings';
-export * from './onboarding';
 export * from './common';
 export * from './discover';
+export * from './onboarding';
 export * from './operator';
+export * from './payment-card';
+export * from './settings';
 export * from './sim';
 export * from './sync';
-export * from './payment-card';
 export * from './tourist';
+export * from './tourist-sites';
+export * from './travel-readiness';
+export * from './voice';

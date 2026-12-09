@@ -10,13 +10,14 @@
  */
 
 import type { Cents, QuoteUnavailableReason, QuoteView, UnroutableRoute } from '@safarios/shared';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
+import { InvalidLink } from '../components/invalid-link';
 import { TripError, TripLoading } from '../components/trip-load-fallback';
 import { ItineraryDays } from '../components/trip-steps';
 import { Banner, Button, Card, EmptyState, Pill, SectionTitle } from '../components/ui';
 import { useAcceptQuote, useTripQuery } from '../hooks/use-trip-queries';
-import { isApiError } from '../lib/api';
+import { isAccessError, isApiError } from '../lib/api';
 import { dateRange, money, TRIP_STATUS_LABELS } from '../lib/format';
 import { useTripSession } from '../lib/trip-session-context';
 
@@ -34,7 +35,14 @@ export function QuotePage() {
   const trip = useTripQuery();
   const acceptQuote = useAcceptQuote();
   const [acceptError, setAcceptError] = useState<string | null>(null);
+  const [accessFailure, setAccessFailure] = useState(false);
+  const accessError = trip.isError && isAccessError(trip.error);
 
+  useEffect(() => {
+    if (accessError) setAccessFailure(true);
+  }, [accessError]);
+
+  if (accessError || accessFailure) return <InvalidLink />;
   if (session === null) {
     return (
       <EmptyState title="No trip on this device yet">

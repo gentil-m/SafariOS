@@ -46,7 +46,7 @@ It is idempotent and **replaces the itinerary on every plan step** while leaving
 revision must re-price (Finance reads `trips.itinerary_json`), but rewriting steps would need
 operator-approved orders.
 
-## Decision 5 — `ORDER_APPLIER=local` closes the loop when no Peg is open
+## Decision 5 — Historical: `ORDER_APPLIER=local` closed the loop without a Peg
 
 `agent_orders` rows are normally applied by the open operator page. In `local-seed` mode there is
 none, so incidents stayed `open` forever. `backend/src/services/orders.ts` applies the orders the
@@ -56,6 +56,10 @@ payments) stay `pending`: the demo shows the operator approving a supersede, whi
 
 The applier runs after **every** step, not only those with tool calls: the final step of a run
 returns no tool call yet is the one whose effect creates the trip-status order.
+
+**Current Workpeg-facing configuration (9 Dec 2026):** `ORDER_APPLIER=operator` and
+`auto_apply_low_risk_orders=false`. Agent orders require an explicit operator approval; the
+historical local demo behavior above is not enabled for the recruiter-facing Peg.
 
 ## Decision 6 — the model is stubbed at the fetch boundary
 
@@ -83,11 +87,11 @@ by accident.
    *single* LLM call — so any step making two calls was killed and retried forever. `STEP_TIMEOUT_MS`
    (150 s) is now distinct from `LLM_TIMEOUT_MS`.
 
-4. **A flight delay was applied to "now" when `arrival_at` was null.** A trip created from the web
+4. **Historical simulator bug:** a flight delay was applied to "now" when `arrival_at` was null. A trip created from the web
    form has no `arrival_at`; the simulator fell back to `now`, dating the delay eighteen days before
    the trip. The model read that correctly and refused to move a pickup no delay touched. The
-   simulator now takes the arrival from the itinerary's day-1 transfer, and no longer pre-shifts the
-   steps (the Trip Monitor owns that, so the shift was being applied twice).
+   simulator then took the arrival from the itinerary's day-1 transfer and stopped pre-shifting the
+   steps (the Trip Monitor owns that). The old simulator is no longer shipped in the Workpeg Peg.
 
 ## Decision 7 — `toolChoice: any` for Mistral Large on Converse (1 Dec 2026)
 

@@ -24,8 +24,8 @@ from workpeg.ui import ( App, Button, Column, Container, Expanded, Icon, Modal,
 from components import ( EmptyState, ErrorNote, FieldLine, LoadingState,
     PageHeader, Section, StatusTag, WhenText,
 )
-BACKEND_URL = "http://localhost:8787"
-SYNC_TOKEN = "dev-sync-change-me"
+BACKEND_URL = ""
+SYNC_TOKEN = ""
 LIMIT = 500
 
 # The table namespace every table of this Peg is created with (Admin page).
@@ -35,6 +35,7 @@ NAMESPACE = "safari-os"
 
 class AgentOrdersPage(App):
     tables = State({})
+    subscribed_tables = State([])
     orders = State([])
     loading = State(True)
     error = State("")
@@ -241,8 +242,9 @@ class AgentOrdersPage(App):
                 by_alias[table.get("alias", "")] = table["uuid"]
             self.tables = by_alias
             orders_uuid = by_alias.get("agent_orders", "")
-            if orders_uuid != "":
+            if orders_uuid != "" and orders_uuid not in self.subscribed_tables:
                 on_table_change(self.changed, table=orders_uuid)
+                self.subscribed_tables = self.subscribed_tables + [orders_uuid]
             self.orders = await self.fetch("agent_orders")
             self.error = ""
         except Exception as e:
@@ -298,8 +300,8 @@ class AgentOrdersPage(App):
                 {"table": alias, "op": "upsert", "row": row_data},
                 auth=self.token(),
             )
-        except Exception as e:
-            extra = " The replica was not updated: " + e.message
+        except Exception:
+            extra = " The replica was not updated."
             if self.note == "":
                 self.note = extra.strip()
             else:
@@ -361,7 +363,7 @@ class AgentOrdersPage(App):
         order = self.order_by_ref(ref)
         if order is None:
             return
-        await self.apply_order(order, False)
+        await self.apply_order(order)
 
     async def reject(self, ref):
         order = self.order_by_ref(ref)
@@ -385,7 +387,7 @@ class AgentOrdersPage(App):
         self.busy = False
         await self.refresh()
 
-    async def apply_order(self, order, automatic):
+    async def apply_order(self, order):
         if self.busy:
             return
         self.busy = True
@@ -461,9 +463,9 @@ class AgentOrdersPage(App):
     async def claim(self, order):
         """Claim the order on the backend. False means: do not touch it."""
         if not self.backend_ready():
-            self.note = ("Applied in Workpeg only: BACKEND_URL is empty in "
-                         "config.py, so the order could not be claimed.")
-            return True
+            self.note = "The backend is not configured, so this order was not changed."
+            toast(self.note, kind="warning")
+            return False
         ref = order["data"].get("ref", "")
         try:
             await http.post(self.backend() + "/sync/orders/" + ref + "/claim",
@@ -489,9 +491,8 @@ class AgentOrdersPage(App):
                             {"orderRef": ref, "status": status,
                              "error": self.safe_sync_detail(status)},
                             auth=self.token())
-        except Exception as e:
-            self.note = (self.note + " The result could not be reported: "
-                         + e.message)
+        except Exception:
+            self.note = self.note + " The result could not be reported."
             return
 
     def now_iso(self):
@@ -515,9 +516,8 @@ class AgentOrdersPage(App):
         try:
             await workpeg.update_row(uuid, order["id"], {"data": data})
             return data
-        except Exception as e:
-            toast("The order's own status could not be saved: " + e.message,
-                  kind="danger")
+        except Exception:
+            toast("The order's status could not be saved.", kind="danger")
             return None
 
     # --- render ------------------------------------------------------------
@@ -528,7 +528,7 @@ class AgentOrdersPage(App):
                 PageHeader(
                     "Agent orders",
                     "Changes the agents proposed. Nothing is written until a "
-                    "person — or the auto-apply rule — accepts it.",
+                    "operator explicitly approves or rejects it.",
                     Button("Refresh", variant="outline-gray", icon="refresh",
                            on_click=self.retry),
                 ),

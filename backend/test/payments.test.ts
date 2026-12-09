@@ -9,14 +9,14 @@
  * is checked before anything is parsed, and a webhook alone never marks a payment paid.
  */
 
-import { centsToUsd, demoCardPaymentDetails, newRawRef, usdToCents } from '@safarios/shared';
+import { centsToUsd, newRawRef, usdToCents } from '@safarios/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FlutterwaveConfig } from '../src/env';
 import { FlutterwavePaymentProvider } from '../src/payments/flutterwave';
 import { buildCatalogue, pushCatalogue } from './fixtures';
 import { api, apiJson, replicaRows, resetReplica, syncHeaders, tableCount } from './helpers';
 
-const cardPaymentJson = { method: 'card' as const, card: demoCardPaymentDetails() };
+const cardPaymentJson = { method: 'card' as const };
 
 const FLW_CONFIG: FlutterwaveConfig = {
   secretKey: 'FLWSECK_TEST-secret',
@@ -108,6 +108,17 @@ describe('simulator provider', () => {
       { timeout: 8000, interval: 200 },
     );
     expect(confirmed.status).toBe('confirmed');
+    const status = await apiJson<{ paymentRef: string; status: string }>(
+      `/api/trips/${trip.tripRef}/payments/${payment.body.paymentRef}`,
+      { headers: { 'x-trip-token': trip.tripToken } },
+    );
+    expect(status.body).toEqual(
+      expect.objectContaining({ paymentRef: payment.body.paymentRef, status: 'succeeded' }),
+    );
+    const unauthorized = await api(
+      `/api/trips/${trip.tripRef}/payments/${payment.body.paymentRef}`,
+    );
+    expect(unauthorized.status).toBe(401);
   }, 15_000);
 
   it('records the payment as succeeded in the replica', async () => {
@@ -142,6 +153,33 @@ describe('simulator provider', () => {
       { timeout: 8000, interval: 200 },
     );
     expect(await tableCount('payments')).toBe(before + 1);
+  }, 15_000);
+
+  it('reserves one pending payment when two requests race for the same invoice', async () => {
+    const trip = await tripReadyToPay('sim-race');
+    const sendPayment = () =>
+      api(`/api/trips/${trip.tripRef}/payments`, {
+        method: 'POST',
+        headers: { 'x-trip-token': trip.tripToken },
+        json: cardPaymentJson,
+      });
+
+    const responses = await Promise.all([sendPayment(), sendPayment()]);
+    expect(responses.map((response) => response.status).sort()).toEqual([201, 409]);
+    const createdResponse = responses.find((response) => response.status === 201);
+    expect(createdResponse).toBeDefined();
+    const created = (await createdResponse?.json()) as { paymentRef: string };
+
+    await vi.waitFor(
+      async () => {
+        const rows = await replicaRows('payments');
+        const invoicePayments = rows.filter((row) => row['invoice_ref'] === trip.invoiceRef);
+        expect(invoicePayments).toHaveLength(1);
+        expect(invoicePayments[0]?.['status']).toBe('succeeded');
+      },
+      { timeout: 8000, interval: 200 },
+    );
+    expect(created.paymentRef).toMatch(/^pay_/);
   }, 15_000);
 });
 
@@ -471,8 +509,8 @@ describe('POST /api/webhooks/flutterwave', () => {
 
   it('verifies a signed webhook server-side before marking the payment paid', async () => {
     const trip = await tripReadyToPay('flw-webhook');
-    // The configured provider in tests is the simulator, so a Flutterwave payment is created
-    // directly in the replica to isolate the webhook path.
+    // The stored row belongs to the test simulator; the webhook's transaction verification is
+    // covered separately by adapter tests and must not make a network request here.
     const paymentRef = 'pay_01JBH7ZZZZZZZZZZZZZZZZZZZZ';
     await api('/sync/delta', {
       method: 'POST',
@@ -489,7 +527,7 @@ describe('POST /api/webhooks/flutterwave', () => {
           invoice_ref: trip.invoiceRef,
           amount_usd: usdToCents(1200),
           method: 'card',
-          provider: 'flutterwave',
+          provider: 'simulator',
           provider_tx_ref: 'flw-tx-unknown',
           status: 'pending',
         },
@@ -533,7 +571,7 @@ describe('POST /api/webhooks/flutterwave', () => {
           invoice_ref: trip.invoiceRef,
           amount_usd: usdToCents(1200),
           method: 'card',
-          provider: 'flutterwave',
+          provider: 'simulator',
           provider_tx_ref: 'flw-tx-failed',
           status: 'pending',
         },
@@ -588,7 +626,7 @@ describe('payment failure leaves the trip retryable', () => {
           invoice_ref: trip.invoiceRef,
           amount_usd: usdToCents(1200),
           method: 'card',
-          provider: 'flutterwave',
+          provider: 'simulator',
           provider_tx_ref: 'flw-tx-retry',
           status: 'pending',
         },

@@ -29,7 +29,7 @@
     "updated_at": "2026-11-10T06:00:00.000Z",
     "source": "seed",
     "key": "auto_apply_low_risk_orders",
-    "value": "true"
+    "value": "false"
   },
   {
     "ref": "set_01M3TC5NW80000000000000005",
@@ -46,21 +46,5 @@
     "source": "seed",
     "key": "early_trek_before",
     "value": "08:00"
-  },
-  {
-    "ref": "set_01M3TC5QTR0000000000000007",
-    "created_at": "2026-11-10T06:00:00.000Z",
-    "updated_at": "2026-11-10T06:00:00.000Z",
-    "source": "seed",
-    "key": "backend_url",
-    "value": ""
-  },
-  {
-    "ref": "set_01M3TC5RT00000000000000008",
-    "created_at": "2026-11-10T06:00:00.000Z",
-    "updated_at": "2026-11-10T06:00:00.000Z",
-    "source": "seed",
-    "key": "sync_token",
-    "value": ""
   }
 ]

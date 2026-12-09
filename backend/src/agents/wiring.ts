@@ -8,7 +8,7 @@
  *
  *   Env ─┬─ config.llm ────────────► createBudgetedLlm ──► AgentSet (6 agents)
  *        ├─ REPLICA ──► ReplicaClient ──► ReplicaReaderAdapter
- *        ├─ WORKPEG_INBOUND_KEYS ──► WorkpegWriter ──► WorkpegWriterAdapter
+ *        ├─ Workpeg permission grants from KV ──► WorkpegWriter ──► WorkpegWriterAdapter
  *        ├─ HUB ──► HubEventBus
  *        ├─ (clock) ──► KigaliClock          (Africa/Kigali, §18)
  *        ├─ generated/templates ──► parseTemplates ──► AgentContext.templates (R12)

@@ -17,7 +17,7 @@ interface TripSessionContextValue {
   /** `null` until a trip exists (first visit, or after "start a new trip"). */
   session: TripSession | null;
   /** Stores a freshly created trip. Called once, right after the request. */
-  start: (session: TripSession) => void;
+  start: (session: Omit<TripSession, 'clientOwned'>) => void;
   /** Forgets the trip and returns the app to the first screen. */
   clear: () => void;
 }
@@ -27,9 +27,10 @@ const TripSessionContext = createContext<TripSessionContextValue | null>(null);
 export function TripSessionProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<TripSession | null>(() => loadTripSession());
 
-  const start = useCallback((next: TripSession) => {
-    saveTripSession(next);
-    setSession(next);
+  const start = useCallback((next: Omit<TripSession, 'clientOwned'>) => {
+    const owned: TripSession = { ...next, clientOwned: true };
+    saveTripSession(owned);
+    setSession(owned);
   }, []);
 
   const clear = useCallback(() => {

@@ -517,7 +517,7 @@ export async function planDeterministically(
           organised.validation,
           request.language,
           carriedDropRefs,
-          statedBudget,
+          null,
         ),
         log,
       };
@@ -569,7 +569,8 @@ function finished(
   const overrun =
     validation.violations.find((violation) => violation.code === 'budget_exceeded') ?? null;
   const budgetNote =
-    statedBudgetCents ?? (overrun !== null && 'budgetCents' in overrun ? overrun.budgetCents : null);
+    statedBudgetCents ??
+    (overrun !== null && 'budgetCents' in overrun ? overrun.budgetCents : null);
   const gorillaDropped = droppedGorillaForBudget(itinerary, dropRefs, budgetNote);
   const templateName = gorillaDropped
     ? templateNameWithoutDroppedGorillas(template.name)

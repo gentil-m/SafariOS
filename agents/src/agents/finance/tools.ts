@@ -15,7 +15,6 @@ import {
   classifyRisk,
   formatUsd,
   type InvoiceRow,
-  type Itinerary,
   isoDateSchema,
   makeEvent,
   newInvoiceRef,
@@ -24,16 +23,13 @@ import {
   newRawRef,
   type PaymentMethod,
   type PaymentRow,
-  parseItinerary,
   type Quote,
   type QuoteRow,
   readPricingSettings,
-  type TripRow,
   toQuoteMoneyFields,
 } from '@safarios/shared';
 import { z } from 'zod';
 import { readOne, readTable } from '../../data/rows';
-import { describeItineraryProse } from '../planner';
 import { loadCatalogue, loadTrip } from '../../domain/catalogue';
 import { itineraryForRun } from '../../domain/itinerary-source';
 import {
@@ -46,6 +42,7 @@ import { fail, succeed } from '../../errors';
 import type { AgentContext } from '../../ports';
 import { addDays } from '../../time';
 import { defineTool, type ToolSpec } from '../../tools/define';
+import { describeItineraryProse } from '../planner';
 
 /* ------------------------------------------------------------------------- */
 /* Schemas                                                                   */
@@ -115,7 +112,7 @@ const recordPaymentInput = z
     amount_cents: z.number().int().min(0).describe('Amount paid, in US cents.'),
     method: z.enum(['momo', 'card', 'cash', 'bank']).describe('How it was paid.'),
     provider: z
-      .enum(['simulator', 'flutterwave', 'manual'])
+      .enum(['simulator', 'flutterwave', 'saspay', 'manual'])
       .describe('Payment provider that confirmed it.'),
     provider_tx_ref: z.string().min(1).describe("The provider's transaction reference."),
   })
@@ -210,15 +207,6 @@ async function loadCatalogueForQuote(context: AgentContext) {
     accommodations: accommodations.rows,
     settings: readPricingSettings(settings),
   };
-}
-
-/** `parseItinerary` returning `null` instead of throwing. */
-function parseItinerarySafe(value: unknown): Itinerary | null {
-  try {
-    return parseItinerary(value);
-  } catch {
-    return null;
-  }
 }
 
 /**
@@ -474,7 +462,7 @@ async function recordPaymentHandler(
     invoice_ref: string;
     amount_cents: number;
     method: PaymentMethod;
-    provider: 'simulator' | 'flutterwave' | 'manual';
+    provider: 'simulator' | 'flutterwave' | 'saspay' | 'manual';
     provider_tx_ref: string;
   },
   context: AgentContext,
@@ -648,7 +636,7 @@ async function quoteExplanationFromItinerary(
 ): Promise<string> {
   const itinerary = await itineraryForRun(context, tripRef);
   if (itinerary === null) {
-    return explainQuoteDeterministically(quote, { templateName: null, pax: null });
+    return explainQuoteDeterministically(quote, { templateName: null });
   }
   const catalogue = await loadCatalogue(context);
   const budgetRaw = context.facts?.['budget_cents'];
@@ -674,16 +662,6 @@ async function quoteExplanationFromItinerary(
     `Total: ${formatUsd(quote.totalCents)} including ${formatUsd(quote.taxCents)} VAT.`,
     `Deposit to confirm: ${formatUsd(quote.depositCents)}.`,
   ].join('\n');
-}
-
-function templateNameOf(trip: TripRow): string | null {
-  if (trip.itinerary_json === null) return null;
-  try {
-    const parsed = JSON.parse(trip.itinerary_json) as { templateName?: unknown };
-    return typeof parsed.templateName === 'string' ? parsed.templateName : null;
-  } catch {
-    return null;
-  }
 }
 
 function safeJsonArray(json: string): unknown[] {

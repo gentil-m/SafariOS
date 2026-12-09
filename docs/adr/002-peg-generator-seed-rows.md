@@ -1,7 +1,7 @@
-# ADR 002 — The Peg generator emits `seed_rows()` methods, not data constants
+# ADR 002 — Historical: the Peg generator emitted `seed_rows()` methods
 
 - **Date:** 17 Nov 2026
-- **Status:** Accepted
+- **Status:** Superseded for the recruiter-facing Peg (9 Dec 2026)
 - **Deciders:** Gentil (owner), lead agent (proposal)
 - **Supersedes:** `prompt.md` §5's original plan of `ui/generated/schema.py` + `ui/generated/seed.py`
   holding column definitions and seed rows as module-level structures
@@ -32,27 +32,36 @@ So the "one schema, two languages" premise as written was **false**: the generat
 This is the exact failure the Peg's own `AGENTS.md` warns about — *"A module-level list or dict → a
 literal inline, or a `State([...])` default"*.
 
-## Decision
+## Decision at acceptance (17 Nov 2026; no longer the live Peg design)
 
 `pnpm gen` (source of truth: `seed-data/`, generator: `seed-data/src/gen-peg.ts`) emits:
 
 1. **Column definitions stay inline.** The tables are created from inline literal dicts in the Peg's
    Admin page code. There is no generated schema module.
-2. **`peg/safarios/ui/generated/seed.py` contains a page class with `def seed_rows(self): return [...]`
-   methods** that return literal row lists (one method per table). The Admin page's "Load demo data"
-   button calls these methods and bulk-inserts with `add_rows`, upserting by `ref`.
+2. **At that time**, `peg/safarios/ui/generated/seed.py` contained a page class with
+   `def seed_rows(self): return [...]` methods. The Admin page mounted a demo-data button.
 3. Only scalar (string / number / boolean) module constants are allowed in generated Python, and only
    if genuinely needed.
 
-Rationale for the method form over `public/seed.json` + `http.get`: the seed load has no runtime
+The historical rationale for the method form over `public/seed.json` + `http.get`: the seed load has no runtime
 dependency on a same-origin fetch, works identically in `ui build` output and in `--fake-cloud`, and the
 demo's most fragile step (loading demo data in front of a jury) involves no network call.
 
-## Consequences
+### Operational update — 9 Dec 2026
+
+The generated loader is now written to `seed-data/generated/seed.py`, outside
+`peg/safarios/ui/`, and is not shipped with the recruiter-facing Peg. This preserves the local
+seed tooling for tests while preventing sample tourist records or the old simulator from
+appearing in Workpeg.
+
+The current Admin page has no sample-row loader. Do not seed the live Workpeg business; real
+tourist records are mirrored only after onboarding and the approved inbound connection is active.
+
+## Historical consequences at acceptance
 
 **Good**
 - The generated artifact actually compiles and passes `workpeg ui build` and `ui verify`.
-- The "Load demo data" button is a pure, synchronous, offline operation.
+- The former "Load demo data" button was a pure, synchronous, offline operation.
 - One source of truth still holds: `seed-data/data/*.json` is validated by zod and is the only input.
 
 **Bad / accepted costs**

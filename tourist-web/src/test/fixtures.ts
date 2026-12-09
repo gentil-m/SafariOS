@@ -10,18 +10,24 @@
  */
 
 import {
+  type AuthUser,
   acceptQuoteResponseSchema,
   agentLogsResponseSchema,
   asCents,
   assistantAnswerResponseSchema,
-  type AuthUser,
   authUserSchema,
   createPaymentResponseSchema,
+  discoverResponseSchema,
   type EventEnvelope,
   type QuoteView,
+  type TouristSite,
+  type TripDiscoveryStreamEvent,
   type TripView,
   todayProgrammeSchema,
+  touristSiteSchema,
+  touristSitesSearchResponseSchema,
   tripRequestResponseSchema,
+  tripRequestsResponseSchema,
   tripViewSchema,
 } from '@safarios/shared';
 import { vi } from 'vitest';
@@ -30,8 +36,10 @@ import { vi } from 'vitest';
 /* Deterministic ids                                                         */
 /* ------------------------------------------------------------------------- */
 
-/** A real-looking ULID-shaped ref; the shared `refSchema` accepts it. */
-export const TRIP_REF = 'trp_01M3TC5HZ80000000000000001';
+/** Catalogue/demo trip from `seed-data/data/trips.json` — must never become a tourist session. */
+export const SEED_CATALOGUE_TRIP_REF = 'trp_01M3TC5HZ80000000000000001';
+/** Default active tourist trip ref in tests (valid ULID body, not a catalogue seed). */
+export const TRIP_REF = 'trp_01ZZZZZZZZZZ00000000000001';
 export const QUOTE_REF = 'quo_01M3TC5HZ80000000000000001';
 export const PAYMENT_REF = 'pay_01M3TC5HZ80000000000000001';
 export const INVOICE_REF = 'inv_01M3TC5HZ80000000000000001';
@@ -141,6 +149,10 @@ export function buildTripView(overrides: Partial<TripView> = {}): TripView {
   return tripViewSchema.parse(candidate);
 }
 
+export function buildTripRequestsResponse(requests: readonly TripView[] = [buildTripView()]) {
+  return tripRequestsResponseSchema.parse({ requests });
+}
+
 export function buildQuoteView(overrides: Partial<QuoteView> = {}): QuoteView {
   return {
     quoteRef: QUOTE_REF,
@@ -248,6 +260,134 @@ export function buildAssistantAnswer() {
   });
 }
 
+export function buildTouristSite(overrides: Partial<TouristSite> = {}): TouristSite {
+  return touristSiteSchema.parse({
+    id: 'geoapify-site-1',
+    name: 'Kigali Genocide Memorial',
+    category: 'tourism · attraction',
+    coordinates: { lat: -1.9403, lon: 30.0606 },
+    country: 'Rwanda',
+    countryCode: 'RW',
+    location: 'Kigali, Rwanda',
+    description: 'A memorial and educational centre.',
+    websiteUrl: 'https://example.org/memorial',
+    sourceUrl: 'https://www.openstreetmap.org/?mlat=-1.9403&mlon=30.0606',
+    image: null,
+    ...overrides,
+  });
+}
+
+export function buildTouristSitesSearchResponse(
+  overrides: Partial<Parameters<typeof touristSitesSearchResponseSchema.parse>[0]> = {},
+) {
+  const timestamp = '2026-12-09T10:00:00.000Z';
+  return touristSitesSearchResponseSchema.parse({
+    query: 'Kigali',
+    searchScope: 'area',
+    results: [],
+    maxResults: 20,
+    provider: 'Geoapify',
+    dataSource: 'OpenStreetMap',
+    travelContext: {
+      news: {
+        status: 'no_results',
+        provider: 'GDELT',
+        destination: 'Rwanda',
+        focus: 'travel_and_geopolitical_keywords',
+        searchedAt: timestamp,
+        articles: [],
+      },
+      officialAdvice: {
+        status: 'not_found',
+        authority: 'France Diplomatie',
+        originCountryCode: 'FR',
+        authorityCountryCode: 'FR',
+        match: 'directory',
+        destinationCountryCode: 'RW',
+        title: 'Informations par pays — France Diplomatie',
+        url: 'https://www.diplomatie.gouv.fr/fr/information-par-pays',
+        updatedAt: null,
+        checkedAt: timestamp,
+      },
+      countryComparison: {
+        status: 'available',
+        originCountryCode: 'FR',
+        originCountryName: 'France',
+        destinationCountryCode: 'RW',
+        destinationCountryName: 'Rwanda',
+        sourceName: 'REST Countries',
+        checkedAt: timestamp,
+        items: [
+          {
+            id: 'languages',
+            label: 'Languages',
+            originValue: 'French',
+            destinationValue: 'Kinyarwanda, English, French',
+            originSourceUrl: 'https://restcountries.com/v3.1/alpha/fr',
+            destinationSourceUrl: 'https://restcountries.com/v3.1/alpha/rw',
+            caveat: null,
+          },
+          {
+            id: 'currencies',
+            label: 'Currencies',
+            originValue: 'EUR · Euro',
+            destinationValue: 'RWF · Rwandan franc',
+            originSourceUrl: 'https://restcountries.com/v3.1/alpha/fr',
+            destinationSourceUrl: 'https://restcountries.com/v3.1/alpha/rw',
+            caveat: null,
+          },
+          {
+            id: 'driving-side',
+            label: 'Driving side',
+            originValue: 'Right',
+            destinationValue: 'Right',
+            originSourceUrl: 'https://restcountries.com/v3.1/alpha/fr',
+            destinationSourceUrl: 'https://restcountries.com/v3.1/alpha/rw',
+            caveat: null,
+          },
+          {
+            id: 'time-zones',
+            label: 'Time zones',
+            originValue: 'UTC+01:00',
+            destinationValue: 'UTC+02:00',
+            originSourceUrl: 'https://restcountries.com/v3.1/alpha/fr',
+            destinationSourceUrl: 'https://restcountries.com/v3.1/alpha/rw',
+            caveat: 'Country-level time-zone offsets are approximate.',
+          },
+          {
+            id: 'electrical-outlets',
+            label: 'Electrical outlets',
+            originValue: 'Unknown',
+            destinationValue: 'Unknown',
+            originSourceUrl: null,
+            destinationSourceUrl: null,
+            caveat: 'No structured electrical-outlet source is available here.',
+          },
+          {
+            id: 'local-customs',
+            label: 'Local customs and laws',
+            originValue: 'Unknown',
+            destinationValue: 'Unknown',
+            originSourceUrl: null,
+            destinationSourceUrl: null,
+            caveat: 'No neutral structured comparison is supplied.',
+          },
+          {
+            id: 'climate',
+            label: 'Local and seasonal climate',
+            originValue: 'Unknown',
+            destinationValue: 'Unknown',
+            originSourceUrl: null,
+            destinationSourceUrl: null,
+            caveat: 'No forecast or seasonal data is supplied here.',
+          },
+        ],
+      },
+    },
+    ...overrides,
+  });
+}
+
 /** A `trip_updated` frame, as the hub would send it. */
 export function buildIncidentOpenedEvent(summary: string): EventEnvelope {
   return {
@@ -295,12 +435,66 @@ export interface FetchMock {
   callsTo(path: string): RecordedCall[];
 }
 
+function tripDiscoveryStreamResponse(value: unknown): Response {
+  const parsed = discoverResponseSchema.safeParse(value);
+  if (!parsed.success) {
+    return new Response(JSON.stringify(value), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }
+  const events: TripDiscoveryStreamEvent[] = [{ type: 'status', stage: 'resolving' }];
+  const { candidates, cards } = parsed.data;
+  if (candidates !== undefined && candidates.length > 0) {
+    events.push({ type: 'candidates', candidates });
+  } else {
+    for (const type of ['gallery', 'facts', 'map', 'speech'] as const) {
+      const card = cards.find((candidate) => candidate.type === type);
+      if (card === undefined) continue;
+      if (card.type === 'gallery') events.push({ type: 'gallery', gallery: card });
+      if (card.type === 'facts') events.push({ type: 'facts', facts: card });
+      if (card.type === 'map') events.push({ type: 'route', route: card });
+      if (card.type === 'speech') events.push({ type: 'speech', speech: card });
+    }
+  }
+  events.push({ type: 'complete', reply: parsed.data.reply, language: parsed.data.language });
+  const body = events
+    .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+    .join('');
+  return new Response(body, {
+    status: 200,
+    headers: { 'content-type': 'text/event-stream; charset=utf-8' },
+  });
+}
+
 /**
  * Installs a `fetch` mock answering `routes`. An unmatched request fails the test loudly: a page
  * calling an endpoint nobody mocked is a bug, not something to swallow.
  */
 export function installFetchMock(routes: readonly MockRoute[]): FetchMock {
   const calls: RecordedCall[] = [];
+  const touristSitesRouteIsMocked = routes.some(
+    (route) => route.method === 'POST' && '/api/tourist-sites/search'.endsWith(route.path),
+  );
+  const testRoutes: readonly MockRoute[] = touristSitesRouteIsMocked
+    ? routes
+    : [
+        ...routes,
+        {
+          method: 'POST',
+          path: '/api/tourist-sites/search',
+          respond: (body) => {
+            const query =
+              body !== null &&
+              typeof body === 'object' &&
+              'query' in body &&
+              typeof body.query === 'string'
+                ? body.query
+                : 'Unknown';
+            return { json: buildTouristSitesSearchResponse({ query }) };
+          },
+        },
+      ];
 
   const spy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const rawUrl =
@@ -325,13 +519,20 @@ export function installFetchMock(routes: readonly MockRoute[]): FetchMock {
     const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
     calls.push({ method, path: url.pathname, search: url.search, body, headers });
 
-    const route = routes.find(
-      (candidate) => candidate.method === method && url.pathname.endsWith(candidate.path),
+    const isTripDiscoveryStream = url.pathname.endsWith('/api/trips/discover/stream');
+    const handlerPath = isTripDiscoveryStream
+      ? url.pathname.slice(0, -'/stream'.length)
+      : url.pathname;
+    const route = testRoutes.find(
+      (candidate) => candidate.method === method && handlerPath.endsWith(candidate.path),
     );
     if (route === undefined) {
       throw new Error(`Unmocked request: ${method} ${url.pathname}`);
     }
     const result = await route.respond(body);
+    if (isTripDiscoveryStream && (result.status ?? 200) < 400) {
+      return tripDiscoveryStreamResponse(result.json);
+    }
     return new Response(JSON.stringify(result.json), {
       status: result.status ?? 200,
       headers: { 'content-type': 'application/json' },
@@ -342,7 +543,13 @@ export function installFetchMock(routes: readonly MockRoute[]): FetchMock {
 
   return {
     calls,
-    callsTo: (path) => calls.filter((call) => call.path.endsWith(path)),
+    callsTo: (path) =>
+      calls.filter(
+        (call) =>
+          call.path.endsWith(path) ||
+          (path.endsWith('/api/trips/discover') &&
+            call.path.endsWith('/api/trips/discover/stream')),
+      ),
   };
 }
 

@@ -98,6 +98,7 @@ export const REPLICA_ROUTES = {
   snapshot: '/snapshot',
   delta: '/delta',
   append: '/append',
+  reservePayment: '/payments/reserve',
   remove: '/remove',
   get: '/get',
   list: '/list',

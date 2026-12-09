@@ -23,14 +23,14 @@ import {
   STEP_KINDS,
   TRIP_STATUSES,
 } from '../schema/tables';
-import { cardPaymentDetailsSchema } from './payment-card';
 import { tripTokenSchema } from './common';
+import { cardPaymentDetailsSchema } from './payment-card';
 
 export {
-  cardPaymentDetailsSchema,
-  paymentBillingAddressSchema,
   type CardPaymentDetails,
+  cardPaymentDetailsSchema,
   type PaymentBillingAddress,
+  paymentBillingAddressSchema,
 } from './payment-card';
 
 /* ------------------------------------------------------------------------- */
@@ -198,6 +198,12 @@ export const tripViewSchema = z.object({
 });
 export type TripView = z.infer<typeof tripViewSchema>;
 
+/** `GET /api/trips/requests` — requests belonging to the authenticated tourist account. */
+export const tripRequestsResponseSchema = z.object({
+  requests: z.array(tripViewSchema).max(100),
+});
+export type TripRequestsResponse = z.infer<typeof tripRequestsResponseSchema>;
+
 /* ------------------------------------------------------------------------- */
 /* POST /api/trips/:ref/messages                                             */
 /* ------------------------------------------------------------------------- */
@@ -239,19 +245,12 @@ export const createPaymentBodySchema = z
     method: z.enum(PAYMENT_METHODS),
     /** Required for `momo`: the number that will receive the prompt. */
     phone: z.string().min(6).optional(),
-    /**
-     * Required for `card`: billing identity and last4 only. Full PAN/CVC must never be sent;
-     * production clients should swap this for a provider token.
-     */
+    /** Legacy non-sensitive metadata accepted for older clients; hosted checkout ignores it. */
     card: cardPaymentDetailsSchema.optional(),
   })
   .refine((body) => body.method !== 'momo' || body.phone !== undefined, {
     message: 'phone is required for momo payments',
     path: ['phone'],
-  })
-  .refine((body) => body.method !== 'card' || body.card !== undefined, {
-    message: 'card is required for card payments',
-    path: ['card'],
   });
 export type CreatePaymentBody = z.infer<typeof createPaymentBodySchema>;
 
@@ -260,7 +259,7 @@ export const createPaymentResponseSchema = z.object({
   status: z.enum(PAYMENT_STATUSES),
   amountCents: centsSchema,
   method: z.enum(PAYMENT_METHODS),
-  provider: z.enum(['simulator', 'flutterwave', 'manual']),
+  provider: z.enum(['simulator', 'flutterwave', 'saspay', 'manual']),
   checkoutUrl: z.url().nullable(),
   simulated: z.boolean(),
 });

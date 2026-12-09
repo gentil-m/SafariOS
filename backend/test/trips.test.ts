@@ -7,7 +7,7 @@
  * fixtures.
  */
 
-import { demoCardPaymentDetails, newRawRef, usdToCents } from '@safarios/shared';
+import { newRawRef, usdToCents } from '@safarios/shared';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   buildCatalogue,
@@ -97,6 +97,9 @@ describe('POST /api/trips/request', () => {
     // the replica first: the assertion is about what this request added, not about a total.
     const messagesBefore = await tableCount('channel_messages');
     const customersBefore = await tableCount('customers');
+    const bookingsBefore = await tableCount('bookings');
+    const invoicesBefore = await tableCount('invoices');
+    const paymentsBefore = await tableCount('payments');
 
     const created = await requestTrip();
     expect(created.tripRef).toMatch(/^trp_/);
@@ -109,12 +112,19 @@ describe('POST /api/trips/request', () => {
       pax: number;
       title: string;
       contacts: { operatorName: string };
+      quote: unknown;
+      bookings: unknown[];
     }>(`/api/trips/${created.tripRef}`, { headers: { 'x-trip-token': created.tripToken } });
 
     expect(view.body.status).toBe('draft');
     expect(view.body.pax).toBe(2);
     expect(view.body.title).toContain('6 days in Rwanda');
     expect(view.body.contacts.operatorName).toBe('Safari OS');
+    expect(view.body.quote).toBeNull();
+    expect(view.body.bookings).toEqual([]);
+    expect(await tableCount('bookings')).toBe(bookingsBefore);
+    expect(await tableCount('invoices')).toBe(invoicesBefore);
+    expect(await tableCount('payments')).toBe(paymentsBefore);
 
     // Section 11: the request is also a `channel_messages` row with `channel: "web"`.
     const messages = await replicaRows('channel_messages');
@@ -482,7 +492,7 @@ describe('POST /api/trips/:ref/payments', () => {
       {
         method: 'POST',
         headers: { 'x-trip-token': created.tripToken },
-        json: { method: 'card', card: demoCardPaymentDetails() },
+        json: { method: 'card' },
       },
     );
     expect(response.status).toBe(409);

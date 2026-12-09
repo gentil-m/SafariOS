@@ -63,7 +63,7 @@ export function stubUnavailableWebSocket(): void {
 
 /** Seeds a valid session in `localStorage` before the tree mounts. */
 export function seedTripSession(): void {
-  saveTripSession({ tripRef: TRIP_REF, tripToken: TRIP_TOKEN });
+  saveTripSession({ tripRef: TRIP_REF, tripToken: TRIP_TOKEN, clientOwned: true });
 }
 
 /** Seeds a tourist account in `localStorage` before the tree mounts. */

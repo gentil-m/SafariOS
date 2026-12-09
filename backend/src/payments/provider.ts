@@ -1,8 +1,8 @@
 /**
  * Payment provider port (prompt.md §6.6, R13, §19).
  *
- * Two implementations behind one interface: the built-in `simulator` (default, needs no external
- * service and never blocks the demo) and `flutterwave` (sandbox, Mobile Money + card).
+ * Providers share one interface: the built-in `simulator` (default, needs no external service),
+ * `flutterwave`, and `saspay` (hosted checkout).
  *
  * The port is deliberately narrow: create a charge, confirm it when the provider says so, and
  * report a status. Recording the `payments` row, moving the trip to `confirmed` and running the
@@ -10,7 +10,7 @@
  */
 import type { Cents, PaymentMethod } from '@safarios/shared';
 
-export type ProviderName = 'simulator' | 'flutterwave';
+export type ProviderName = 'simulator' | 'flutterwave' | 'saspay';
 
 /** Everything a provider needs to start a charge. Money is integer cents. */
 export interface ChargeRequest {
@@ -27,7 +27,7 @@ export interface ChargeRequest {
     readonly email: string;
     readonly phone?: string | undefined;
   };
-  /** Where the provider should send the browser back (Flutterwave `redirect_url`). */
+  /** Where a hosted checkout should send the browser back after success. */
   readonly redirectUrl?: string | undefined;
 }
 
@@ -62,6 +62,9 @@ export interface PaymentProvider {
 
   /** Starts a charge. Throws `ApiError` when the provider is misconfigured. */
   createCharge(request: ChargeRequest): Promise<ChargeResult>;
+
+  /** Retrieves an existing hosted checkout link, when the provider supports it. */
+  getCheckoutUrl?(providerTxRef: string): Promise<string | null>;
 
   /**
    * Re-verifies a transaction server-side. A webhook is never trusted on its own: the route

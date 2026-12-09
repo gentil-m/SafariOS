@@ -28,7 +28,6 @@ import {
   type TableAlias,
 } from '@safarios/shared';
 import type { Config, Env } from '../../env';
-import { readInboundKeys } from '../../env';
 import { nowIso } from '../../lib/time';
 import type { ReplicaClient } from '../../services/replica-client';
 import { WorkpegWriter as InboundWriter, type WritePriority } from '../../workpeg/writer';

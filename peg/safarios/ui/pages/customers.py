@@ -14,7 +14,8 @@ from workpeg.ui import ( App, Button, Column, Divider, Expanded, Icon, Input,
 from components import ( EmptyState, ErrorNote, FieldLine, LoadingState,
     MoneyText, NewRecord, PageHeader, RowEditor, StatusTag,
 )
-LIMIT = 500
+LIMIT = 100
+RELATED_LIMIT = 1000
 
 # The table namespace every table of this Peg is created with (Admin page).
 # Scoping the read to it keeps another Peg's table of the same alias out.
@@ -23,6 +24,7 @@ NAMESPACE = "safari-os"
 
 class CustomersPage(App):
     tables = State({})
+    subscribed_tables = State([])
     customers = State([])
     trips = State([])
     quotes = State([])
@@ -30,6 +32,8 @@ class CustomersPage(App):
     loading = State(True)
     error = State("")
     query = State("")
+    customer_offset = State(0)
+    customers_have_more = State(False)
 
     open_ref = State("")
     detail_open = State(False)
@@ -45,7 +49,6 @@ class CustomersPage(App):
     async def on_mount(self):
         store.page_title = "Customers"
         set_title("Customers")
-        on_table_change(self.changed)
         await self.load()
 
     async def changed(self, event):
@@ -58,22 +61,54 @@ class CustomersPage(App):
             for table in found:
                 by_alias[table.get("alias", "")] = table["uuid"]
             self.tables = by_alias
-            self.customers = await self.fetch("customers")
-            self.trips = await self.fetch("trips")
-            self.quotes = await self.fetch("quotes")
-            self.invoices = await self.fetch("invoices")
+            for alias in ["customers", "trips", "quotes", "invoices"]:
+                uuid = by_alias.get(alias, "")
+                if uuid != "" and uuid not in self.subscribed_tables:
+                    on_table_change(self.changed, table=uuid)
+                    self.subscribed_tables = self.subscribed_tables + [uuid]
+            self.customers = await self.fetch("customers", LIMIT, self.customer_offset)
+            self.customers_have_more = len(self.customers) == LIMIT
+            self.trips = await self.fetch("trips", RELATED_LIMIT, 0)
+            self.quotes = await self.fetch("quotes", RELATED_LIMIT, 0)
+            self.invoices = await self.fetch("invoices", RELATED_LIMIT, 0)
             self.error = ""
-        except Exception as e:
-            self.error = e.message
+        except Exception:
+            self.error = "Could not load tourist records. Check your access and try again."
         self.loading = False
 
-    async def fetch(self, alias):
+    async def fetch(self, alias, limit, offset):
         if self.tables.get(alias, "") == "":
             return []
-        return await workpeg.get_rows(self.tables.get(alias, ""), limit=LIMIT)
+        return await workpeg.get_rows(
+            self.tables.get(alias, ""), limit=limit, offset=offset
+        )
 
     async def retry(self):
         self.loading = True
+        await self.load()
+
+    async def next_customer_page(self):
+        if not self.customers_have_more:
+            return
+        next_offset = self.customer_offset + LIMIT
+        self.loading = True
+        try:
+            rows = await self.fetch("customers", LIMIT, next_offset)
+            self.error = ""
+            if len(rows) == 0:
+                self.customers_have_more = False
+            else:
+                self.customer_offset = next_offset
+                self.customers = rows
+                self.customers_have_more = len(rows) == LIMIT
+        except Exception:
+            self.error = "Could not load this page of tourists. Try again."
+        self.loading = False
+
+    async def previous_customer_page(self):
+        if self.customer_offset == 0:
+            return
+        self.customer_offset = self.customer_offset - LIMIT
         await self.load()
 
     def set_query(self, value):
@@ -111,9 +146,9 @@ class CustomersPage(App):
             found = []
             for row in self.customers:
                 name = row["data"].get("name", "").lower()
-                email = row["data"].get("email", "").lower()
                 country = row["data"].get("country", "").lower()
-                if needle in name or needle in email or needle in country:
+                source = row["data"].get("first_source", "").lower()
+                if needle in name or needle in country or needle in source:
                     found.append(row)
             return found
 
@@ -171,6 +206,7 @@ class CustomersPage(App):
             {"value": "whatsapp", "label": "WhatsApp"},
             {"value": "email", "label": "Email"},
             {"value": "phone", "label": "Phone"},
+            {"value": "telegram", "label": "Telegram"},
         ]
 
     def new_fields(self):
@@ -203,9 +239,14 @@ class CustomersPage(App):
             Column(
                 PageHeader(
                     "Customers",
-                    "Everyone who travels with Safari OS, and what they asked for.",
-                    Button("New customer", icon="plus", on_click=self.open_add,
-                           visible=self.tables.get("customers", "") != ""),
+                    "Tourist accounts and direct bookings, with contact details, trips and preferences.",
+                    Row(
+                        Button("Refresh", variant="outline-gray", icon="refresh",
+                               on_click=self.retry),
+                        Button("New customer", icon="plus", on_click=self.open_add,
+                               visible=self.tables.get("customers", "") != ""),
+                        gap=8,
+                    ),
                 ),
                 self.body(),
                 self.detail_modal(),
@@ -221,7 +262,7 @@ class CustomersPage(App):
         elif self.tables.get("customers", "") == "":
             return EmptyState(
                 "users", "No customer table in this business",
-                "Open Admin and run Table setup once, then load the demo data.",
+                "Open Admin and create the Workpeg tables. Customer records appear here when real tourist accounts are synced.",
                 Button("Open Admin", variant="outline-gray",
                        on_click=self.go_admin),
             )
@@ -230,17 +271,31 @@ class CustomersPage(App):
                 ErrorNote(self.error),
                 Input(TextInput(value=self.query, on_change=self.set_query),
                       label="Search",
-                      hint="Name, email or country — filters the rows already "
-                           "loaded"),
+                      hint="Name, country or source — searches this page"),
                 self.customer_table(),
+                self.customer_pager(),
                 gap=24,
             )
+
+    def customer_pager(self):
+        return Row(
+            Text(f"Page {self.customer_offset // LIMIT + 1}", variant="caption"),
+            Spacer(),
+            Button("Previous", icon="chevron-left", variant="outline-gray",
+                   disabled=self.customer_offset == 0,
+                   on_click=self.previous_customer_page),
+            Button("Next", icon="chevron-right", variant="outline-gray",
+                   disabled=not self.customers_have_more,
+                   on_click=self.next_customer_page),
+            gap=8,
+            align="center",
+        )
 
     def customer_table(self):
         if len(self.matched()) == 0:
             return EmptyState(
                 "users", "No customer matches",
-                "Clear the search, or add the customer who just called.",
+                "Clear the search, browse another page, or add the customer who just called.",
                 Button("New customer", variant="outline-gray",
                        on_click=self.open_add),
             )
@@ -274,8 +329,8 @@ class CustomersPage(App):
                 ) for c in self.matched()],
                 sortable=True,
                 page_size=25,
-                footer=Text(f"{len(self.matched())} of {len(self.customers)} "
-                            f"customers", variant="caption"),
+                footer=Text(f"{len(self.matched())} matches on this page",
+                            variant="caption"),
             )
 
     def detail_modal(self):

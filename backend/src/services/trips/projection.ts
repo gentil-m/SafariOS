@@ -20,6 +20,7 @@ import {
   type IncidentRow,
   type Itinerary,
   itinerarySchema,
+  type ParkRow,
   parseItinerary,
   type QuoteLine,
   type QuoteRow,
@@ -48,6 +49,7 @@ export interface TripProjectionInput {
   readonly accommodations: readonly AccommodationRow[];
   readonly drivers: readonly DriverRow[];
   readonly guides: readonly GuideRow[];
+  readonly parks?: readonly ParkRow[];
   /**
    * Places the operator serves, used to name a leg the operator does **not** serve (R8). They are
    * catalogue rows, not trip rows, but a refusal is about geography and there is no other source.
@@ -56,6 +58,8 @@ export interface TripProjectionInput {
     readonly ref: string;
     readonly name: string;
     readonly kind: string;
+    readonly lat?: number | null;
+    readonly lng?: number | null;
   }[];
   /** Operator contact block; from `settings` when the operator filled it in. */
   readonly operator: {
@@ -107,7 +111,7 @@ export function toQuoteView(quote: QuoteRow): QuoteView {
     .filter(isQuoteLine)
     .map((line) => ({
       kind: line.kind,
-      label: line.label,
+      label: stripDemoMarker(line.label),
       partnerCostCents: line.partnerCostCents,
       detail: line.detail,
       touristNotes: [...line.touristNotes],
@@ -142,10 +146,29 @@ export function selectQuote(trip: TripRow, quotes: readonly QuoteRow[]): QuoteRo
   return usable.sort((a, b) => b.version - a.version)[0] ?? null;
 }
 
+const LOCATION_REF_PATTERN = /^loc_[0-9A-Za-z]+$/;
+
+/** Removes the seed-data "(demo)" marker before strings reach the tourist app. */
+export function stripDemoMarker(label: string): string {
+  const trimmed = label.replace(/\s*\(demo\)\s*$/i, '').trim();
+  return trimmed === '' ? label : trimmed;
+}
+
+/** Resolves a `loc_*` ref to a catalogue place name; passes through names that are already human. */
+export function resolvePlaceLabel(
+  refOrName: string,
+  locations: TripProjectionInput['locations'],
+): string {
+  const match = locations.find((row) => row.ref === refOrName);
+  if (match !== undefined) return stripDemoMarker(match.name);
+  if (LOCATION_REF_PATTERN.test(refOrName)) return 'Place to confirm';
+  return stripDemoMarker(refOrName);
+}
+
 /** A step's title/description, resolved from the catalogue row it points at. */
 function describeStep(
   step: TripStepRow,
-  input: Pick<TripProjectionInput, 'trajets' | 'activities' | 'accommodations'>,
+  input: Pick<TripProjectionInput, 'trajets' | 'activities' | 'accommodations' | 'locations'>,
 ): { title: string; description: string | null; touristNotes: string[] } {
   switch (step.kind) {
     case 'transfer': {
@@ -154,7 +177,7 @@ function describeStep(
         return { title: 'Transfer', description: null, touristNotes: [] };
       }
       return {
-        title: `${trajet.depart} → ${trajet.arrivee}`,
+        title: `${resolvePlaceLabel(trajet.depart, input.locations)} → ${resolvePlaceLabel(trajet.arrivee, input.locations)}`,
         description: `${String(trajet.duree_minutes)} min by ${trajet.type_vehicule}`,
         touristNotes: trajet.notes_touriste === null ? [] : [trajet.notes_touriste],
       };
@@ -163,14 +186,18 @@ function describeStep(
       const activity = input.activities.find((row) => row.ref === step.activity_ref);
       return activity === undefined
         ? { title: 'Activity', description: null, touristNotes: [] }
-        : { title: activity.name, description: activity.start_time, touristNotes: [] };
+        : {
+            title: stripDemoMarker(activity.name),
+            description: activity.start_time,
+            touristNotes: [],
+          };
     }
     case 'night': {
       const accommodation = input.accommodations.find((row) => row.ref === step.accommodation_ref);
       return accommodation === undefined
         ? { title: 'Night', description: null, touristNotes: [] }
         : {
-            title: accommodation.name,
+            title: stripDemoMarker(accommodation.name),
             description: step.rooms === null ? null : `${String(step.rooms)} room(s)`,
             touristNotes: [],
           };
@@ -180,7 +207,7 @@ function describeStep(
 
 export function toStepViews(
   steps: readonly TripStepRow[],
-  input: Pick<TripProjectionInput, 'trajets' | 'activities' | 'accommodations'>,
+  input: Pick<TripProjectionInput, 'trajets' | 'activities' | 'accommodations' | 'locations'>,
 ): TripStepView[] {
   return [...steps]
     .sort((a, b) => (a.day === b.day ? a.seq - b.seq : a.day - b.day))
@@ -211,8 +238,10 @@ function bookingLabel(booking: BookingRow, input: TripProjectionInput): string {
       return input.drivers.find((row) => row.ref === booking.resource_ref)?.name ?? 'Driver';
     case 'guide':
       return input.guides.find((row) => row.ref === booking.resource_ref)?.name ?? 'Guide';
-    case 'room':
-      return input.accommodations.find((row) => row.ref === booking.resource_ref)?.name ?? 'Room';
+    case 'room': {
+      const name = input.accommodations.find((row) => row.ref === booking.resource_ref)?.name;
+      return name === undefined ? 'Room' : stripDemoMarker(name);
+    }
     case 'permit':
       return 'Park permit';
   }
@@ -259,10 +288,31 @@ export function toContacts(input: TripProjectionInput): ContactsView {
   };
 }
 
+/** Humanises a quote line label, including `loc_*` transfer legs. */
+function resolveQuoteLineLabel(label: string, locations: TripProjectionInput['locations']): string {
+  const parts = label.split(' → ');
+  if (parts.length === 2) {
+    const from = parts[0]?.trim() ?? '';
+    const to = parts[1]?.trim() ?? '';
+    return `${resolvePlaceLabel(from, locations)} → ${resolvePlaceLabel(to, locations)}`;
+  }
+  return stripDemoMarker(label);
+}
+
 /** Builds the full `TripView`. */
 export function buildTripView(input: TripProjectionInput): TripView {
   const quote = selectQuote(input.trip, input.quotes);
-  const quoteView = quote === null ? null : toQuoteView(quote);
+  const rawQuote = quote === null ? null : toQuoteView(quote);
+  const quoteView =
+    rawQuote === null
+      ? null
+      : {
+          ...rawQuote,
+          lines: rawQuote.lines.map((line) => ({
+            ...line,
+            label: resolveQuoteLineLabel(line.label, input.locations),
+          })),
+        };
   const itinerary = readItinerary(input.trip.itinerary_json);
   const steps = toStepViews(input.steps, input);
   // Only meaningful when there is no quote: the tourist app must be able to say "we do not sell
@@ -270,7 +320,7 @@ export function buildTripView(input: TripProjectionInput): TripView {
   const unavailable = quote === null ? explainMissingQuote(input, itinerary) : null;
   return {
     tripRef: input.trip.ref,
-    title: input.trip.title,
+    title: stripDemoMarker(input.trip.title),
     status: input.trip.status,
     pax: input.trip.pax,
     startDate: input.trip.start_date,

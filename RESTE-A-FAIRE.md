@@ -139,20 +139,20 @@ Ces items ne dépendent d'aucun code, et deux ont une date dure.
 Le module de synchronisation existe **côté backend** et est testé (`backend/test/replica.test.ts`,
 `backend/test/peg-sync-contract.test.ts` — contrat ajouté le 23 nov.).
 
-**Code Peg (23 nov.)** :
-- [x] Bouton **« Push to backend »** sur Admin → Sync : envoie un `POST /sync/snapshot` par table
-      (22 alias), auth Bearer `settings.sync_token`.
+**Code Peg (9 déc.)** :
+- [x] Sync configuration retirée de la table Settings ; le backend URL / credential ne sont plus
+      staff-editables. Les constantes restent vides tant qu'il n'y a pas de Worker public.
 - [x] Page **Agent orders** : après application, `POST /sync/delta` pousse la ligne cible (et
       l'ordre) vers le réplica, en plus de `claim` + `order-result` (déjà présents).
 
 **Toujours à prouver en session Workpeg réelle** (Gentil) :
 
-- [ ] **Prototype aller-retour option B de bout en bout** : backend ajoute une ligne `agent_orders`
-      (inbound) → page Peg ouverte l'applique → delta + order-result → le réplica et l'écran
-      événement convergent en **< 10 s**. Le code est là ; il n'a jamais tourné contre
-      `api.workpeg.com` + Worker local.
-- [ ] **Premier push snapshot** après « Load demo data » pour que les agents voient les 239 lignes
-      du Peg.
+- [ ] Provisionner le Worker public, son D1/KV et ses secrets de production; le Worker `safarios-backend`
+      n'existe pas encore et le D1 configuré est un placeholder.
+- [ ] Demander à Workpeg l'approbation de `agent_writes`, l'enregistrement du callback signé et son
+      secret; la configuration actuelle ne peut pas recevoir de clé inbound.
+- [ ] Après installation d'une version approuvée, créer les tables et vérifier que de vrais touristes,
+      trips, factures et paiements apparaissent. N'utiliser aucun seed de démonstration.
 - [ ] Delta automatique `on_table_change` (amélioration future ; le bouton snapshot reste la voie
       honnête pour la démo).
 - [ ] Tant que ce n'est pas fait : **ne pas montrer les deux écrans comme une seule base.** Le
@@ -160,19 +160,13 @@ Le module de synchronisation existe **côté backend** et est testé (`backend/t
 
 ### 2.2 Le Peg, à ouvrir pour de vrai
 
-- [ ] Charger les 239 lignes par « Load demo data » et **prouver l'idempotence** : deux clics = 239
-      lignes, pas 478.
-- [ ] Renseigner `settings.backend_url` et `settings.sync_token` (le seed les laisse vides), puis
-      « Check now ».
-- [ ] Confirmer `auto_apply_low_risk_orders = "true"` **dans la table du Peg** (le seed la met à
-      `true`, mais le Peg a sa propre copie).
-- [ ] Vérifier `via.key = "ref"` sur les 6 actions `get_*`/`update_*` (VERIFY V2) : nécessite Workpeg AI.
+- [ ] Soumettre une nouvelle version `main`, attendre la revue et l'installer dans le business cible.
+- [ ] Vérifier `via.key = "ref"` sur les actions `get_*`/`update_*` (VERIFY V2) : nécessite Workpeg AI.
 - [ ] Vérifier `via.filters` (V3) sur les 11 actions `list_*`.
 - [ ] Tester les 3 commandes opérateur via Workpeg AI (« who is free tomorrow? », « remind unpaid
       invoices », « weekly report »). Le repli backend (`POST /api/operator/commands`) existe et
       fonctionne ; le chemin Workpeg AI n'a jamais été exécuté.
-- [ ] Vérifier `create_inbound_key` / `get_inbound_keys` / `revoke_inbound_key` sur la page Admin
-      (V1) — 403 signifie grant manquant, pas bug.
+- [ ] Vérifier `request_permission("agent_writes")` après que Workpeg a approuvé et enregistré le callback.
 
 ### 2.3 Le mode `DATA_MODE=workpeg`
 

@@ -31,6 +31,7 @@ LIMIT = 500
 
 class PricingPage(App):
     tables = State({})
+    subscribed_tables = State([])
     trajets = State([])
     locations = State([])
     settings = State({})
@@ -49,7 +50,6 @@ class PricingPage(App):
     async def on_mount(self):
         store.page_title = "Pricing"
         set_title("Pricing")
-        on_table_change(self.changed)
         await self.load()
 
     async def changed(self, event):
@@ -62,12 +62,17 @@ class PricingPage(App):
             for table in found:
                 by_alias[table.get("alias", "")] = table["uuid"]
             self.tables = by_alias
+            for alias in ["trajets", "locations", "settings"]:
+                uuid = by_alias.get(alias, "")
+                if uuid != "" and uuid not in self.subscribed_tables:
+                    on_table_change(self.changed, table=uuid)
+                    self.subscribed_tables = self.subscribed_tables + [uuid]
             self.trajets = await self.fetch("trajets")
             self.locations = await self.fetch("locations")
             self.settings = await self.setting_map()
             self.error = ""
-        except Exception as e:
-            self.error = e.message
+        except Exception:
+            self.error = "Could not load route prices. Check your access and try again."
         self.loading = False
 
     async def fetch(self, alias):
@@ -229,7 +234,7 @@ class PricingPage(App):
         elif self.tables.get("trajets", "") == "":
             return EmptyState(
                 "tag", "No route prices in this business",
-                "Open Admin and run Table setup once, then load the demo data.",
+                "Open Admin and create the Workpeg tables. Add this business's real route prices to see them here.",
                 Button("Open Admin", variant="outline-gray",
                        on_click=self.go_admin),
             )

@@ -11,9 +11,9 @@ trip, fix a step, go back to the list", which a dialog does without a
 navigation, and a Peg page may hold only one managed socket anyway.
 """
 from workpeg.ui import ( App, Button, Column, Container, Divider, Expanded,
-    Modal, Padding, Row, SizedBox, Spacer, State, Tab, Table, TableCell,
-    TableHeader, TableRow, Tabs, Text, biz_url, navigate, on_table_change,
-    set_title, store, workpeg,
+    Input, Modal, Padding, Row, Select, SizedBox, Spacer, State, Tab, Table,
+    TableCell, TableHeader, TableRow, Tabs, Text, TextArea, TextInput, biz_url,
+    clock, dates, navigate, on_table_change, set_title, store, toast, workpeg,
 )
 
 from components import ( BudgetValue, DateText, EmptyState, ErrorNote,
@@ -30,6 +30,7 @@ NAMESPACE = "safari-os"
 
 class TripsPage(App):
     tables = State({})
+    subscribed_tables = State([])
     trips = State([])
     steps = State([])
     customers = State([])
@@ -91,9 +92,6 @@ class TripsPage(App):
     async def on_mount(self):
         store.page_title = "Trips"
         set_title("Trips")
-        # Registered BEFORE the first await: a page left mid-load keeps no
-        # listener alive on the page the person moved to.
-        on_table_change(self.changed)
         await self.load()
 
     async def changed(self, event):
@@ -109,6 +107,14 @@ class TripsPage(App):
             for table in found:
                 by_alias[table.get("alias", "")] = table["uuid"]
             self.tables = by_alias
+            for alias in [
+                "trips", "trip_steps", "customers", "trajets", "activities",
+                "accommodations", "vehicles", "drivers", "guides",
+            ]:
+                uuid = by_alias.get(alias, "")
+                if uuid != "" and uuid not in self.subscribed_tables:
+                    on_table_change(self.changed, table=uuid)
+                    self.subscribed_tables = self.subscribed_tables + [uuid]
             self.trips = await self.fetch("trips")
             self.steps = await self.fetch("trip_steps")
             self.customers = await self.fetch("customers")
@@ -120,8 +126,8 @@ class TripsPage(App):
             self.guides = await self.fetch("guides")
             self.ready = len(by_alias) > 0
             self.error = ""
-        except Exception as e:
-            self.error = e.message
+        except Exception:
+            self.error = "Could not load trip records. Check your access and try again."
         self.busy = False
         self.loading = False
 
@@ -326,8 +332,8 @@ class TripsPage(App):
             self.new_open = False
             await self.load()
             self.open_trip(data["ref"])
-        except Exception as e:
-            self.new_error = e.message
+        except Exception:
+            self.new_error = "The trip could not be created. Check your access and try again."
         self.new_saving = False
 
     async def create_customer_for(self, title):
@@ -352,8 +358,8 @@ class TripsPage(App):
             await workpeg.add_row(self.tables.get("customers", ""),
                                   {"data": data, "position": clock.now()})
             return ref
-        except Exception as e:
-            self.new_error = e.message
+        except Exception:
+            self.new_error = "The trip could not be saved. Check your access and try again."
             return ""
 
     def customer_choices(self):
@@ -500,6 +506,7 @@ class TripsPage(App):
             {"name": "pax", "label": "Travellers", "kind": "number"},
             {"name": "budget_usd", "label": "Budget", "kind": "money"},
             {"name": "flight_number", "label": "Arrival flight", "kind": "text"},
+            {"name": "arrival_at", "label": "Scheduled arrival (UTC)", "kind": "text"},
             {"name": "request_text", "label": "Original request",
              "kind": "longtext"},
         ]
@@ -800,6 +807,8 @@ class TripsPage(App):
             FieldLine("End", self.trip_by_ref(self.open_ref)["data"].get("end_date", "") or "—"),
             FieldLine("Arrival flight",
                       self.trip_by_ref(self.open_ref)["data"].get("flight_number", "") or "—"),
+            FieldLine("Scheduled arrival (UTC)",
+                      self.trip_by_ref(self.open_ref)["data"].get("arrival_at", "") or "—"),
             FieldLine("Current quote",
                       self.trip_by_ref(self.open_ref)["data"].get("current_quote_ref", "") or "—"),
             Row(
@@ -809,6 +818,10 @@ class TripsPage(App):
             ),
             HelpNote("Amounts are stored as integer US cents and shown in "
                      "dollars: 600000 in the table is $6,000.00 here."),
+            HelpNote("Before confirming airport pickup, verify the flight number and arrival time "
+                     "with the airline. Safari OS does not determine visa eligibility or transit "
+                     "rules; direct the traveller to the official immigration authority and escalate "
+                     "uncertain cases."),
             gap=12,
         )
 
@@ -955,8 +968,8 @@ class TripsPage(App):
             toast("Step added", kind="success")
             self.step_new_open = False
             await self.load()
-        except Exception as e:
-            self.step_new_error = e.message
+        except Exception:
+            self.step_new_error = "The trip step could not be created. Check your access and try again."
         self.step_new_saving = False
 
     def new_step_button(self):

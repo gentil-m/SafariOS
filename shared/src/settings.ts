@@ -23,8 +23,6 @@ export const SETTING_KEYS = [
   'auto_apply_low_risk_orders',
   'max_driving_minutes_per_day',
   'early_trek_before',
-  'backend_url',
-  'sync_token',
 ] as const;
 export type SettingKey = (typeof SETTING_KEYS)[number];
 
@@ -58,8 +56,6 @@ export interface RuntimeSettings extends PricingSettings {
   readonly autoApplyLowRiskOrders: boolean;
   readonly maxDrivingMinutesPerDay: number;
   readonly earlyTrekBefore: TimeOfDay;
-  readonly backendUrl: string | null;
-  readonly syncToken: string | null;
 }
 
 /** Rules used by `itinerary.ts`; keeps the validator independent from the whole settings. */
@@ -130,11 +126,6 @@ function readTime(map: Map<string, string>, key: SettingKey, fallback: TimeOfDay
   return parsed.success ? parsed.data : fallback;
 }
 
-function readString(map: Map<string, string>, key: SettingKey): string | null {
-  const raw = map.get(key)?.trim();
-  return raw === undefined || raw === '' ? null : raw;
-}
-
 /** Decodes the pricing rates (the only settings `computeQuote` reads). */
 export function readPricingSettings(source: SettingsSource): PricingSettings {
   const map = toMap(source);
@@ -165,8 +156,6 @@ export function readRuntimeSettings(source: SettingsSource): RuntimeSettings {
     ...readPricingSettings(source),
     ...readPlannerSettings(source),
     autoApplyLowRiskOrders: readBoolean(map, 'auto_apply_low_risk_orders', false),
-    backendUrl: readString(map, 'backend_url'),
-    syncToken: readString(map, 'sync_token'),
   };
 }
 
@@ -186,8 +175,6 @@ export function encodeSettings(
     auto_apply_low_risk_orders: String(settings.autoApplyLowRiskOrders),
     max_driving_minutes_per_day: String(settings.maxDrivingMinutesPerDay),
     early_trek_before: settings.earlyTrekBefore,
-    backend_url: settings.backendUrl ?? '',
-    sync_token: settings.syncToken ?? '',
   };
   return SETTING_KEYS.map((key) => ({
     ref: newRawRef('set'),

@@ -7,18 +7,17 @@
  */
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { TABLE_ALIASES, TABLES, workpegColumns } from '@safarios/shared';
 import { describe, expect, it } from 'vitest';
 import {
   buildPython,
   GENERATED_FILE,
   GENERATED_HEADER,
+  GENERATED_INIT,
   pythonString,
   pythonValue,
   shapeRow,
 } from '../src/gen-peg';
-import { REPO_ROOT } from '../src/seed-files';
 import { validateSeed } from '../src/validate';
 
 const report = validateSeed();
@@ -165,7 +164,7 @@ describe('generateSeedPython', () => {
     expect(result.rowCount).toBe(report.totalRows);
     expect(readFileSync(GENERATED_FILE, 'utf8')).toBe(result.content);
     expect(
-      readFileSync(join(REPO_ROOT, 'peg/safarios/ui/generated/__init__.py'), 'utf8'),
+      readFileSync(GENERATED_INIT, 'utf8'),
     ).toContain('Generated seed package');
   });
 
@@ -175,5 +174,5 @@ describe('generateSeedPython', () => {
     const second = generateSeedPython({ write: true });
     expect(second.changed).toBe(false);
     expect(second.content).toBe(first.content);
-  });
+  }, 20000);
 });

@@ -1,21 +1,16 @@
-"""Inbox: customer messages on every channel.
+"""Inbox: real customer messages linked to their trips.
 
 Reads `channel_messages` and `trips`. Writes `trip_ref` and `processed` through
-RowEditor. The test tab posts to `POST {BACKEND_URL}/api/sim/channel-message`
-using `BACKEND_URL` / `SYNC_TOKEN` compiled with the page (see config.py).
+RowEditor.
 """
 from workpeg.ui import ( App, Button, Column, Expanded, Input, Modal, Padding,
-    Row, Select, Spacer, State, Tab, Table, TableCell, TableHeader, TableRow,
-    Tabs, Text, TextArea, TextInput, biz_url, http, navigate, on_table_change,
-    set_title, store, toast, workpeg,
+    Row, Spacer, State, Table, TableCell, TableHeader, TableRow, Text,
+    TextInput, biz_url, navigate, on_table_change, set_title, store, workpeg,
 )
 
 from components import ( EmptyState, ErrorNote, LoadingState, PageHeader,
-    RowEditor, Section, StatusTag, WhenText,
+    RowEditor, StatusTag, WhenText,
 )
-# Must match config.py (same file constants are required by the Peg compiler).
-BACKEND_URL = "http://localhost:8787"
-SYNC_TOKEN = "dev-sync-change-me"
 
 LIMIT = 500
 
@@ -26,38 +21,17 @@ NAMESPACE = "safari-os"
 
 class InboxPage(App):
     tables = State({})
+    subscribed_tables = State([])
     messages = State([])
     trips = State([])
     loading = State(True)
     error = State("")
-    send_error = State("")
-    sending = State(False)
-
-    channel = State("whatsapp")
-    sender = State("")
-    message_body = State("")
-
-    tab = State(0)
 
     editing = State(False)
     edit_table = State("")
     edit_row_id = State(0)
     edit_draft = State({})
     edit_label = State("")
-
-    def api_base(self):
-        return BACKEND_URL
-
-    def api_token(self):
-        return SYNC_TOKEN
-
-    def api_ready(self):
-        return BACKEND_URL != "" and SYNC_TOKEN != ""
-
-    def api_label(self):
-        if BACKEND_URL == "":
-            return "not configured"
-        return BACKEND_URL
 
     def friendly_error(self, message):
         text = message if message != "" else ""
@@ -92,8 +66,9 @@ class InboxPage(App):
                 by_alias[table.get("alias", "")] = table["uuid"]
             self.tables = by_alias
             msg_uuid = by_alias.get("channel_messages", "")
-            if msg_uuid != "":
+            if msg_uuid != "" and msg_uuid not in self.subscribed_tables:
                 on_table_change(self.changed, table=msg_uuid)
+                self.subscribed_tables = self.subscribed_tables + [msg_uuid]
             self.messages = await self.fetch("channel_messages")
             self.trips = await self.fetch("trips")
             self.error = ""
@@ -117,59 +92,6 @@ class InboxPage(App):
             self.error = ""
         except Exception as e:
             self.error = self.friendly_error(e.message)
-
-    # --- backend -----------------------------------------------------------
-
-    def backend(self):
-        return self.api_base()
-
-    def token(self):
-        return self.api_token()
-
-    def backend_ready(self):
-        return self.api_ready()
-
-    def set_channel(self, value):
-        self.channel = value
-
-    def set_sender(self, value):
-        self.sender = value
-
-    def set_body(self, value):
-        self.message_body = value
-
-    async def send_message(self):
-        if self.sending:
-            return
-        if not self.backend_ready():
-            self.send_error = (
-                "The backend is not configured in this Peg build yet.")
-            return
-        if self.sender == "" or self.message_body == "":
-            self.send_error = "A sender and a message body are both required."
-            return
-        self.sending = True
-        self.send_error = ""
-        try:
-            await http.post(
-                self.backend() + "/api/sim/channel-message",
-                {"channel": self.channel, "sender": self.sender,
-                 "body": self.message_body},
-                auth=self.token(),
-            )
-            toast("Message received — the orchestrator is handling it",
-                  kind="success")
-            self.sender = ""
-            self.message_body = ""
-        except Exception as e:
-            self.send_error = self.readable(e.message)
-        self.sending = False
-
-    def readable(self, message):
-        if message == "":
-            return ("The backend did not answer. Check that it is running and "
-                    "that BACKEND_URL in config.py matches the Worker.")
-        return self.friendly_error(message)
 
     def go_admin(self):
         navigate(biz_url("/admin"))
@@ -246,18 +168,14 @@ class InboxPage(App):
         elif self.tables.get("channel_messages", "") == "":
             return EmptyState(
                 "inbox", "No inbox table in this business",
-                "Open Admin and run Table setup once, then load the demo data.",
+                "Open Admin and create the Workpeg tables. Messages appear here when real tourist requests arrive.",
                 Button("Open Admin", variant="outline-gray",
                        on_click=self.go_admin),
             )
         else:
             return Column(
                 ErrorNote(self.error),
-                Tabs(
-                    Tab("Messages", self.message_list()),
-                    Tab("Simulate a message", self.simulator_panel()),
-                    value=self.tab, on_change=self.set_tab,
-                ),
+                self.message_list(),
                 self.edit_modal(),
                 gap=24,
             )
@@ -266,10 +184,7 @@ class InboxPage(App):
         if len(self.messages) == 0:
             return EmptyState(
                 "inbox", "No message yet",
-                "A request from the website appears here, and the simulator on "
-                "the next tab stands in for WhatsApp and email.",
-                Button("Simulate a message", variant="outline-gray",
-                       on_click=self.show_simulator),
+                "Real customer messages appear here after the website or channel webhook sends them.",
             )
         else:
             return Table(
@@ -312,61 +227,6 @@ class InboxPage(App):
             return StatusTag("done")
         else:
             return StatusTag("pending")
-
-    def set_tab(self, value):
-        self.tab = value
-
-    def show_simulator(self):
-        # The strip is controlled by `self.tab`, so this really opens the
-        # second panel rather than telling the person where to click.
-        self.tab = 1
-
-    def simulator_panel(self):
-        return Section(
-            "Stand in for WhatsApp or email",
-            "The demo uses these two channels as simulations: the message goes "
-            "to the backend, which appends it to the inbox the way a real "
-            "webhook would.",
-            Column(
-                ErrorNote(self.send_error),
-                Row(
-                    Select(
-                        options=[
-                            {"value": "whatsapp", "label": "WhatsApp"},
-                            {"value": "email", "label": "Email"},
-                        ],
-                        value=self.channel, on_change=self.set_channel,
-                        label="Channel",
-                    ),
-                    Expanded(
-                        Input(TextInput(value=self.sender,
-                                        on_change=self.set_sender),
-                              label="Sender",
-                              hint="Phone number or email address"),
-                    ),
-                    gap=16, align="end",
-                ),
-                Input(TextArea(value=self.message_body, on_change=self.set_body, rows=4),
-                      label="Message",
-                      hint="What the customer wrote, verbatim."),
-                Row(
-                    Spacer(),
-                    self.send_button(),
-                ),
-                Text("Backend: " + self.api_label(), variant="caption"),
-                gap=16,
-            ),
-        )
-
-    def send_button(self):
-        if self.sending:
-            return Button("Sending...", disabled=True)
-        elif not self.backend_ready():
-            return Button("Configure config.py first",
-                          variant="outline-gray", on_click=self.go_admin)
-        else:
-            return Button("Message received", icon="send",
-                          on_click=self.send_message)
 
     def edit_modal(self):
         return Modal(

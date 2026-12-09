@@ -6,7 +6,7 @@
     {
       "name": "agent_writes",
       "kind": "inbound",
-      "purpose": "Adds agent records and order rows as the backend runs trip automation.",
+      "purpose": "Adds real tourist, trip, payment, message, log and agent-order records from the Safari OS backend.",
       "ask": "settings",
       "inbound": { "table": "*" }
     }
@@ -427,25 +427,6 @@
         "filters": ["status", "risk"]
       },
       "parameters": { "type": "object", "properties": {} }
-    },
-    {
-      "name": "update_agent_order",
-      "title": "Approve or reject an agent order",
-      "description": "Sets the status of one agent order, addressed by its ref: approved, rejected or failed, with an optional error message and the moment it was applied.",
-      "risk": "write",
-      "via": {
-        "table": "agent_orders",
-        "operation": "update",
-        "fields": {
-          "ref": "ref",
-          "status": "status",
-          "error": "error",
-          "applied_at": "applied_at"
-        },
-        "key": "ref"
-      },
-      "parameters": { "type": "object", "properties": {} },
-      "confirm": "Update agent order {ref}?"
     },
     {
       "name": "list_accommodations",

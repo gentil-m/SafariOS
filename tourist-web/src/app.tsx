@@ -2,26 +2,29 @@
  * Route table: public pages, Google onboarding wizard, then the trip shell.
  */
 import { Route, Routes } from 'react-router';
-import { GuestRoute, OnboardingRoute, ProtectedRoute } from './components/auth-route-guards';
 import { AppShell } from './components/app-shell';
+import { GuestRoute, OnboardingRoute, ProtectedRoute } from './components/auth-route-guards';
 import { AboutPage } from './pages/about';
-import { PrivacyPage } from './pages/privacy';
-import { TermsPage } from './pages/terms';
 import { AuthGoogleCallbackPage } from './pages/auth-google-callback';
 import { ChatPage } from './pages/chat';
-import { TripPage } from './pages/trip';
+import { CurrentTravelPage } from './pages/current-travel';
 import { DashboardPage } from './pages/dashboard';
 import { LoginPage } from './pages/login';
 import { MyTripPage } from './pages/my-trip';
 import { NotFoundPage } from './pages/not-found';
 import { OnboardingCompanionPage } from './pages/onboarding/companion';
+import { OnboardingGooglePage } from './pages/onboarding/google';
 import { OnboardingLegalPage } from './pages/onboarding/legal';
 import { OnboardingPaymentPage } from './pages/onboarding/payment';
-import { OnboardingGooglePage } from './pages/onboarding/google';
 import { OnboardingProfilePage } from './pages/onboarding/profile';
 import { PayPage } from './pages/pay';
+import { PrivacyPage } from './pages/privacy';
 import { QuotePage } from './pages/quote';
 import { SettingsPage } from './pages/settings';
+import { SitesPage } from './pages/sites';
+import { TermsPage } from './pages/terms';
+import { TripPage } from './pages/trip';
+import { TripRequestsPage } from './pages/trip-requests';
 
 export function AppRoutes() {
   return (
@@ -44,6 +47,9 @@ export function AppRoutes() {
         <Route element={<ProtectedRoute />}>
           <Route index element={<DashboardPage />} />
           <Route path="trip" element={<TripPage />} />
+          <Route path="requests" element={<TripRequestsPage />} />
+          <Route path="current-travel" element={<CurrentTravelPage />} />
+          <Route path="sites" element={<SitesPage />} />
           <Route path="chat" element={<ChatPage />} />
           <Route path="quote" element={<QuotePage />} />
           <Route path="pay" element={<PayPage />} />

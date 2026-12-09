@@ -117,7 +117,7 @@ export const healthResponseSchema = z.object({
   dataMode: z.enum(['local-seed', 'workpeg']),
   /** Whether the simulators are enabled (`DEMO_MODE`). */
   demoMode: z.boolean(),
-  paymentProvider: z.enum(['simulator', 'flutterwave']),
+  paymentProvider: z.enum(['simulator', 'flutterwave', 'saspay']),
   /** Per-table replica freshness, so the demo can spot a stale sync at a glance. */
   tables: z.array(
     z.object({

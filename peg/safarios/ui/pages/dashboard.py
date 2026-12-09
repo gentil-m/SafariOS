@@ -22,6 +22,7 @@ NAMESPACE = "safari-os"
 
 class DashboardPage(App):
     tables = State({})
+    subscribed_tables = State([])
     payments = State([])
     invoices = State([])
     trips = State([])
@@ -35,7 +36,6 @@ class DashboardPage(App):
     async def on_mount(self):
         store.page_title = "Dashboard"
         set_title("Dashboard")
-        on_table_change(self.changed)
         await self.load()
 
     async def changed(self, event):
@@ -48,6 +48,14 @@ class DashboardPage(App):
             for table in found:
                 by_alias[table.get("alias", "")] = table["uuid"]
             self.tables = by_alias
+            for alias in [
+                "payments", "invoices", "trips", "vehicles", "incidents",
+                "agent_orders", "channel_messages",
+            ]:
+                uuid = by_alias.get(alias, "")
+                if uuid != "" and uuid not in self.subscribed_tables:
+                    on_table_change(self.changed, table=uuid)
+                    self.subscribed_tables = self.subscribed_tables + [uuid]
             self.payments = await self.fetch("payments")
             self.invoices = await self.fetch("invoices")
             self.trips = await self.fetch("trips")
@@ -56,8 +64,8 @@ class DashboardPage(App):
             self.orders = await self.fetch("agent_orders")
             self.messages = await self.fetch("channel_messages")
             self.error = ""
-        except Exception as e:
-            self.error = e.message
+        except Exception:
+            self.error = "Could not load the dashboard. Check your access and try again."
         self.loading = False
 
     async def fetch(self, alias):
@@ -189,7 +197,7 @@ class DashboardPage(App):
         elif not self.has_tables():
             return EmptyState(
                 "database", "This business has no tables yet",
-                "Open Admin and run Table setup once, then load the demo data.",
+                "Open Admin and create the Workpeg tables. This dashboard fills with this business's real records.",
                 Button("Open Admin", variant="outline-gray",
                        on_click=self.go_admin),
             )
@@ -198,7 +206,7 @@ class DashboardPage(App):
                 ErrorNote(self.error),
                 self.figures(),
                 self.alerts(),
-                self.demo_commands(),
+                self.example_questions(),
                 gap=24,
             )
 
@@ -289,11 +297,11 @@ class DashboardPage(App):
             gap=8, align="center",
         )
 
-    def demo_commands(self):
+    def example_questions(self):
         return Section(
             "Ask the operator assistant",
             "Open Workpeg AI and pick the skill that matches the question, or "
-            "type one of these three demo commands.",
+            "ask one of these questions about this business's real records.",
             Column(
                 Row(Icon("message-circle", size=16),
                     Text("who is free tomorrow?"), gap=8, align="center"),

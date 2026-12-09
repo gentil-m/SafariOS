@@ -180,7 +180,7 @@ SafariOS/
 │   ├── src/routes/{trips,payments,webhooks,sync,operator,sim,logs,health}.ts
 │   ├── src/do/{orchestrator,realtime-hub,replica}.ts
 │   ├── src/workpeg/writer.ts  # inbound-key client + token-bucket rate limiter
-│   ├── src/payments/{simulator,flutterwave}.ts
+│   ├── src/payments/{simulator,flutterwave,saspay}.ts
 │   ├── .dev.vars.example
 │   └── test/
 ├── tourist-web/               # React + Vite + TS (teammate's area — see §17)
@@ -280,6 +280,7 @@ Verify Cloudflare specifics (config keys, limits) at https://developers.cloudfla
 |---|---|---|
 | Built-in simulator | Default provider (`PAYMENT_PROVIDER=simulator`) | confirms after a few seconds, emits `payment.succeeded` |
 | Flutterwave sandbox | Mobile Money (Rwanda) + card, test mode | `PAYMENT_PROVIDER=flutterwave`; keys provided by Gentil (tasks.md); read the current API at https://developer.flutterwave.com/ (hosted checkout / payment link, webhook signature header, Rwanda mobile money option, test cards/numbers). Verify the webhook signature **and** re-verify the transaction server-side before marking paid. Never log keys. |
+| SasPay hosted checkout | International card and supported African payment methods | `PAYMENT_PROVIDER=saspay`; configure `SASPAY_API_KEY` as a Worker secret and `PUBLIC_APP_ORIGIN`. Card details are entered on SasPay's hosted page; verify the checkout status server-side before settling. Payouts stay disabled until fixed egress is whitelisted. |
 
 ---
 
@@ -313,17 +314,17 @@ Common columns on every table: `ref` (text, required, unique by convention), `cr
 | `quotes` | Quote versions | `trip_ref`, `version`, `lines_json`, `subtotal_usd`, `margin_usd`, `tax_usd`, `total_usd`, `deposit_usd`, `tourist_notes_json`, `explanation`, `status` (draft/sent/accepted/superseded) |
 | `bookings` | Holds / reservations | `trip_ref`, `kind` (room/permit/vehicle/driver/guide), `resource_ref`, `date_from`, `date_to`, `qty`, `status` (held/confirmed/released), `partner_cost_usd`, `commission_usd` |
 | `invoices` | Invoices | `trip_ref`, `quote_ref`, `number`, `amount_usd`, `due_date`, `status` (draft/issued/partially_paid/paid/overdue) |
-| `payments` | Payments | `trip_ref`, `invoice_ref`, `amount_usd`, `method` (momo/card/cash/bank), `provider` (simulator/flutterwave/manual), `provider_tx_ref`, `status` (pending/succeeded/failed) |
+| `payments` | Payments | `trip_ref`, `invoice_ref`, `amount_usd`, `method` (momo/card/cash/bank), `provider` (simulator/flutterwave/saspay/manual), `provider_tx_ref`, `status` (pending/succeeded/failed) |
 | `channel_messages` | Simulated WhatsApp/email inbox + real web requests | `channel` (`web`/`whatsapp`/`email`/`phone`), `sender`, `body`, `received_at`, `trip_ref`, `processed` |
 | `incidents` | Live trip incidents | `trip_ref`, `type` (flight_delay/vehicle_breakdown/park_closed), `payload_json`, `status` (open/resolved/needs_operator), `resolution_summary` |
 | `agent_orders` | **"Ordres"**: changes requested by agents | `run_id`, `agent`, `op` (update/delete), `table_alias`, `target_ref`, `patch_json`, `reason`, `risk` (low/high), `status` (pending/approved/applied/rejected/failed), `error`, `applied_at` |
 | `agent_logs` | Write-only audit trail (see the note below) | `run_id`, `agent`, `tool`, `input_json`, `output_json`, `status`, `duration_ms`, `ts` |
-| `settings` | Config | `key`, `value` (e.g. `margin_pct`, `deposit_pct`, `tax_pct`, `auto_apply_low_risk_orders`, `backend_url`, `sync_token`) |
+| `settings` | Operator settings only | `key`, `value` (e.g. `margin_pct`, `deposit_pct`, `tax_pct`, `auto_apply_low_risk_orders`); never store service URLs or credentials here |
 
 Notes
-- `sync_token` lives in the `settings` table (readable only by business members, permission `"760"`), so it is **not** hard-coded in the compiled Peg JavaScript. `VERIFY(workpeg)` whether a better documented auth exists for Peg → external API calls; add to open questions.
+- Service URLs and credentials are runtime configuration, never rows in the staff-readable settings table. Staff settings use owner-only table permission (`"700"`); monetary tables are `"740"` so staff can read but not write.
 - **`update_row` replaces the whole `data` payload.** `update_row(uuid, row_id, patch)` sends `{data: ...}` which is stored **whole**, not merged — an unmentioned column is wiped. Every writer must **read the row, copy all its columns, then change the intended ones**, and a `read-modify-write` helper must exist in the Peg **before any update page is written**. `add_rows(uuid, rows)` bulk insert exists: use it for the seed loader (250 rows) instead of N single inserts.
-- Inbound keys: created from the Peg Admin page with `create_inbound_key` (**needs the top-level `"scopes": ["inbound"]` in `workpeg.json`, granted by Workpeg to the business — see R3; it is not a manifest `permissions` entry**), one per table the backend must add rows to (`trips`, `customers`, `quotes`, `bookings`, `invoices`, `payments`, `channel_messages`, `incidents`, `agent_orders`, `agent_logs`, `trip_steps`). Max **20 keys per table**. Gentil copies them into Worker secrets. `get_inbound_keys` and `revoke_inbound_key` exist (the Admin page needs both: minting keys by hand for 11 tables and never showing them again is not workable). Request format: `POST https://api.workpeg.com/v1/inbound/rows/`, `Authorization: Bearer wpin_<key>`, body exactly `{"data": {<column id>: <value>}}`, optional `Idempotency-Key` (1–100 printable chars; same key twice = one row — **the only crash-safe retry**), 256 KiB body cap, `201 {id, business, table}`, never echoes row data. A browser-originated request (with an `Origin` header) is refused.
+- Inbound access: the Peg declares exactly one `inbound` permission for its own tables (`"table": "*"`), and requests it with `workpeg.request_permission` after an operator click. Workpeg must approve the Peg permission and register the Workpeg-signed callback on the backend; the callback receives each granted key. The backend then adds real rows only through that inbound key. `create_inbound_key` is closed and must not be used.
 - Rate limits: WorkpegWriter keeps a token bucket per key (≤ 100/min to keep margin) and per table (≤ 200/min); a third limit exists — **30 bad keys per minute per address**. `agent_logs` is lowest priority and can be batched/summarised if the budget is exceeded (the live log is served from the backend anyway).
 - **`agent_logs` is not a mirror.** ReplicaDO is the **only source for the live view**; `agent_logs` is a **write-only audit trail, lossy by design and lowest priority** (see §10.2).
 - Commissions MVP: computed (`bookings.commission_usd` and in reports), no separate table.
@@ -388,7 +389,7 @@ Event → agents (state machine; each run has a `run_id`):
 
 Rules: max 8 tool iterations per run; LLM timeout + 1 retry + model fallback; **deterministic fallback** for the demo path (e.g. if the LLM fails, use the closest template unchanged and still compute the quote in code) so the demo never blocks; runs are idempotent per event id.
 
-**Human validation (R6) and the demo:** orders have `risk`. High-risk orders (cancel, price change, delete) always wait for operator approval in the Peg. Low-risk orders (shift a transfer, reassign a free driver) are auto-applied by the open operator page **only if** `settings.auto_apply_low_risk_orders = true`. The demo script says the Trip Monitor reorganises "without human action" — **ask Gentil** whether the demo runs with auto-apply on, or shows the operator clicking "Approve" once; record his answer in the decision log.
+**Human validation (R6):** every agent order requires an explicit operator click. The Peg applies only its allowlisted non-money, non-status assignment fields; the default for `auto_apply_low_risk_orders` is false.
 
 ### 10.2 Action log
 **ReplicaDO is the only source for the live view; `agent_logs` is a write-only audit trail, lossy by design and lowest priority.** Every tool call → `AgentLog` event `{ run_id, agent, tool, input, output, status, duration_ms, ts }` → stored in ReplicaDO (primary for the live view), broadcast on RealtimeHub (`operator` room and the trip room if relevant), written best-effort to the `agent_logs` table through WorkpegWriter (lowest priority, may be batched or dropped). Shown live in the Peg "Agent log" page and as a small "what the agents are doing" panel in the tourist app.
@@ -462,7 +463,7 @@ Never commit secrets. Commit only `*.example` files. `.gitignore` must include: 
 | `SYNC_TOKEN` | secret + Peg `settings` table | long random string, rotate if leaked |
 | `DATA_MODE` | vars | `local-seed` \| `workpeg` |
 | `DEMO_MODE` | vars | enables simulators |
-| `PAYMENT_PROVIDER` | vars | `simulator` \| `flutterwave` |
+| `PAYMENT_PROVIDER` | vars | `simulator` \| `flutterwave` \| `saspay` |
 | `FLW_PUBLIC_KEY`, `FLW_SECRET_KEY`, `FLW_WEBHOOK_HASH` (names per current Flutterwave docs) | secrets | sandbox keys from Gentil |
 | `ALLOWED_ORIGINS` | vars | comma-separated |
 | `VITE_API_BASE_URL`, `VITE_WS_URL` | `tourist-web/.env.local` | **public** values only, no secrets in the frontend |

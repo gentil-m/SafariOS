@@ -15,7 +15,7 @@ import { EventPublisher } from '../src/services/events';
 import { ReplicaClient } from '../src/services/replica-client';
 import { TripService } from '../src/services/trips/service';
 import { WorkpegWriter as InboundWriter } from '../src/workpeg/writer';
-import { resetReplica, testEnv } from './helpers';
+import { replicaRows, resetReplica, testEnv } from './helpers';
 
 interface SentBody {
   readonly data: Record<string, unknown>;
@@ -81,6 +81,66 @@ beforeEach(async () => {
 });
 
 describe('a trip row reaches Workpeg when there is a Peg', () => {
+  it('adds completed tourist accounts to the Peg CRM once, without private payment data', async () => {
+    const inbound = fakeInbound();
+    const service = tripService(workpegWriter(inbound.fetchImpl, ['customers']));
+    const user = {
+      accountRef: 'cus_01JBH7ZZZZZZZZZZZZZZZZZZZZ',
+      email: 'tourist.account@example.com',
+      fullName: 'Alex Tourist',
+      country: 'FR',
+      phone: '+33123456789',
+      createdAt: '2026-12-01T10:00:00.000Z',
+      onboardingCompleted: true,
+    };
+
+    await service.syncTouristCustomer(user);
+
+    const customer = (await replicaRows('customers')).find((row) => row['ref'] === user.accountRef);
+    expect(customer).toMatchObject({
+      ref: user.accountRef,
+      email: user.email,
+      name: user.fullName,
+      country: user.country,
+      phone: user.phone,
+      first_source: 'web',
+    });
+    const sentCustomer = inbound.sent.find((entry) => entry.body.data['ref'] === user.accountRef);
+    expect(sentCustomer?.key).toBe(user.accountRef);
+    expect(sentCustomer?.body.data).not.toHaveProperty('last4');
+
+    // Login/callback retries find the existing customer instead of adding it twice.
+    await service.syncTouristCustomer(user);
+    expect(
+      (await replicaRows('customers')).filter((row) => row['ref'] === user.accountRef),
+    ).toHaveLength(1);
+    expect(inbound.sent.filter((entry) => entry.body.data['ref'] === user.accountRef)).toHaveLength(
+      1,
+    );
+  });
+
+  it('does not add an account to the CRM before onboarding is complete', async () => {
+    const inbound = fakeInbound();
+    const service = tripService(workpegWriter(inbound.fetchImpl, ['customers']));
+
+    await service.syncTouristCustomer({
+      accountRef: 'cus_01JBH7ZZZZZZZZZZZZZZZZZZZZ',
+      email: 'unfinished.account@example.com',
+      fullName: 'Unfinished Tourist',
+      country: 'FR',
+      phone: null,
+      createdAt: '2026-12-01T10:00:00.000Z',
+      onboardingCompleted: false,
+    });
+
+    expect(
+      (await replicaRows('customers')).some(
+        (row) => row['email'] === 'unfinished.account@example.com',
+      ),
+    ).toBe(false);
+    expect(inbound.sent).toHaveLength(0);
+  });
+
   it('pushes the trips row it stored, with the row ref as the Idempotency-Key', async () => {
     const inbound = fakeInbound();
     const service = tripService(workpegWriter(inbound.fetchImpl, ['customers', 'trips']));

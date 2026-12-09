@@ -19,6 +19,7 @@
 import type { IncidentRow, TripStepRow } from '@safarios/shared';
 import { classifyRisk, formatUsd, makeEvent, newRawRef } from '@safarios/shared';
 import { readOne, readTable } from '../../data/rows';
+import { pickupStartFromArrival } from '../../domain/airport-pickup';
 import {
   activityOfStep,
   busyWindowsFor,
@@ -28,7 +29,6 @@ import {
   tripStepsOf,
 } from '../../domain/availability';
 import { loadCatalogue, loadTrip } from '../../domain/catalogue';
-import { pickupStartFromArrival } from '../../domain/airport-pickup';
 import type { AgentContext } from '../../ports';
 import { addMinutes, epochMs, kigaliDate } from '../../time';
 import {
@@ -71,6 +71,8 @@ interface IncidentPayload {
   readonly hours?: number;
   readonly flight_number?: string;
   readonly original_arrival_at?: string;
+  readonly new_arrival_at?: string;
+  readonly newArrivalAt?: string;
   readonly vehicle_ref?: string;
   readonly spare_vehicle_ref?: string;
   readonly free_driver_ref?: string;
@@ -188,7 +190,9 @@ async function handleFlightDelay(
         ? payload.newArrivalAt
         : null;
   const newStart =
-    delayedArrival !== null ? pickupStartFromArrival(delayedArrival) : addMinutes(baseStart, hours * 60);
+    delayedArrival !== null
+      ? pickupStartFromArrival(delayedArrival)
+      : addMinutes(baseStart, hours * 60);
   const duration =
     transfer.end_at === null
       ? 25
@@ -933,7 +937,11 @@ export function monitorOperationalSuccess(
 
 /** True when the incident is closed or escalated — ends the forced tool phase. */
 export function monitorToolPhaseComplete(
-  toolCalls: readonly { readonly tool: string; readonly status: string; readonly output: unknown }[],
+  toolCalls: readonly {
+    readonly tool: string;
+    readonly status: string;
+    readonly output: unknown;
+  }[],
 ): boolean {
   return toolCalls.some(
     (record) =>
@@ -944,7 +952,11 @@ export function monitorToolPhaseComplete(
 
 /** Prompt for the model when it answers in prose before the operational sequence is done. */
 export function monitorIdleNudge(
-  toolCalls: readonly { readonly tool: string; readonly status: string; readonly output: unknown }[],
+  toolCalls: readonly {
+    readonly tool: string;
+    readonly status: string;
+    readonly output: unknown;
+  }[],
 ): string | null {
   if (monitorToolPhaseComplete(toolCalls)) return null;
   const remaining: string[] = [];

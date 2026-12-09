@@ -29,6 +29,7 @@ NAMESPACE = "safari-os"
 
 class ResourcesPage(App):
     tables = State({})
+    subscribed_tables = State([])
     vehicles = State([])
     drivers = State([])
     guides = State([])
@@ -49,7 +50,6 @@ class ResourcesPage(App):
     async def on_mount(self):
         store.page_title = "Resources"
         set_title("Resources")
-        on_table_change(self.changed)
         self.day = dates.today("Africa/Kigali")
         await self.load()
 
@@ -63,6 +63,14 @@ class ResourcesPage(App):
             for table in found:
                 by_alias[table.get("alias", "")] = table["uuid"]
             self.tables = by_alias
+            for alias in [
+                "vehicles", "drivers", "guides", "bookings", "trip_steps",
+                "trips",
+            ]:
+                uuid = by_alias.get(alias, "")
+                if uuid != "" and uuid not in self.subscribed_tables:
+                    on_table_change(self.changed, table=uuid)
+                    self.subscribed_tables = self.subscribed_tables + [uuid]
             self.vehicles = await self.fetch("vehicles")
             self.drivers = await self.fetch("drivers")
             self.guides = await self.fetch("guides")
@@ -70,8 +78,8 @@ class ResourcesPage(App):
             self.steps = await self.fetch("trip_steps")
             self.trips = await self.fetch("trips")
             self.error = ""
-        except Exception as e:
-            self.error = e.message
+        except Exception:
+            self.error = "Could not load operations records. Check your access and try again."
         self.loading = False
 
     async def fetch(self, alias):
@@ -283,7 +291,7 @@ class ResourcesPage(App):
         elif self.tables.get("vehicles", "") == "":
             return EmptyState(
                 "car", "No fleet table in this business",
-                "Open Admin and run Table setup once, then load the demo data.",
+                "Open Admin and create the Workpeg tables. Fleet and guide records appear when this business adds them.",
                 Button("Open Admin", variant="outline-gray",
                        on_click=self.go_admin),
             )

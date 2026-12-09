@@ -27,6 +27,7 @@ import { healthRoutes, logRoutes, simulatorRoutes } from './routes/sim';
 import { syncRoutes } from './routes/sync';
 import { telegramRoutes } from './routes/telegram';
 import { touristRoutes } from './routes/tourist';
+import { voiceRoutes } from './routes/voice';
 import { workpegRoutes } from './routes/workpeg';
 import { buildServices } from './services/index';
 
@@ -81,6 +82,7 @@ app.route('/health', healthRoutes);
 app.route('/api/auth', authRoutes);
 app.route('/api/telegram', telegramRoutes);
 app.route('/api', touristRoutes);
+app.route('/api/voice', voiceRoutes);
 app.route('/api/operator', operatorRoutes);
 app.route('/api/sim', simulatorRoutes);
 app.route('/api', logRoutes);

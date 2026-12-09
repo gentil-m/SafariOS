@@ -6,9 +6,14 @@
  */
 
 import { asCents } from '@safarios/shared';
-import { screen } from '@testing-library/react';
+import { useEffect } from 'react';
+import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
+import { useTripQuery } from '../hooks/use-trip-queries';
+import { isAccessError } from '../lib/api';
+import { loadTripSession } from '../lib/session';
+import { useTripSession } from '../lib/trip-session-context';
 import {
   apiErrorBody,
   buildAcceptQuoteResponse,
@@ -21,6 +26,17 @@ import {
 } from '../test/fixtures';
 import { renderWithProviders } from '../test/render';
 import { QuotePage } from './quote';
+
+function ClearSessionOnTripAccessError() {
+  const trip = useTripQuery();
+  const { clear } = useTripSession();
+
+  useEffect(() => {
+    if (trip.isError && isAccessError(trip.error)) clear();
+  }, [clear, trip.error, trip.isError]);
+
+  return null;
+}
 
 const BASE_ROUTES = [
   {
@@ -231,10 +247,18 @@ describe('QuotePage', () => {
       ...BASE_ROUTES,
     ]);
 
-    renderWithProviders(<QuotePage />, { route: '/quote' });
+    renderWithProviders(
+      <>
+        <QuotePage />
+        <ClearSessionOnTripAccessError />
+      </>,
+      { route: '/quote' },
+    );
 
     // A 403 is not retryable: the tourist gets the dedicated page with two ways forward.
     expect(await screen.findByText('This link is not valid')).toBeInTheDocument();
+    await waitFor(() => expect(loadTripSession()).toBeNull());
+    expect(screen.getByText('This link is not valid')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Start a new request' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
     // And no raw error text leaks onto the page.

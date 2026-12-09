@@ -26,6 +26,7 @@ LIMIT = 500
 
 class PartnersPage(App):
     tables = State({})
+    subscribed_tables = State([])
     accommodations = State([])
     parks = State([])
     permit_types = State([])
@@ -47,7 +48,6 @@ class PartnersPage(App):
     async def on_mount(self):
         store.page_title = "Partners"
         set_title("Partners")
-        on_table_change(self.changed)
         await self.load()
 
     async def changed(self, event):
@@ -60,14 +60,22 @@ class PartnersPage(App):
             for table in found:
                 by_alias[table.get("alias", "")] = table["uuid"]
             self.tables = by_alias
+            for alias in [
+                "accommodations", "parks", "permit_types",
+                "permit_inventory", "locations",
+            ]:
+                uuid = by_alias.get(alias, "")
+                if uuid != "" and uuid not in self.subscribed_tables:
+                    on_table_change(self.changed, table=uuid)
+                    self.subscribed_tables = self.subscribed_tables + [uuid]
             self.accommodations = await self.fetch("accommodations")
             self.parks = await self.fetch("parks")
             self.permit_types = await self.fetch("permit_types")
             self.permit_inventory = await self.fetch("permit_inventory")
             self.locations = await self.fetch("locations")
             self.error = ""
-        except Exception as e:
-            self.error = e.message
+        except Exception:
+            self.error = "Could not load partner records. Check your access and try again."
         self.loading = False
 
     async def fetch(self, alias):
@@ -218,7 +226,7 @@ class PartnersPage(App):
         elif self.tables.get("accommodations", "") == "":
             return EmptyState(
                 "building", "No partner tables in this business",
-                "Open Admin and run Table setup once, then load the demo data.",
+                "Open Admin and create the Workpeg tables. Add this business's real partner records to see them here.",
                 Button("Open Admin", variant="outline-gray",
                        on_click=self.go_admin),
             )
@@ -341,7 +349,7 @@ class PartnersPage(App):
                         sortable=True,
                         page_size=25,
                     ),
-                    Text("No inventory loaded yet. Run Admin → Load demo data.",
+                    Text("No real permit inventory has been added to Workpeg yet.",
                          variant="muted", visible=len(self.permit_inventory) == 0),
                     gap=16,
                 ),

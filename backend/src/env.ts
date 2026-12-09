@@ -28,17 +28,23 @@ export interface Env {
   DATA_MODE?: string;
   /** `true` enables the simulator endpoints and the demo shortcuts. */
   DEMO_MODE?: string;
-  /** `simulator` or `flutterwave`. */
+  /** `simulator`, `flutterwave` or `saspay`. */
   PAYMENT_PROVIDER?: string;
   /** Comma-separated list of allowed browser origins. */
   ALLOWED_ORIGINS?: string;
   WORKPEG_INBOUND_URL?: string;
   /** Signing secret for Workpeg permission webhooks (platform-provided once). */
   WORKPEG_PERMISSION_SECRET?: string;
-  /** Stores inbound keys from permission.granted and delivery idempotency. */
+  /** 32-byte hex key for encrypting Workpeg inbound keys before persisting in KV. */
+  WORKPEG_KEY_ENCRYPTION_KEY?: string;
+  /** Stores encrypted inbound grants and delivery idempotency. */
   WORKPEG_KV?: KVNamespace;
   /** Public origin of this Worker, used for Flutterwave redirects. */
   PUBLIC_BASE_URL?: string;
+  /** Optional Geoapify API key; kept server-side for tourist-site search only. */
+  GEOAPIFY_API_KEY?: string;
+  /** `test` or `production`; production must be enabled explicitly. */
+  AMADEUS_ENVIRONMENT?: string;
 
   /* Agent runner (prompt.md §4, §10.1) ------------------------------------ */
   /** `real` (the agents in `agents/`) or `stub` (the deterministic Phase-1 runner). */
@@ -48,6 +54,8 @@ export interface Env {
   /** Primary Bedrock model id (Converse), e.g. `global.xai.grok-4.7`. */
   BEDROCK_MODEL_ID?: string;
   BEDROCK_MODEL_ID_FALLBACK?: string;
+  /** Private Node gateway that can hold Bedrock's HTTP/2 bidirectional Sonic stream. */
+  BEDROCK_VOICE_GATEWAY_URL?: string;
   BEDROCK_REASONING_EFFORT?: string;
   BEDROCK_MAX_OUTPUT_TOKENS?: string;
   /** Per-run token budget: the runner logs a warning (with numbers) when a run exceeds it. */
@@ -63,12 +71,16 @@ export interface Env {
   AWS_ACCESS_KEY_ID?: string;
   AWS_SECRET_ACCESS_KEY?: string;
   AWS_SESSION_TOKEN?: string;
-  /** JSON map `{ "<table alias>": "wpin_..." }`. */
+  /** Shared signing secret for short-lived voice-gateway session tokens. */
+  VOICE_SESSION_SIGNING_SECRET?: string;
+  /** Optional static fallback for isolated tests; production grants arrive through the callback. */
   WORKPEG_INBOUND_KEYS?: string;
   SYNC_TOKEN?: string;
   FLW_PUBLIC_KEY?: string;
   FLW_SECRET_KEY?: string;
   FLW_WEBHOOK_HASH?: string;
+  /** SasPay secret key (sk_test_... in development, sk_live_... in production). */
+  SASPAY_API_KEY?: string;
 
   /* Tourist auth (D1 + JWT + SMTP) ---------------------------------------- */
   AUTH_DB: D1Database;
@@ -88,6 +100,10 @@ export interface Env {
   GOOGLE_REDIRECT_URI?: string;
   GOOGLE_TOKEN_ENCRYPTION_KEY?: string;
 
+  /* Optional flight search provider --------------------------------------- */
+  AMADEUS_CLIENT_ID?: string;
+  AMADEUS_CLIENT_SECRET?: string;
+
   /* Telegram bot (optional; the webhook stays dark until both are set) ------- */
   TELEGRAM_BOT_TOKEN?: string;
   TELEGRAM_WEBHOOK_SECRET?: string;
@@ -96,7 +112,7 @@ export interface Env {
 }
 
 export type DataMode = 'local-seed' | 'workpeg';
-export type PaymentProviderName = 'simulator' | 'flutterwave';
+export type PaymentProviderName = 'simulator' | 'flutterwave' | 'saspay';
 
 /** Amazon Bedrock configuration for the agents' `BedrockClient`. */
 export interface LlmConfig {
@@ -123,12 +139,20 @@ export interface Config {
   readonly allowedOrigins: readonly string[];
   readonly workpegInboundUrl: string;
   readonly publicBaseUrl: string | null;
+  readonly publicAppOrigin: string | null;
+  readonly geoapifyApiKey: string | null;
   readonly syncToken: string | null;
   readonly flutterwave: FlutterwaveConfig | null;
+  readonly saspay: SasPayConfig | null;
+  readonly amadeus: AmadeusConfig | null;
   /* Agent runner ---------------------------------------------------------- */
   readonly agentRunner: AgentRunnerName;
   /** `null` when no Bedrock credentials or model are configured: deterministic path only. */
   readonly llm: LlmConfig | null;
+  /** Safe setup guidance from readBedrockConfig; never contains credential values. */
+  readonly llmConfigurationIssue?: string | null;
+  readonly voiceGatewayUrl: string | null;
+  readonly voiceSessionSigningSecret: string | null;
   readonly agentLogLevel: string;
   readonly orderApplier: 'operator' | 'local';
   /** Both secrets are required. Missing either one leaves the webhook unmounted in practice (404). */
@@ -146,6 +170,16 @@ export interface FlutterwaveConfig {
   readonly secretKey: string;
   readonly publicKey: string | null;
   readonly webhookHash: string;
+}
+
+export interface SasPayConfig {
+  readonly apiKey: string;
+}
+
+export interface AmadeusConfig {
+  readonly clientId: string;
+  readonly clientSecret: string;
+  readonly environment: 'test' | 'production';
 }
 
 export const DEFAULT_WORKPEG_INBOUND_URL = 'https://api.workpeg.com/v1/inbound/rows/';
@@ -179,7 +213,9 @@ function parseDataMode(value: string | undefined): DataMode {
 }
 
 function parsePaymentProvider(value: string | undefined): PaymentProviderName {
-  return value?.trim().toLowerCase() === 'flutterwave' ? 'flutterwave' : 'simulator';
+  const provider = value?.trim().toLowerCase();
+  if (provider === 'flutterwave' || provider === 'saspay') return provider;
+  return 'simulator';
 }
 
 function parseOrigins(value: string | undefined): readonly string[] {
@@ -209,7 +245,7 @@ function parseTokenBudget(value: string | undefined): number {
 /**
  * Decodes Bedrock LLM bindings. No credentials or unsupported model id ⇒ `null` (deterministic path).
  */
-function readLlmConfig(env: Env): LlmConfig | null {
+function readLlmConfig(env: Env): { config: LlmConfig | null; issue: string | null } {
   const read = readBedrockConfig({
     AWS_REGION: env.AWS_REGION,
     BEDROCK_MODEL_ID: env.BEDROCK_MODEL_ID,
@@ -221,27 +257,34 @@ function readLlmConfig(env: Env): LlmConfig | null {
     AWS_SECRET_ACCESS_KEY: env.AWS_SECRET_ACCESS_KEY,
     AWS_SESSION_TOKEN: env.AWS_SESSION_TOKEN,
   });
-  if (!read.ok) return null;
+  if (!read.ok) return { config: null, issue: read.message };
 
   const bedrock = read.config;
   return {
-    region: bedrock.region,
-    model: bedrock.model,
-    fallbackModel: bedrock.fallbackModel,
-    bearerToken: bedrock.bearerToken,
-    accessKeyId: bedrock.accessKeyId,
-    secretAccessKey: bedrock.secretAccessKey,
-    sessionToken: bedrock.sessionToken,
-    reasoningEffort: bedrock.reasoningEffort,
-    maxOutputTokens: bedrock.maxOutputTokens,
-    tokenBudget: parseTokenBudget(env.AGENT_TOKEN_BUDGET),
+    config: {
+      region: bedrock.region,
+      model: bedrock.model,
+      fallbackModel: bedrock.fallbackModel,
+      bearerToken: bedrock.bearerToken,
+      accessKeyId: bedrock.accessKeyId,
+      secretAccessKey: bedrock.secretAccessKey,
+      sessionToken: bedrock.sessionToken,
+      reasoningEffort: bedrock.reasoningEffort,
+      maxOutputTokens: bedrock.maxOutputTokens,
+      tokenBudget: parseTokenBudget(env.AGENT_TOKEN_BUDGET),
+    },
+    issue: null,
   };
 }
 
 /** Decodes the bindings into `Config`. Never throws: a missing secret yields `null`. */
 export function readConfig(env: Env): Config {
+  const llm = readLlmConfig(env);
   const flutterwaveSecret = nonEmpty(env.FLW_SECRET_KEY);
   const flutterwaveHash = nonEmpty(env.FLW_WEBHOOK_HASH);
+  const saspayApiKey = nonEmpty(env.SASPAY_API_KEY);
+  const amadeusClientId = nonEmpty(env.AMADEUS_CLIENT_ID);
+  const amadeusClientSecret = nonEmpty(env.AMADEUS_CLIENT_SECRET);
   return {
     version: nonEmpty(env.VERSION) ?? '0.1.0',
     dataMode: parseDataMode(env.DATA_MODE),
@@ -250,6 +293,8 @@ export function readConfig(env: Env): Config {
     allowedOrigins: parseOrigins(env.ALLOWED_ORIGINS),
     workpegInboundUrl: nonEmpty(env.WORKPEG_INBOUND_URL) ?? DEFAULT_WORKPEG_INBOUND_URL,
     publicBaseUrl: nonEmpty(env.PUBLIC_BASE_URL),
+    publicAppOrigin: nonEmpty(env.PUBLIC_APP_ORIGIN),
+    geoapifyApiKey: nonEmpty(env.GEOAPIFY_API_KEY),
     syncToken: nonEmpty(env.SYNC_TOKEN),
     flutterwave:
       flutterwaveSecret !== null && flutterwaveHash !== null
@@ -259,8 +304,23 @@ export function readConfig(env: Env): Config {
             webhookHash: flutterwaveHash,
           }
         : null,
+    saspay: saspayApiKey === null ? null : { apiKey: saspayApiKey },
+    amadeus:
+      amadeusClientId !== null && amadeusClientSecret !== null
+        ? {
+            clientId: amadeusClientId,
+            clientSecret: amadeusClientSecret,
+            environment:
+              env.AMADEUS_ENVIRONMENT?.trim().toLowerCase() === 'production'
+                ? 'production'
+                : 'test',
+          }
+        : null,
     agentRunner: parseAgentRunner(env.AGENT_RUNNER),
-    llm: readLlmConfig(env),
+    llm: llm.config,
+    llmConfigurationIssue: llm.issue,
+    voiceGatewayUrl: nonEmpty(env.BEDROCK_VOICE_GATEWAY_URL),
+    voiceSessionSigningSecret: nonEmpty(env.VOICE_SESSION_SIGNING_SECRET),
     agentLogLevel: nonEmpty(env.AGENT_LOG_LEVEL) ?? 'info',
     orderApplier: env.ORDER_APPLIER?.trim().toLowerCase() === 'local' ? 'local' : 'operator',
     telegram: readTelegramConfig(env),

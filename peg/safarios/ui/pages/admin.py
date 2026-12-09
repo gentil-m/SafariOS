@@ -1,7 +1,6 @@
-"""Admin: the tables, the demo data, the inbound keys, the settings and the sync
-status. Everything the operator needs once, and then only to change a number.
+"""Admin: table setup, inbound access, settings and sync status.
 
-Three things here are load-bearing and none of them may be "improved" back:
+Two things here are load-bearing and none of them may be "improved" back:
 
 1. **The 22 table definitions are inline literals.** The compiler only inlines
    module-level constants that are a string, number or boolean; a module-level
@@ -10,21 +9,18 @@ Three things here are load-bearing and none of them may be "improved" back:
 2. **Table creation is idempotent.** `ensure_tables()` reads the business's
    tables first, maps them by alias, and only creates the aliases it did not
    find. A second press changes nothing.
-3. **The seed load upserts by `ref`.** `via.key = "ref"` addressing is refused on
-   an ambiguous value, so a duplicate ref would break Workpeg AI. Every
-   `seed_rows_*()` list is filtered against the refs already in the table.
 """
 from workpeg.ui import ( App, Button, Column, Expanded, Icon, Input, Modal,
     Padding, Row, Spacer, State, Tab, Table, TableCell, TableHeader, TableRow,
-    Tabs, Text, TextInput, http, on_table_change, set_title, store,
+    Tabs, Text, TextInput, clock, dates, http, on_table_change, set_title, store,
     toast, workpeg,
 )
 
 from components import (
     ErrorNote, HelpNote, LoadingState, PageHeader, Section,
 )
-BACKEND_URL = "http://localhost:8787"
-SYNC_TOKEN = "dev-sync-change-me"
+BACKEND_URL = ""
+SYNC_TOKEN = ""
 LIMIT = 1000
 
 # The table namespace every table of this Peg is created with (the Admin page's
@@ -35,6 +31,7 @@ NAMESPACE = "safari-os"
 
 class AdminPage(App):
     tables = State({})
+    subscribed_tables = State([])
     found = State([])
     setting_rows = State([])
     loading = State(True)
@@ -56,6 +53,7 @@ class AdminPage(App):
     settings_open = State(False)
     setting_key = State("")
     setting_draft = State("")
+    ref_counter = State(0)
 
     tab = State(0)
 
@@ -84,12 +82,11 @@ class AdminPage(App):
         if "lacks the inbound scope" in lower or "page_keys_closed" in lower:
             return ("Inbound access must be allowed in Workpeg Settings "
                     "for this business.")
-        return "Something went wrong. Try again or ask an administrator."
+        return "Something went wrong. Check your access and try again."
 
     async def on_mount(self):
         store.page_title = "Admin"
         set_title("Admin")
-        on_table_change(self.changed)
         await self.load()
         await self.refresh_inbound_status()
 
@@ -103,6 +100,10 @@ class AdminPage(App):
             for table in self.found:
                 by_alias[table.get("alias", "")] = table["uuid"]
             self.tables = by_alias
+            settings_uuid = by_alias.get("settings", "")
+            if settings_uuid != "" and settings_uuid not in self.subscribed_tables:
+                on_table_change(self.changed, table=settings_uuid)
+                self.subscribed_tables = self.subscribed_tables + [settings_uuid]
             self.setting_rows = await self.setting_rows_now()
             self.error = ""
         except Exception as e:
@@ -126,7 +127,10 @@ class AdminPage(App):
     def table_permission(self, alias):
         if alias == "settings":
             return "700"
-        if alias in ("invoices", "payments", "quotes", "trajets"):
+        if alias in (
+            "activities", "accommodations", "bookings", "guides", "invoices",
+            "payments", "permit_types", "quotes", "trajets", "trips",
+        ):
             return "740"
         return "760"
 
@@ -580,13 +584,26 @@ class AdminPage(App):
                 self.creating = False
                 return
             found = await workpeg.get_tables(NAMESPACE)
-            by_alias = {}
+            existing_by_alias = {}
             for table in found:
-                by_alias[table.get("alias", "")] = table["uuid"]
+                existing_by_alias[table.get("alias", "")] = table
+            by_alias = {}
             made = 0
+            tightened = 0
             for spec in self.table_definitions():
-                if spec["alias"] in by_alias:
-                    pass
+                existing = existing_by_alias.get(spec["alias"], None)
+                if existing is not None:
+                    uuid = existing["uuid"]
+                    by_alias[spec["alias"]] = uuid
+                    current_permission = str(existing.get("permission", ""))
+                    target_permission = spec["permission"]
+                    if self.permission_is_too_open(
+                        current_permission, target_permission
+                    ):
+                        await workpeg.update_table(
+                            uuid, {"permission": target_permission}
+                        )
+                        tightened = tightened + 1
                 else:
                     fresh = await workpeg.create_table(spec)
                     by_alias[spec["alias"]] = fresh["uuid"]
@@ -594,11 +611,11 @@ class AdminPage(App):
             self.tables = by_alias
             self.found = found
             self.created_count = made
-            if made == 0:
-                self.create_note = ("All 22 tables are already here — nothing "
-                                    "was created.")
-            else:
-                self.create_note = f"Created {made} table(s)."
+            await self.ensure_settings_defaults(by_alias.get("settings", ""))
+            self.create_note = (
+                f"Created {made} table(s); tightened permissions on "
+                f"{tightened}; checked default settings."
+            )
             toast(self.create_note, kind="success")
             await self.load()
             await self.refresh_inbound_status()
@@ -607,6 +624,77 @@ class AdminPage(App):
             self.error = msg
             toast(msg, kind="danger")
         self.creating = False
+
+    def permission_is_too_open(self, current, target):
+        if len(current) != 3 or len(target) != 3:
+            return False
+        more_permissive = False
+        for index in range(3):
+            current_digit = int(current[index])
+            target_digit = int(target[index])
+            if current_digit < target_digit:
+                return False
+            if current_digit > target_digit:
+                more_permissive = True
+        return more_permissive
+
+    def default_settings(self):
+        return [
+            {"key": "margin_pct", "value": "15"},
+            {"key": "tax_pct", "value": "18"},
+            {"key": "deposit_pct", "value": "30"},
+            {"key": "auto_apply_low_risk_orders", "value": "false"},
+            {"key": "max_driving_minutes_per_day", "value": "360"},
+            {"key": "early_trek_before", "value": "08:00"},
+        ]
+
+    async def ensure_settings_defaults(self, settings_uuid):
+        if settings_uuid == "":
+            return
+        rows = await workpeg.get_rows(settings_uuid, limit=LIMIT)
+        existing = {}
+        for row in rows:
+            existing[row["data"].get("key", "")] = row
+        for setting in self.default_settings():
+            row = existing.get(setting["key"], None)
+            if row is None:
+                self.ref_counter = self.ref_counter + 1
+                now = self.now_iso()
+                data = {
+                    "ref": self.new_ref("set"),
+                    "created_at": now,
+                    "updated_at": now,
+                    "source": "operator",
+                    "key": setting["key"],
+                    "value": setting["value"],
+                }
+                await workpeg.add_row(
+                    settings_uuid, {"data": data, "position": clock.now()}
+                )
+            elif (
+                setting["key"] == "auto_apply_low_risk_orders"
+                and row["data"].get("value", "").lower() == "true"
+            ):
+                data = {}
+                for key in row["data"]:
+                    data[key] = row["data"][key]
+                data["value"] = "false"
+                data["updated_at"] = self.now_iso()
+                await workpeg.update_row(settings_uuid, row["id"], {"data": data})
+
+    def new_ref(self, prefix):
+        alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+        stamp = ""
+        value = clock.now()
+        for i in range(10):
+            stamp = alphabet[value % 32] + stamp
+            value = value // 32
+        mixed = clock.now() + self.ref_counter * 7919
+        tail = ""
+        for i in range(16):
+            tail = alphabet[mixed % 32] + tail
+            mixed = mixed // 32 + i
+        return prefix + "_" + stamp + tail
 
     def alias_list(self):
         defs = self.table_definitions()
@@ -713,8 +801,8 @@ class AdminPage(App):
             toast("Setting saved", kind="success")
             self.settings_open = False
             await self.load()
-        except Exception as e:
-            toast(e.message, kind="danger")
+        except Exception:
+            toast("The setting could not be saved. Check your access and try again.", kind="danger")
 
     def now_iso(self):
         value = dates.from_epoch(clock.now(), "UTC")
@@ -734,8 +822,7 @@ class AdminPage(App):
         if self.syncing:
             return
         if not self.api_ready():
-            self.sync_error = (
-                "Backend URL or sync token is not configured in this Peg build.")
+            self.sync_error = "Backend sync is not configured in this Peg build."
             return
         self.syncing = True
         self.sync_error = ""
@@ -753,10 +840,7 @@ class AdminPage(App):
         self.syncing = False
 
     def readable(self, message):
-        if message == "":
-            return ("The backend did not answer. Check that it is running, "
-                    "that its URL is right, and that the sync token matches.")
-        return message
+        return "The backend could not complete this request. Check its configuration and try again."
 
     def row_for_sync(self, row):
         """One table row as the backend expects it: the `data` dict, without replica-only fields."""
@@ -776,8 +860,7 @@ class AdminPage(App):
             return
         if not self.api_ready():
             self.push_note = ""
-            self.sync_error = (
-                "Set BACKEND_URL and SYNC_TOKEN in config.py before pushing.")
+            self.sync_error = "Backend sync is not configured in this Peg build."
             return
         self.pushing = True
         self.push_note = ""
