@@ -150,6 +150,7 @@ export function buildTripView(overrides: Partial<TripView> = {}): TripView {
     },
     bookings: [],
     bookingConfirmations: [],
+    travelDocuments: [],
     clarifications: [],
     plannedRoute: null,
     incidents: [],

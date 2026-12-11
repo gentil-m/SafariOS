@@ -11,6 +11,8 @@ import {
   type AssistantAnswerResponse,
   acceptQuoteBodySchema,
   acceptQuoteResponseSchema,
+  addTripCalendarBodySchema,
+  addTripCalendarResponseSchema,
   approveSimulateTripResponseSchema,
   assistantQuestionBodySchema,
   type CreatePaymentResponse,
@@ -22,7 +24,10 @@ import {
   type DiscoverRequest,
   discoverRequestSchema,
   discoverResponseSchema,
+  emailTripDocumentsBodySchema,
+  emailTripDocumentsResponseSchema,
   flutterwaveWebhookSchema,
+  generateTripDocumentsBodySchema,
   paymentIntentResponseSchema,
   payoutActionBodySchema,
   payoutListResponseSchema,
@@ -38,6 +43,7 @@ import {
   travelReadinessResponseSchema,
   tripClarificationSchema,
   tripDiscoveryStreamEventSchema,
+  tripDocumentsResponseSchema,
   tripMessageBodySchema,
   tripMessageResponseSchema,
   tripRequestBodySchema,
@@ -56,6 +62,7 @@ import { validationHook } from './validation';
 export const touristRoutes = new Hono<AppEnv>();
 
 const discoverHits = new Map<string, number[]>();
+const proposalQuoteHits = new Map<string, number[]>();
 const TRIP_STREAM_MAX_EVENTS = 32;
 const TRIP_STREAM_MAX_EVENT_BYTES = 32 * 1024;
 const TRIP_STREAM_MAX_TOTAL_BYTES = 256 * 1024;
@@ -94,16 +101,25 @@ function safeTripStreamError(error: unknown): TripDiscoveryStreamEvent {
   };
 }
 
-function allowDiscover(ip: string): boolean {
+function allowInWindow(bucket: Map<string, number[]>, ip: string, limit: number): boolean {
   const now = Date.now();
-  const recent = (discoverHits.get(ip) ?? []).filter((at) => now - at < 60_000);
-  if (recent.length >= 10) {
-    discoverHits.set(ip, recent);
+  const recent = (bucket.get(ip) ?? []).filter((at) => now - at < 60_000);
+  if (recent.length >= limit) {
+    bucket.set(ip, recent);
     return false;
   }
   recent.push(now);
-  discoverHits.set(ip, recent);
+  bucket.set(ip, recent);
   return true;
+}
+
+function allowDiscover(ip: string): boolean {
+  return allowInWindow(discoverHits, ip, 10);
+}
+
+/** Quote math is separate from place lookup so a destination search cannot exhaust it. */
+function allowProposalQuotes(ip: string): boolean {
+  return allowInWindow(proposalQuoteHits, ip, 8);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -271,7 +287,7 @@ touristRoutes.post(
   zValidator('json', proposalQuotesRequestSchema, validationHook),
   async (c) => {
     const ip = c.req.header('cf-connecting-ip') ?? 'local';
-    if (!allowDiscover(ip)) {
+    if (!allowProposalQuotes(ip)) {
       throw ApiError.rateLimited('Too many quote calculations. Wait a minute.');
     }
     const body = c.req.valid('json');
@@ -342,8 +358,27 @@ touristRoutes.get('/trips/requests', async (c) => {
 });
 
 /* ------------------------------------------------------------------------- */
-/* POST /api/trips/:ref/approve-simulate — demo/dev simulated approval       */
+/* POST /api/trips/:ref/calendar — confirm the request on Google Calendar    */
 /* ------------------------------------------------------------------------- */
+
+touristRoutes.post(
+  '/trips/:ref/calendar',
+  zValidator('json', addTripCalendarBodySchema, validationHook),
+  async (c) => {
+    const services = c.var.services;
+    const accountRef = await services.auth.authenticate(c.req.raw);
+    const account = await services.auth.me(accountRef);
+    await services.replica.ensureSeed();
+    const result = await services.trips.addRequestToCalendar(
+      c.req.param('ref'),
+      accountRef,
+      account.email,
+      c.req.valid('json').endDate,
+    );
+    c.header('cache-control', 'no-store');
+    return c.json(addTripCalendarResponseSchema.parse(result));
+  },
+);
 
 touristRoutes.post('/trips/:ref/approve-simulate', async (c) => {
   const services = c.var.services;
@@ -369,6 +404,81 @@ touristRoutes.get('/trips/:ref', async (c) => {
   const view = await services.trips.getTripView(c.req.param('ref'), readTripToken(c.req.raw, url));
   return c.json(tripViewSchema.parse(view));
 });
+
+/* ------------------------------------------------------------------------- */
+/* /api/trips/:ref/documents — AI-simulated vouchers, taxi & business card   */
+/* ------------------------------------------------------------------------- */
+
+async function resolveTripDocumentAuth(
+  services: AppServices,
+  rawRequest: Request,
+  url: URL,
+): Promise<{
+  readonly tripToken: string | null;
+  readonly accountRef: string | null;
+  readonly accountEmail: string | null;
+}> {
+  const tripToken = readTripToken(rawRequest, url);
+  const accountRef = await services.auth.tryAuthenticate(rawRequest);
+  let accountEmail: string | null = null;
+  if (accountRef !== null) {
+    try {
+      const account = await services.auth.me(accountRef);
+      accountEmail = account.email;
+    } catch {
+      accountEmail = null;
+    }
+  }
+  return { tripToken, accountRef, accountEmail };
+}
+
+touristRoutes.get('/trips/:ref/documents', async (c) => {
+  const url = new URL(c.req.url);
+  const services = c.var.services;
+  await services.replica.ensureSeed();
+  const auth = await resolveTripDocumentAuth(services, c.req.raw, url);
+  const tripRef = c.req.param('ref');
+  const documents = await services.trips.listTripDocuments(tripRef, auth);
+  c.header('cache-control', 'no-store');
+  return c.json(tripDocumentsResponseSchema.parse({ tripRef, documents }));
+});
+
+touristRoutes.post(
+  '/trips/:ref/documents/generate',
+  zValidator('json', generateTripDocumentsBodySchema, validationHook),
+  async (c) => {
+    const url = new URL(c.req.url);
+    const services = c.var.services;
+    await services.replica.ensureSeed();
+    const auth = await resolveTripDocumentAuth(services, c.req.raw, url);
+    const body = c.req.valid('json');
+    const result = await services.trips.generateTripDocuments(c.req.param('ref'), auth, {
+      ...(body.locale === undefined ? {} : { locale: body.locale }),
+      ...(body.sendEmail === undefined ? {} : { sendEmail: body.sendEmail }),
+      requestId: c.var.requestId,
+    });
+    c.header('cache-control', 'no-store');
+    return c.json(tripDocumentsResponseSchema.parse(result));
+  },
+);
+
+touristRoutes.post(
+  '/trips/:ref/documents/email',
+  zValidator('json', emailTripDocumentsBodySchema, validationHook),
+  async (c) => {
+    const url = new URL(c.req.url);
+    const services = c.var.services;
+    await services.replica.ensureSeed();
+    const auth = await resolveTripDocumentAuth(services, c.req.raw, url);
+    const body = c.req.valid('json');
+    const result = await services.trips.emailTripDocuments(c.req.param('ref'), auth, {
+      ...(body.locale === undefined ? {} : { locale: body.locale }),
+      requestId: c.var.requestId,
+    });
+    c.header('cache-control', 'no-store');
+    return c.json(emailTripDocumentsResponseSchema.parse(result));
+  },
+);
 
 /* ------------------------------------------------------------------------- */
 /* POST /api/trips/:ref/messages                                             */

@@ -1,39 +1,11 @@
 /** `/chat` — destination companion with a scrollable text transcript. */
-import type { DiscoverIntent } from '@safarios/shared';
-import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { ChatResultCards, stopChatSpeech } from '../components/chat/chat-result-cards';
 import { TextArea } from '../components/ui';
 import { petAssetUrl } from '../lib/ai-pet-catalog';
-import { discoverPlace, isApiError } from '../lib/api';
-import { useAuth } from '../lib/auth-context';
-import {
-  appendConversationTurn,
-  type ChatConversationsState,
-  loadChatConversations,
-  newConversationState,
-  saveChatConversations,
-  selectConversationState,
-} from '../lib/chat-conversations';
-import { isPlaceDiscoveryRequest } from '../lib/chat-place-intent';
-import { type DiscoverTurn, newDiscoverId } from '../lib/discover-log';
+import { useDestinationCompanionChat } from '../lib/use-destination-companion-chat';
 import './css/chat.css';
-
-function selectedTripHistory(tripContext: string): { role: 'user'; text: string }[] {
-  const summary = tripContext.trim();
-  if (summary.length === 0) return [];
-  const text = `Selected trip: ${summary}`.slice(0, 500);
-  return text.length < 2 ? [] : [{ role: 'user', text }];
-}
-
-function discoverHistory(
-  tripContext: string,
-  previousTurns: readonly DiscoverTurn[],
-): { role: 'user' | 'assistant'; text: string }[] {
-  const context = selectedTripHistory(tripContext);
-  const prior = previousTurns.slice(context.length === 0 ? -6 : -5);
-  return [...context, ...prior.map((turn) => ({ role: turn.role, text: turn.text }))];
-}
 
 function SelectedTripNote({ text, french }: { text: string; french: boolean }) {
   if (text === '') return null;
@@ -47,95 +19,35 @@ function SelectedTripNote({ text, french }: { text: string; french: boolean }) {
 }
 
 export function ChatPage() {
-  const { user } = useAuth();
   const [searchParams] = useSearchParams();
   const tripContext = searchParams.get('tripContext')?.trim() ?? '';
-  const companion = user?.companion ?? null;
-  const companionName = companion?.displayName ?? 'Safari OS';
-  const [chatState, setChatState] = useState<ChatConversationsState>(() => loadChatConversations());
-  const chatStateRef = useRef(chatState);
+  const {
+    companion,
+    companionName,
+    french,
+    chatState,
+    activeConversation,
+    turns,
+    latestTurn,
+    draft,
+    setDraft,
+    busy,
+    failure,
+    requestLabel,
+    requestIntent,
+    submitMessage,
+    createConversation: startNewConversation,
+    activateConversation: selectConversation,
+  } = useDestinationCompanionChat(tripContext);
   const threadRef = useRef<HTMLDivElement>(null);
-  const activeConversation =
-    chatState.conversations.find((item) => item.id === chatState.activeConversationId) ??
-    chatState.conversations[0];
-  const turns = activeConversation?.turns ?? [];
-  const latestTurn = turns.at(-1);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyPage, setHistoryPage] = useState(0);
   const [historyPageSize, setHistoryPageSize] = useState(3);
-  const [draft, setDraft] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
-  const [requestLabel, setRequestLabel] = useState('');
-  const [requestIntent, setRequestIntent] = useState<DiscoverIntent | null>(null);
-  const requestInFlightRef = useRef(false);
   const historyPageCount = Math.max(1, Math.ceil(chatState.conversations.length / historyPageSize));
   const visibleHistoryPage = Math.min(historyPage, historyPageCount - 1);
   const visibleConversations = chatState.conversations.slice(
     visibleHistoryPage * historyPageSize,
     (visibleHistoryPage + 1) * historyPageSize,
-  );
-
-  const commitChatState = useCallback((next: ChatConversationsState) => {
-    chatStateRef.current = next;
-    setChatState(next);
-    saveChatConversations(next);
-  }, []);
-
-  const submitMessage = useCallback(
-    async (raw: string): Promise<void> => {
-      const message = raw.trim();
-      if (message.length < 2 || requestInFlightRef.current) return;
-
-      const intent: DiscoverIntent = isPlaceDiscoveryRequest(message)
-        ? 'discovery'
-        : 'conversation';
-      const currentState = chatStateRef.current;
-      const conversationId = currentState.activeConversationId;
-      const previousTurns =
-        currentState.conversations.find((item) => item.id === conversationId)?.turns ?? [];
-      const userTurn: DiscoverTurn = { id: newDiscoverId(), role: 'user', text: message };
-      commitChatState(appendConversationTurn(currentState, conversationId, userTurn));
-
-      requestInFlightRef.current = true;
-      setFailure(null);
-      setBusy(true);
-      setRequestIntent(intent);
-      setRequestLabel(intent === 'discovery' ? 'Looking up your destination' : 'Thinking with you');
-      try {
-        const response = await discoverPlace({
-          text: message,
-          intent,
-          ...(companion === null
-            ? {}
-            : { companion: { displayName: companion.displayName, mood: companion.mood } }),
-          origin: null,
-          originText: null,
-          history: discoverHistory(tripContext, previousTurns),
-        });
-        const assistantTurn: DiscoverTurn = {
-          id: newDiscoverId(),
-          role: 'assistant',
-          text: response.reply,
-          cards: response.cards,
-        };
-        commitChatState(
-          appendConversationTurn(chatStateRef.current, conversationId, assistantTurn),
-        );
-      } catch (error) {
-        setFailure(
-          isApiError(error)
-            ? error.message
-            : 'The companion could not answer. Please try again or use the text field.',
-        );
-      } finally {
-        requestInFlightRef.current = false;
-        setBusy(false);
-        setRequestIntent(null);
-        setRequestLabel('');
-      }
-    },
-    [commitChatState, companion, tripContext],
   );
 
   useEffect(() => {
@@ -166,16 +78,12 @@ export function ChatPage() {
   }
 
   function createConversation(): void {
-    commitChatState(newConversationState(chatStateRef.current));
-    setDraft('');
-    setFailure(null);
+    startNewConversation();
     setHistoryPage(0);
   }
 
   function activateConversation(conversationId: string): void {
-    commitChatState(selectConversationState(chatStateRef.current, conversationId));
-    setDraft('');
-    setFailure(null);
+    selectConversation(conversationId);
     setHistoryPage(0);
   }
 
@@ -285,7 +193,7 @@ export function ChatPage() {
         </aside>
 
         <section className="chat-console__main-panel" aria-label="Companion conversation">
-          <SelectedTripNote text={tripContext} french={user?.preferredLanguage === 'fr'} />
+          <SelectedTripNote text={tripContext} french={french} />
           <div
             className="chat-console__thread"
             role="log"

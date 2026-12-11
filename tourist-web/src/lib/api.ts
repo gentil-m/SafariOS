@@ -25,6 +25,7 @@ import {
   type AssistantAnswerResponse,
   type AuthUser,
   acceptQuoteResponseSchema,
+  addTripCalendarResponseSchema,
   agentLogsResponseSchema,
   analyticsConsentSchema,
   apiErrorSchema,
@@ -34,6 +35,8 @@ import {
   type BookingAccommodationSearchRequest,
   type BookingAccommodationSearchResponse,
   bookingAccommodationSearchResponseSchema,
+  type CommunityMessage,
+  type CommunityMessageCreate,
   type CreateClarificationBody,
   type CreatePaymentBody,
   type CreatePaymentIntentBody,
@@ -41,10 +44,16 @@ import {
   type CreatePayoutBody,
   type CreateTravelerReportBody,
   type CreateWalletTopUpBody,
+  communityMessageCreatedSchema,
+  communityMessagesResponseSchema,
   createPaymentResponseSchema,
   type DiscoverRequest,
   type DiscoverResponse,
   discoverResponseSchema,
+  type EmailTripDocumentsBody,
+  type EmailTripDocumentsResponse,
+  emailTripDocumentsResponseSchema,
+  type GenerateTripDocumentsBody,
   type MarkNotificationReadResponse,
   markNotificationReadResponseSchema,
   type NotificationsResponse,
@@ -65,10 +74,14 @@ import {
   type TodayProgramme,
   type TouristSitesSearchRequest,
   type TouristSitesSearchResponse,
+  type TranslateAudioRequest,
+  type TranslateSpeechRequest,
+  type TranslateSpeechResponse,
   type TravelerReportView,
   type TravelReadinessRequest,
   type TravelReadinessResponse,
   type TripClarification,
+  type TripDocumentsResponse,
   type TripMessageResponse,
   type TripRequestBody,
   type TripRequestResponse,
@@ -77,9 +90,11 @@ import {
   type TripWorkflowStatus,
   todayProgrammeSchema,
   touristSitesSearchResponseSchema,
+  translateSpeechResponseSchema,
   travelerReportViewSchema,
   travelReadinessResponseSchema,
   tripClarificationSchema,
+  tripDocumentsResponseSchema,
   tripMessageResponseSchema,
   tripRequestResponseSchema,
   tripRequestsResponseSchema,
@@ -399,6 +414,18 @@ export function createVoiceSession(language: VoiceLanguage): Promise<VoiceSessio
   );
 }
 
+/** `POST /api/trips/:ref/calendar` → writes the request into the connected Google calendar. */
+export function addTripToCalendar(tripRef: string, endDate: string): Promise<{ added: true }> {
+  return request(
+    {
+      method: 'POST',
+      path: `/api/trips/${encodeURIComponent(tripRef)}/calendar`,
+      body: { endDate },
+    },
+    addTripCalendarResponseSchema,
+  );
+}
+
 /** `POST /api/trips/request` → the trip ref and the token that unlocks it. */
 export function requestTrip(body: TripRequestBody): Promise<TripRequestResponse> {
   return request({ method: 'POST', path: '/api/trips/request', body }, tripRequestResponseSchema);
@@ -409,6 +436,60 @@ export function getTripRequests(signal?: AbortSignal): Promise<TripRequestsRespo
   return request(
     { method: 'GET', path: '/api/trips/requests', ...(signal === undefined ? {} : { signal }) },
     tripRequestsResponseSchema,
+  );
+}
+
+/** `GET /api/trips/:ref/documents` → AI-simulated hotels, taxi, business card and vouchers. */
+export function getTripDocuments(
+  tripRef: string,
+  tripToken?: string,
+  signal?: AbortSignal,
+): Promise<TripDocumentsResponse> {
+  return request(
+    {
+      method: 'GET',
+      path: `/api/trips/${encodeURIComponent(tripRef)}/documents`,
+      ...(tripToken === undefined ? {} : { tripToken }),
+      ...(signal === undefined ? {} : { signal }),
+      cache: 'no-store',
+    },
+    tripDocumentsResponseSchema,
+  );
+}
+
+/** `POST /api/trips/:ref/documents/generate` → generate/refresh AI-simulated travel documents. */
+export function generateTripDocuments(
+  tripRef: string,
+  body: GenerateTripDocumentsBody = {},
+  tripToken?: string,
+): Promise<TripDocumentsResponse> {
+  return request(
+    {
+      method: 'POST',
+      path: `/api/trips/${encodeURIComponent(tripRef)}/documents/generate`,
+      body,
+      ...(tripToken === undefined ? {} : { tripToken }),
+      cache: 'no-store',
+    },
+    tripDocumentsResponseSchema,
+  );
+}
+
+/** `POST /api/trips/:ref/documents/email` → email the travel documents pack to the traveller. */
+export function emailTripDocuments(
+  tripRef: string,
+  body: EmailTripDocumentsBody = {},
+  tripToken?: string,
+): Promise<EmailTripDocumentsResponse> {
+  return request(
+    {
+      method: 'POST',
+      path: `/api/trips/${encodeURIComponent(tripRef)}/documents/email`,
+      body,
+      ...(tripToken === undefined ? {} : { tripToken }),
+      cache: 'no-store',
+    },
+    emailTripDocumentsResponseSchema,
   );
 }
 
@@ -834,5 +915,67 @@ export function submitTravelerReport(body: CreateTravelerReportBody): Promise<Tr
       body,
     },
     travelerReportViewSchema,
+  );
+}
+
+export function listCommunityMessages(
+  signal?: AbortSignal,
+): Promise<{ messages: CommunityMessage[] }> {
+  return request(
+    {
+      method: 'GET',
+      path: '/api/public/community/messages',
+      cache: 'no-store',
+      ...(signal === undefined ? {} : { signal }),
+    },
+    communityMessagesResponseSchema,
+  );
+}
+
+export async function postCommunityMessage(
+  body: CommunityMessageCreate,
+): Promise<CommunityMessage> {
+  const created = await request(
+    {
+      method: 'POST',
+      path: '/api/public/community/messages',
+      body,
+    },
+    communityMessageCreatedSchema,
+  );
+  return created.message;
+}
+
+/** `POST /api/translator/translate` → Bedrock AI text translation (FR ↔ EN) with optional speech audio. */
+export function translateSpeech(
+  body: TranslateSpeechRequest,
+  signal?: AbortSignal,
+): Promise<TranslateSpeechResponse> {
+  return request(
+    {
+      method: 'POST',
+      path: '/api/translator/translate',
+      body,
+      cache: 'no-store',
+      ...(signal === undefined ? {} : { signal }),
+    },
+    translateSpeechResponseSchema,
+  );
+}
+
+/** `POST /api/translator/translate-audio` → Bedrock Voxtral transcription + Bedrock translation (FR ↔ EN). */
+export function translateAudio(
+  body: TranslateAudioRequest,
+  signal?: AbortSignal,
+): Promise<TranslateSpeechResponse> {
+  return request(
+    {
+      method: 'POST',
+      path: '/api/translator/translate-audio',
+      body,
+      cache: 'no-store',
+      ...(signal === undefined ? {} : { signal }),
+    },
+    translateSpeechResponseSchema,
   );
 }

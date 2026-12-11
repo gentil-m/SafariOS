@@ -276,7 +276,7 @@ describe('demo content', () => {
     ) as { name: string; days: number }[];
     expect(templates.map((template) => `${template.name}:${template.days}`)).toEqual([
       'Gorillas + Lake Kivu:6',
-      'Akagera Safari:3',
+      'Safari OS Travel:3',
       'Nyungwe Forest:4',
       'Complete Rwanda:10',
     ]);

@@ -169,6 +169,8 @@ export function AppShell() {
   const sidebarItems = items.filter((item) => item.to !== '/deposit');
   const groups = ['command', 'trip', 'finance', 'live', 'account', 'other'] as const;
   const chatRoute = location.pathname === '/chat';
+  const fullHeightRoute =
+    chatRoute || location.pathname === '/translator' || location.pathname === '/notebook';
   const [planningExpanded, setPlanningExpanded] = useState(false);
   const [commercialExpanded, setCommercialExpanded] = useState(true);
   const [accountExpanded, setAccountExpanded] = useState(true);
@@ -337,7 +339,7 @@ export function AppShell() {
               className={
                 tripCockpit
                   ? 'trip-route-main min-w-0 flex-1 overflow-visible px-0 py-0 pb-[calc(4.25rem+env(safe-area-inset-bottom))] lg:pb-0'
-                  : chatRoute
+                  : fullHeightRoute
                     ? 'chat-route-main min-h-0 min-w-0 flex-1 overflow-hidden px-1.5 py-1.5 pb-[calc(5.5rem+env(safe-area-inset-bottom))] sm:px-2 sm:py-2 lg:pb-2'
                     : 'min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-y-contain px-3 py-4 pb-[calc(5.5rem+env(safe-area-inset-bottom))] sm:px-5 lg:pb-6'
               }
@@ -346,7 +348,7 @@ export function AppShell() {
                 className={
                   tripCockpit
                     ? 'flex min-w-0 w-full flex-col'
-                    : chatRoute
+                    : fullHeightRoute
                       ? 'flex h-full min-h-0 min-w-0 w-full flex-col'
                       : 'mx-auto flex w-full max-w-[120rem] flex-col gap-4'
                 }

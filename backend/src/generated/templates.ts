@@ -7,7 +7,7 @@
  * before a run can use it.
  */
 
-export const TEMPLATES_VERSION = "f523d798daa47a75";
+export const TEMPLATES_VERSION = "639649f64bd05bce";
 
 /** Raw template rows, exactly as `seed-data/data/templates.json` declares them. */
 export const TEMPLATE_ROWS: readonly Record<string, unknown>[] =
@@ -86,7 +86,7 @@ export const TEMPLATE_ROWS: readonly Record<string, unknown>[] =
   },
   {
     "ref": "tpl_01M3TC5JYG0000000000000002",
-    "name": "Akagera Safari",
+    "name": "Safari OS Travel",
     "days": 3,
     "summary": "Two nights inside Akagera: a dawn game drive on the northern loop and the Lake Ihema boat trip.",
     "location_refs": [

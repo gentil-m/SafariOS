@@ -35,6 +35,11 @@ import {
   tripWorkflowStatusSchema,
 } from './economics';
 import { cardPaymentDetailsSchema } from './payment-card';
+import {
+  travelDocumentContextSchema,
+  travelDocumentEmailStatusSchema,
+  tripTravelDocumentSchema,
+} from './travel-documents';
 
 export {
   type CardPaymentDetails,
@@ -89,6 +94,8 @@ export const tripRequestBodySchema = z.object({
    * Stored with the trip so Current Travel can plot the same map later.
    */
   plannedRoute: discoverMapCardSchema.optional(),
+  /** Optional discovery context captured on `/trip` for AI-simulated travel documents. */
+  travelDocContext: travelDocumentContextSchema.optional(),
 });
 /** Input keeps the defaulted offer optional for internal callers; HTTP validation supplies it. */
 export type TripRequestBody = z.input<typeof tripRequestBodySchema>;
@@ -97,8 +104,22 @@ export const tripRequestResponseSchema = z.object({
   tripRef: z.string().min(1),
   tripToken: tripTokenSchema,
   runId: z.string().min(1),
+  travelDocuments: z.array(tripTravelDocumentSchema).default([]),
+  documentsEmailStatus: travelDocumentEmailStatusSchema.optional(),
 });
 export type TripRequestResponse = z.infer<typeof tripRequestResponseSchema>;
+
+/** `POST /api/trips/:ref/calendar` — add the saved request to the connected Google calendar. */
+export const addTripCalendarBodySchema = z.object({
+  /** Inclusive last day of the stay. Google receives the following day as the exclusive end. */
+  endDate: isoDateSchema,
+});
+export type AddTripCalendarBody = z.infer<typeof addTripCalendarBodySchema>;
+
+export const addTripCalendarResponseSchema = z.object({
+  added: z.literal(true),
+});
+export type AddTripCalendarResponse = z.infer<typeof addTripCalendarResponseSchema>;
 
 /* ------------------------------------------------------------------------- */
 /* GET /api/trips/:ref  → TripView                                          */
@@ -234,6 +255,8 @@ export const tripViewSchema = z.object({
   contacts: contactsViewSchema,
   bookings: z.array(tripBookingViewSchema).default([]),
   bookingConfirmations: z.array(bookingConfirmationRecordSchema).default([]),
+  /** AI-simulated travel documents persisted per trip (hotels, taxi, business card, vouchers). */
+  travelDocuments: z.array(tripTravelDocumentSchema).default([]),
   clarifications: z.array(tripClarificationSchema).default([]),
   incidents: z.array(tripIncidentViewSchema).default([]),
   /**

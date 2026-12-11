@@ -342,7 +342,7 @@ Minimum content:
 - **Accommodations:** 2–3 per area (budget/mid/luxury), plausible prices, commission %. Default to **fictional but plausible names** (e.g. "Volcano View Lodge (demo)") so we do not publish wrong prices for real businesses; ask Gentil if he prefers real names.
 - **Resources:** 5 vehicles (Toyota Land Cruiser 4x4 pop-up roof ×3, Toyota Hiace minibus ×1, one in maintenance), plates like `RAD 123 A`; 5 drivers and 4 guides with Rwandan names, languages (English, French, Kinyarwanda, Swahili), certifications.
 - **Customers and trips:** 6–8 past/future trips across all statuses and channels (web, simulated WhatsApp, simulated email, phone), some unpaid invoices (for "remind unpaid"), revenue for the dashboard.
-- **Itinerary templates (4):** "Gorillas + Lake Kivu" (6 days), "Akagera Safari" (3 days), "Nyungwe Forest" (4 days), "Complete Rwanda" (10 days).
+- **Itinerary templates (4):** "Gorillas + Lake Kivu" (6 days), "Safari OS Travel" (3 days), "Nyungwe Forest" (4 days), "Complete Rwanda" (10 days).
 - **Demo scenario fixtures** (`seed-data/data/demo-scenario.json`): tourist "Sarah & Tom Miller (USA), 2 pax, 6 days, gorillas + Lake Kivu, $4,000", arrival flight number and time; resource availability arranged so that after a 4-hour delay the assigned driver is **no longer free** and exactly one other driver is free (incident 1); a spare vehicle + free driver for the breakdown (incident 2); a park/activity that can be closed by weather with a sensible alternative (e.g. Akagera game drive → Lake Ihema boat trip or Kivu boat trip) (incident 3).
 - A `scripts/demo-reset.ts` that restores the demo state (replica + instructions for the Peg button).
 

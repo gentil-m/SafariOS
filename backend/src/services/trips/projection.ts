@@ -38,6 +38,7 @@ import {
   type TripRow,
   type TripStepRow,
   type TripStepView,
+  type TripTravelDocument,
   type TripView,
   type TripWorkflowStatus,
   type UnroutableRoute,
@@ -83,6 +84,8 @@ export interface TripProjectionInput {
   };
   /** Route captured on the planning screen. Absent on trips requested before it was stored. */
   readonly plannedRoute?: DiscoverMapCard | null;
+  /** AI-simulated travel documents persisted for this trip in D1. */
+  readonly travelDocuments?: readonly TripTravelDocument[];
 }
 
 /** Parses `itinerary_json` defensively; `null` when absent or invalid. */
@@ -376,6 +379,7 @@ export function buildTripView(input: TripProjectionInput): TripView {
     contacts: toContacts(input),
     bookings: toBookingViews(input.bookings, input),
     bookingConfirmations: [...(input.operational?.bookingConfirmations ?? [])],
+    travelDocuments: [...(input.travelDocuments ?? [])],
     clarifications: [...(input.operational?.clarifications ?? [])],
     incidents: toIncidentViews(input.incidents),
     plannedRoute: input.plannedRoute ?? null,

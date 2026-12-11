@@ -136,7 +136,7 @@ publish a wrong price against a real business name. This is a decided rule, not 
 
 ### 3.1 No itinerary-template table
 
-prompt.md §8 requires four itinerary templates ("Gorillas + Lake Kivu" 6 days, "Akagera Safari"
+prompt.md §8 requires four itinerary templates ("Gorillas + Lake Kivu" 6 days, "Safari OS Travel"
 3 days, "Nyungwe Forest" 4 days, "Complete Rwanda" 10 days), and `shared/src/itinerary.ts` has an
 `ItineraryTemplate` *type* (`ref`, `name`, `days`, `locationRefs`) that `validateItinerary`
 consumes through `ItineraryContext.templates` — but **`shared/src/schema/tables.ts` has no table

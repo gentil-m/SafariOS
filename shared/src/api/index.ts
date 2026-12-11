@@ -73,6 +73,17 @@
  *  - `POST   /api/blogs/media`               multipart image → blogMediaUploadResponseSchema
  *  - `GET    /api/public/blog/:slug`         → publicBlogPostSchema
  *  - `POST   /api/public/blog/:slug/comments` blogCommentCreateBodySchema → blogCommentCreatedSchema
+ *
+ * Speech & text translator under `/api/translator`:
+ *  - `POST   /api/translator/translate`       translateSpeechRequestSchema → translateSpeechResponseSchema
+ *  - `POST   /api/translator/translate-audio` translateAudioRequestSchema → translateSpeechResponseSchema
+ *
+ * Tourist notebook under `/api/notebook`:
+ *  - `GET    /api/notebook`                   → notebookListResponseSchema
+ *  - `POST   /api/notebook`                   notebookCreateBodySchema → touristNoteSchema
+ *  - `PATCH  /api/notebook/:noteRef`          notebookUpdateBodySchema → touristNoteSchema
+ *  - `DELETE /api/notebook/:noteRef`          → okSchema
+ *  - `POST   /api/notebook/transcribe`        notebookTranscribeRequestSchema → notebookTranscribeResponseSchema
  */
 
 export * from './accommodations';
@@ -80,9 +91,11 @@ export * from './assistants';
 export * from './auth';
 export * from './blogs';
 export * from './common';
+export * from './community';
 export * from './discover';
 export * from './economics';
 export * from './forms';
+export * from './notebook';
 export * from './notifications';
 export * from './onboarding';
 export * from './operator';
@@ -94,5 +107,7 @@ export * from './sim';
 export * from './sync';
 export * from './tourist';
 export * from './tourist-sites';
+export * from './translator';
+export * from './travel-documents';
 export * from './travel-readiness';
 export * from './voice';

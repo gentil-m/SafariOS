@@ -41,9 +41,11 @@ import {
   type QuoteRow,
   readPricingSettings,
   readRuntimeSettings,
+  type TravelDocumentEmailStatus,
   type TripRequestBody,
   type TripRow,
   type TripStepRow,
+  type TripTravelDocument,
 } from '@safarios/shared';
 import { logLevelFromEnv, StructuredLogger } from '../../agents/adapters/logger';
 import { createOutboundWriter, type WorkpegWriterAdapter } from '../../agents/adapters/writer';
@@ -66,6 +68,7 @@ import {
   toQuoteView,
   toStepViews,
 } from './projection';
+import type { TripTravelDocumentsService } from './travel-documents';
 
 /** Default operator contact block while `settings` has no operator keys. */
 const DEFAULT_OPERATOR = {
@@ -78,6 +81,8 @@ export interface TripRequestOutcome {
   readonly tripRef: string;
   readonly tripToken: string;
   readonly runId: string;
+  readonly travelDocuments?: readonly TripTravelDocument[];
+  readonly documentsEmailStatus?: TravelDocumentEmailStatus;
 }
 
 export class TripService {
@@ -95,6 +100,7 @@ export class TripService {
   private readonly calendar: GoogleCalendarSyncService | null;
   private readonly notifications: NotificationService | null;
   private readonly operations: OperationsService | null;
+  private readonly travelDocuments: TripTravelDocumentsService | null;
 
   constructor(deps: {
     replica: ReplicaClient;
@@ -106,6 +112,7 @@ export class TripService {
     calendar?: GoogleCalendarSyncService | null;
     notifications?: NotificationService | null;
     operations?: OperationsService | null;
+    travelDocuments?: TripTravelDocumentsService | null;
     logger?: Logger;
   }) {
     this.replica = deps.replica;
@@ -117,6 +124,7 @@ export class TripService {
     this.calendar = deps.calendar ?? null;
     this.notifications = deps.notifications ?? null;
     this.operations = deps.operations ?? null;
+    this.travelDocuments = deps.travelDocuments ?? null;
     this.replicaWriter =
       deps.writer === undefined
         ? deps.config.dataMode === 'workpeg'
@@ -245,15 +253,74 @@ export class TripService {
       tripRef,
       data: { tripRef, status: 'draft', changedFields: ['title', 'request_text', 'pax'] },
     });
-    await this.notifications?.notify({
-      dedupeKey: `trip:request-submitted:${tripRef}`,
-      eventType: 'trip_request_submitted',
-      emailTo: normalizedBody.customer.email,
-      emailPreference: 'trip',
-      data: { name: normalizedBody.customer.name, tripTitle: trip.title, tripRef },
-    });
-    void trip;
-    return { tripRef, tripToken: token, runId: run.runId };
+    let generatedDocuments: TripTravelDocument[] = [];
+    let documentsEmailStatus: TravelDocumentEmailStatus | undefined;
+    if (this.travelDocuments !== null) {
+      try {
+        generatedDocuments = await this.travelDocuments.generateAndSaveForTrip({
+          tripRef,
+          tripTitle: trip.title,
+          requestText: normalizedBody.text,
+          startDate: trip.start_date,
+          endDate: trip.end_date,
+          pax: trip.pax,
+          ...(normalizedBody.quoteTier === undefined
+            ? {}
+            : { quoteTier: normalizedBody.quoteTier }),
+          offerTier,
+          plannedRoute: normalizedBody.plannedRoute ?? null,
+          ...(normalizedBody.travelDocContext === undefined
+            ? {}
+            : { context: normalizedBody.travelDocContext }),
+          customerName: normalizedBody.customer.name,
+          customerEmail: normalizedBody.customer.email,
+          ...(normalizedBody.travelDocContext?.locale === undefined
+            ? {}
+            : { locale: normalizedBody.travelDocContext.locale }),
+        });
+        documentsEmailStatus = await this.travelDocuments.sendDocumentsEmail({
+          tripRef,
+          tripTitle: trip.title,
+          customerName: normalizedBody.customer.name,
+          customerEmail: normalizedBody.customer.email,
+          accountRef: authContext?.accountRef ?? null,
+          documents: generatedDocuments,
+          ...(normalizedBody.travelDocContext?.locale === undefined
+            ? {}
+            : { locale: normalizedBody.travelDocContext.locale }),
+          dedupeKey: `trip:request-submitted:${tripRef}`,
+          eventType: 'trip_request_submitted',
+        });
+      } catch (error) {
+        this.logger.log('warn', 'simulated travel document generation failed', {
+          tripRef,
+          message: error instanceof Error ? error.message : 'unknown error',
+        });
+        await this.notifications?.notify({
+          dedupeKey: `trip:request-submitted:${tripRef}`,
+          eventType: 'trip_request_submitted',
+          emailTo: normalizedBody.customer.email,
+          emailPreference: 'trip',
+          data: { name: normalizedBody.customer.name, tripTitle: trip.title, tripRef },
+        });
+      }
+    } else {
+      await this.notifications?.notify({
+        dedupeKey: `trip:request-submitted:${tripRef}`,
+        eventType: 'trip_request_submitted',
+        emailTo: normalizedBody.customer.email,
+        emailPreference: 'trip',
+        data: { name: normalizedBody.customer.name, tripTitle: trip.title, tripRef },
+      });
+    }
+
+    return {
+      tripRef,
+      tripToken: token,
+      runId: run.runId,
+      travelDocuments: generatedDocuments,
+      ...(documentsEmailStatus === undefined ? {} : { documentsEmailStatus }),
+    };
   }
 
   /**
@@ -421,6 +488,29 @@ export class TripService {
         buildTripView(await this.projectionInput(parseRow('trips', row))),
       ),
     );
+  }
+
+  /** Adds this account's trip request to the Google calendar connected at sign-in. */
+  async addRequestToCalendar(
+    tripRef: string,
+    accountRef: string,
+    email: string,
+    endDate: string,
+  ): Promise<{ added: true }> {
+    if (this.calendar === null) {
+      throw new ApiError('service_unavailable', 'Calendar sync is not available.');
+    }
+    const row = await this.replica.getRow('trips', tripRef);
+    if (row === null) throw ApiError.notFound('Trip not found.');
+    const trip = parseRow('trips', row);
+    const customerRow = await this.replica.getRow('customers', trip.customer_ref);
+    const customerEmail =
+      typeof customerRow?.['email'] === 'string' ? customerRow['email'].trim().toLowerCase() : '';
+    if (customerEmail !== email.trim().toLowerCase()) {
+      throw ApiError.forbidden('You do not have access to this trip.');
+    }
+    await this.calendar.addRequestEvent({ accountRef, trip, endDate });
+    return { added: true };
   }
 
   /**
@@ -717,6 +807,7 @@ export class TripService {
       locations,
       operator,
       plannedRoute,
+      travelDocuments,
     ] = await Promise.all([
       this.replica.rows('trip_steps', { filter: { trip_ref: trip.ref } }),
       this.replica.rows('quotes', { filter: { trip_ref: trip.ref } }),
@@ -731,6 +822,9 @@ export class TripService {
       this.replica.rows('locations'),
       this.replica.rows('settings'),
       this.operations === null ? Promise.resolve(null) : this.operations.getPlannedRoute(trip.ref),
+      this.travelDocuments === null
+        ? Promise.resolve<TripTravelDocument[]>([])
+        : this.travelDocuments.listForTrip(trip.ref),
     ]);
 
     const settings = readRuntimeSettings(
@@ -775,6 +869,187 @@ export class TripService {
             ),
           }),
       plannedRoute,
+      travelDocuments,
+    };
+  }
+
+  /* ----------------------------------------------------------------------- */
+  /* Travel Documents (GET / generate / email)                               */
+  /* ----------------------------------------------------------------------- */
+
+  /** Authorises either a valid `x-trip-token` or an authenticated account owning the trip. */
+  async requireTripAccess(
+    tripRef: string,
+    auth: {
+      readonly tripToken: string | null;
+      readonly accountRef: string | null;
+      readonly accountEmail: string | null;
+    },
+  ): Promise<TripRow> {
+    if (auth.tripToken !== null && auth.tripToken !== '') {
+      return this.requireTrip(tripRef, auth.tripToken);
+    }
+    const row = await this.replica.getRow('trips', tripRef);
+    if (row === null) throw ApiError.notFound('Trip not found.');
+    const trip = parseRow('trips', row);
+    if (auth.accountRef === null || auth.accountEmail === null) {
+      throw ApiError.unauthorized('Sign in or provide a trip token to access trip documents.');
+    }
+    await this.assertSimulationOwnership(trip, auth.accountRef, auth.accountEmail);
+    return trip;
+  }
+
+  async listTripDocuments(
+    tripRef: string,
+    auth: {
+      readonly tripToken: string | null;
+      readonly accountRef: string | null;
+      readonly accountEmail: string | null;
+    },
+  ): Promise<TripTravelDocument[]> {
+    const trip = await this.requireTripAccess(tripRef, auth);
+    if (this.travelDocuments === null) return [];
+    return this.travelDocuments.listForTrip(trip.ref);
+  }
+
+  async generateTripDocuments(
+    tripRef: string,
+    auth: {
+      readonly tripToken: string | null;
+      readonly accountRef: string | null;
+      readonly accountEmail: string | null;
+    },
+    options: {
+      readonly locale?: 'fr' | 'en';
+      readonly sendEmail?: boolean;
+      readonly requestId?: string;
+    } = {},
+  ): Promise<{
+    readonly tripRef: string;
+    readonly documents: TripTravelDocument[];
+    readonly emailStatus?: TravelDocumentEmailStatus;
+  }> {
+    const trip = await this.requireTripAccess(tripRef, auth);
+    if (this.travelDocuments === null) {
+      throw new ApiError('internal_error', 'Travel documents service is unavailable.');
+    }
+    const [customerRow, plannedRoute] = await Promise.all([
+      this.replica.getRow('customers', trip.customer_ref),
+      this.operations === null ? Promise.resolve(null) : this.operations.getPlannedRoute(trip.ref),
+    ]);
+    const customerName =
+      typeof customerRow?.['name'] === 'string' && customerRow['name'].trim() !== ''
+        ? customerRow['name'].trim()
+        : 'Traveller';
+    const customerEmail =
+      (typeof customerRow?.['email'] === 'string' && customerRow['email'].trim() !== ''
+        ? customerRow['email'].trim()
+        : auth.accountEmail?.trim()) ?? '';
+
+    const documents = await this.travelDocuments.generateAndSaveForTrip(
+      {
+        tripRef: trip.ref,
+        tripTitle: trip.title,
+        requestText: trip.request_text ?? trip.title,
+        startDate: trip.start_date,
+        endDate: trip.end_date,
+        pax: trip.pax,
+        plannedRoute,
+        customerName,
+        customerEmail,
+        ...(options.locale === undefined ? {} : { locale: options.locale }),
+      },
+      { ...(options.requestId === undefined ? {} : { requestId: options.requestId }) },
+    );
+
+    let emailStatus: TravelDocumentEmailStatus | undefined;
+    if (options.sendEmail === true && customerEmail !== '') {
+      emailStatus = await this.travelDocuments.sendDocumentsEmail({
+        tripRef: trip.ref,
+        tripTitle: trip.title,
+        customerName,
+        customerEmail,
+        accountRef: auth.accountRef,
+        documents,
+        ...(options.locale === undefined ? {} : { locale: options.locale }),
+        dedupeKey: `trip:documents-generate:${trip.ref}:${String(Date.now())}`,
+        forceEmail: true,
+      });
+    }
+
+    await this.events.emitForTrip({
+      type: 'trip_updated',
+      tripRef: trip.ref,
+      data: { tripRef: trip.ref, status: trip.status, changedFields: ['travel_documents'] },
+    });
+
+    return {
+      tripRef: trip.ref,
+      documents: await this.travelDocuments.listForTrip(trip.ref),
+      ...(emailStatus === undefined ? {} : { emailStatus }),
+    };
+  }
+
+  async emailTripDocuments(
+    tripRef: string,
+    auth: {
+      readonly tripToken: string | null;
+      readonly accountRef: string | null;
+      readonly accountEmail: string | null;
+    },
+    options: { readonly locale?: 'fr' | 'en'; readonly requestId?: string } = {},
+  ): Promise<{
+    readonly ok: true;
+    readonly tripRef: string;
+    readonly emailTo: string;
+    readonly emailStatus: TravelDocumentEmailStatus;
+    readonly documentCount: number;
+  }> {
+    const trip = await this.requireTripAccess(tripRef, auth);
+    if (this.travelDocuments === null) {
+      throw new ApiError('internal_error', 'Travel documents service is unavailable.');
+    }
+    const customerRow = await this.replica.getRow('customers', trip.customer_ref);
+    const customerName =
+      typeof customerRow?.['name'] === 'string' && customerRow['name'].trim() !== ''
+        ? customerRow['name'].trim()
+        : 'Traveller';
+    const emailTo =
+      (typeof customerRow?.['email'] === 'string' && customerRow['email'].trim() !== ''
+        ? customerRow['email'].trim()
+        : auth.accountEmail?.trim()) ?? '';
+    if (emailTo === '' || !emailTo.includes('@')) {
+      throw ApiError.badRequest('No valid recipient email is attached to this trip.');
+    }
+
+    let documents = await this.travelDocuments.listForTrip(trip.ref);
+    if (documents.length === 0) {
+      const generated = await this.generateTripDocuments(tripRef, auth, {
+        ...(options.locale === undefined ? {} : { locale: options.locale }),
+        sendEmail: false,
+        ...(options.requestId === undefined ? {} : { requestId: options.requestId }),
+      });
+      documents = generated.documents;
+    }
+
+    const emailStatus = await this.travelDocuments.sendDocumentsEmail({
+      tripRef: trip.ref,
+      tripTitle: trip.title,
+      customerName,
+      customerEmail: emailTo,
+      accountRef: auth.accountRef,
+      documents,
+      ...(options.locale === undefined ? {} : { locale: options.locale }),
+      dedupeKey: `trip:documents-manual:${trip.ref}:${String(Date.now())}`,
+      forceEmail: true,
+    });
+
+    return {
+      ok: true,
+      tripRef: trip.ref,
+      emailTo,
+      emailStatus,
+      documentCount: documents.length,
     };
   }
 

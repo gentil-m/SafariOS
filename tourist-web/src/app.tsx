@@ -25,6 +25,7 @@ import { FormsPage } from './pages/forms';
 import { LoginPage } from './pages/login';
 import { MyTripPage } from './pages/my-trip';
 import { NotFoundPage } from './pages/not-found';
+import { NotebookPage } from './pages/notebook';
 import { NotificationsPage } from './pages/notifications';
 import { OnboardingCompanionPage } from './pages/onboarding/companion';
 import { OnboardingGooglePage } from './pages/onboarding/google';
@@ -42,6 +43,7 @@ import { QuotePage } from './pages/quote';
 import { SettingsPage } from './pages/settings';
 import { SitesPage } from './pages/sites';
 import { TermsPage } from './pages/terms';
+import { TranslatorPage } from './pages/translator';
 import { TripPage } from './pages/trip';
 import { TripRequestsPage } from './pages/trip-requests';
 import { WalletPage } from './pages/wallet';
@@ -95,6 +97,8 @@ export function AppRoutes() {
           <Route path="blogs" element={<BlogsPage />} />
           <Route path="blogs/new" element={<BlogEditPage />} />
           <Route path="blogs/:blogRef" element={<BlogEditPage />} />
+          <Route path="translator" element={<TranslatorPage />} />
+          <Route path="notebook" element={<NotebookPage />} />
           <Route path="quote" element={<QuotePage />} />
           <Route path="deposit" element={<DepositPage />} />
           <Route path="pay" element={<PayoutsPage />} />

@@ -690,7 +690,7 @@ quatre runs d'affilée.
 **Cassé :**
 
 - **la révision** (§6.4) : `fallback=true` sur `trip.message`, trajet transformé en 3 jours
-  « Akagera Safari » à 1 289,15 $ ;
+  « Safari OS Travel » à 1 289,15 $ ;
 - **le réservateur est aussi passé en repli** (`fallback=true` sur `payment.succeeded`), avec
   32 itérations et 9 réservations au lieu des 4 attendues au premier passage. Le résultat est
   acceptable, mais ce n'est pas le modèle qui a décidé ;

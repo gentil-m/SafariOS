@@ -22,6 +22,7 @@ import { AssistantMarketplaceService } from './assistants/marketplace';
 import { AuthService } from './auth/service';
 import { BlogService } from './blogs';
 import { GoogleCalendarSyncService } from './calendar/google-sync';
+import { CommunityChatService } from './community-chat';
 import { ProposalQuotesService } from './discover/proposal-quotes';
 import { DiscoverService } from './discover/service';
 import { TripDiscoveryService } from './discover/trip-discovery';
@@ -29,6 +30,7 @@ import { EconomicsService } from './economics';
 import { EventPublisher } from './events';
 import { InquiryFormsService } from './inquiry-forms';
 import { readMailConfig } from './mail';
+import { NotebookService } from './notebook';
 import { type NotificationBackground, NotificationService } from './notifications';
 import { OperationsService } from './operations';
 import { OperatorService } from './operator';
@@ -41,6 +43,7 @@ import { SyncService } from './sync';
 import { TouristSitesService } from './tourist-sites';
 import { TravelReadinessService } from './travel-readiness';
 import { TripService } from './trips/service';
+import { TripTravelDocumentsService } from './trips/travel-documents';
 import { VoiceSessionService } from './voice/session';
 import { WalletService } from './wallet';
 
@@ -105,6 +108,12 @@ export async function buildServices(
   const wallet = new WalletService(env.AUTH_DB);
   const analytics = new PilotAnalyticsService(env.AUTH_DB, replica);
 
+  const travelDocuments = new TripTravelDocumentsService(
+    env.AUTH_DB,
+    config,
+    notifications,
+    publicAppOrigin(env),
+  );
   const trips = new TripService({
     replica,
     events,
@@ -114,6 +123,7 @@ export async function buildServices(
     calendar,
     notifications,
     operations,
+    travelDocuments,
   });
   const reports = new TravelerReportsService(
     env.AUTH_DB,
@@ -139,6 +149,7 @@ export async function buildServices(
     events,
     orchestrator,
     trips,
+    travelDocuments,
     travelReadiness: new TravelReadinessService(env.AUTH_DB, config.amadeus),
     touristSites: new TouristSitesService(config.geoapifyApiKey),
     discover: new DiscoverService(config),
@@ -180,5 +191,7 @@ export async function buildServices(
       ...(env.BLOG_MEDIA === undefined ? {} : { bucket: env.BLOG_MEDIA }),
       publicAppOrigin: publicAppOrigin(env),
     }),
+    notebook: new NotebookService(env.AUTH_DB),
+    community: new CommunityChatService(env.AUTH_DB),
   };
 }

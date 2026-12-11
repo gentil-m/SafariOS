@@ -57,7 +57,16 @@ describe('AppShell — connection banner', () => {
       within(otherSection as HTMLElement)
         .getAllByRole('link', { hidden: true })
         .map((link) => link.getAttribute('href')),
-    ).toEqual(['/about', '/pricing', '/terms', '/privacy', '/forms', '/blogs']);
+    ).toEqual([
+      '/about',
+      '/pricing',
+      '/terms',
+      '/privacy',
+      '/forms',
+      '/blogs',
+      '/translator',
+      '/notebook',
+    ]);
     const commandSection = sidebarNav.firstElementChild;
     expect(commandSection).not.toBeNull();
     expect(within(commandSection as HTMLElement).queryByRole('button')).not.toBeInTheDocument();
@@ -96,6 +105,8 @@ describe('AppShell — connection banner', () => {
       '/terms',
       '/privacy',
       '/pricing',
+      '/translator',
+      '/notebook',
     ]) {
       expect(destinations).toContain(destination);
     }
@@ -189,6 +200,14 @@ describe('AppShell — connection banner', () => {
     expect(sidebarContent.getByRole('link', { name: 'Inquiry forms' })).toHaveAttribute(
       'href',
       '/forms',
+    );
+    expect(sidebarContent.getByRole('link', { name: 'Translator' })).toHaveAttribute(
+      'href',
+      '/translator',
+    );
+    expect(sidebarContent.getByRole('link', { name: 'Notebook' })).toHaveAttribute(
+      'href',
+      '/notebook',
     );
     await user.click(other);
     expect(other).toHaveAttribute('aria-expanded', 'false');

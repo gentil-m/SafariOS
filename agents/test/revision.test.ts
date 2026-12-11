@@ -187,8 +187,8 @@ describe('the deterministic planner on a revision', () => {
       { text: REVISION },
       { ...seeded.context, clock: createFixedClock(DEMO_NOW) },
     );
-    // The measured defect: the Akagera Safari, 3 days, no pax stated.
-    expect(broken.output.templateName).toBe('Akagera Safari');
+    // The measured defect: the Safari OS Travel, 3 days, no pax stated.
+    expect(broken.output.templateName).toBe('Safari OS Travel');
     expect(broken.output.itinerary.days).toHaveLength(3);
   });
 

@@ -355,7 +355,7 @@ export function channelMessageRow(): ChannelMessageRow {
     source: 'system',
     channel: 'whatsapp',
     sender: '+250788999888',
-    body: 'Hello, do you have a 3-day Akagera safari for two?',
+    body: 'Hello, do you have a 3-day Safari OS Travel for two?',
     received_at: NOW,
     trip_ref: null,
     processed: false,
