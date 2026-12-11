@@ -370,6 +370,51 @@ describe('BedrockClient — requests', () => {
     expect(outcome.status).toBe('ok');
   });
 
+  it('uses the fallback model when Bedrock returns an empty assistant turn', async () => {
+    const read = config({ BEDROCK_MODEL_ID_FALLBACK: 'global.xai.grok-4.3' });
+    if (!read.ok) throw new Error('config');
+    const urls: string[] = [];
+    const client = new BedrockClient({
+      config: {
+        ...read.config,
+        maxAttempts: 1,
+        fallbackOnEmptyResponseOnly: true,
+      },
+      fetchImpl: async (url: string) => {
+        urls.push(url);
+        const content = urls.length === 1 ? '' : 'draft';
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          text: async () =>
+            JSON.stringify({
+              output: { message: { content: [{ text: content }] } },
+              stopReason: 'end_turn',
+            }),
+        };
+      },
+      sleep: noSleep,
+    });
+
+    const outcome = await client.runToolLoop({
+      agent: 'blog_draft',
+      runId: 'run-empty-response-fallback',
+      systemPrompt: 'sys',
+      messages: [{ role: 'user', content: 'Write a draft.' }],
+      tools: [],
+      now: () => 0,
+    });
+
+    expect(outcome.status).toBe('ok');
+    expect(outcome.text).toBe('draft');
+    expect(outcome.usedFallbackModel).toBe(true);
+    expect(urls).toEqual([
+      converseEndpoint(DEFAULT_AWS_REGION, DEFAULT_BEDROCK_MODEL_ID),
+      converseEndpoint(DEFAULT_AWS_REGION, 'global.xai.grok-4.3'),
+    ]);
+  });
+
   it('throttling becomes a failed run (caller uses deterministic fallback)', async () => {
     const read = config();
     if (!read.ok) throw new Error('config');
@@ -866,5 +911,226 @@ describe('BedrockClient — toolChoice any and terminal exit', () => {
     });
     expect(outcome.toolCalls[0]?.tool).toBe('echo');
     expect(outcome.toolCalls[0]?.status).toBe('ok');
+  });
+
+  it('tries fallbackModel when the primary model fails with model_fatal 404 without retrying 404', async () => {
+    const read = config({ BEDROCK_MODEL_ID_FALLBACK: 'global.xai.grok-4.6' });
+    if (!read.ok) throw new Error('config');
+    const urls: string[] = [];
+    const fetchImpl = async (url: string) => {
+      urls.push(url);
+      if (urls.length === 1) {
+        return {
+          ok: false,
+          status: 404,
+          headers: { get: () => null },
+          text: async () =>
+            JSON.stringify({
+              __type: 'com.amazon.coral#ResourceNotFoundException',
+              message: 'Model not found',
+            }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        text: async () =>
+          JSON.stringify({
+            output: { message: { content: [{ text: 'rescued' }] } },
+            stopReason: 'end_turn',
+          }),
+      };
+    };
+    const client = new BedrockClient({
+      config: { ...read.config, maxAttempts: 3 },
+      fetchImpl,
+      sleep: noSleep,
+    });
+    const outcome = await client.runToolLoop({
+      agent: 'blog_draft',
+      runId: 'run-model-fatal-fallback',
+      systemPrompt: 'sys',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [],
+      now: () => 0,
+    });
+    expect(outcome.status).toBe('ok');
+    expect(outcome.text).toBe('rescued');
+    expect(outcome.usedFallbackModel).toBe(true);
+    expect(urls).toEqual([
+      converseEndpoint(DEFAULT_AWS_REGION, DEFAULT_BEDROCK_MODEL_ID),
+      converseEndpoint(DEFAULT_AWS_REGION, 'global.xai.grok-4.6'),
+    ]);
+  });
+
+  it('aborts immediately without retry when the caller signal aborts', async () => {
+    const read = config();
+    if (!read.ok) throw new Error('config');
+    const controller = new AbortController();
+    let calls = 0;
+    const fetchImpl = async () => {
+      calls += 1;
+      controller.abort();
+      throw new DOMException('Aborted', 'AbortError');
+    };
+    const client = new BedrockClient({
+      config: { ...read.config, maxAttempts: 3 },
+      fetchImpl,
+      sleep: noSleep,
+    });
+    const outcome = await client.runToolLoop({
+      agent: 'planner',
+      runId: 'run-caller-abort',
+      systemPrompt: 'sys',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [],
+      signal: controller.signal,
+      now: () => 0,
+    });
+    expect(outcome.status).toBe('failed');
+    expect(calls).toBe(1);
+  });
+
+  it('skips the wrap-up call when skipWrapUp is enabled and toolPhaseComplete is true', async () => {
+    const read = config();
+    if (!read.ok) throw new Error('config');
+    let calls = 0;
+    const fetchImpl = async () => {
+      calls += 1;
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        text: async () =>
+          JSON.stringify({
+            output: {
+              message: {
+                content: [{ toolUse: { toolUseId: 'tu_1', name: 'echo', input: { text: 'ok' } } }],
+              },
+            },
+            stopReason: 'tool_use',
+          }),
+      };
+    };
+    const client = new BedrockClient({ config: read.config, fetchImpl, sleep: noSleep });
+    const outcome = await client.runToolLoop({
+      agent: 'trip_discovery',
+      runId: 'run-skip-wrapup',
+      systemPrompt: 'sys',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [echoTool()],
+      skipWrapUp: true,
+      isToolPhaseComplete: (records) => records.length === 1,
+      now: () => 0,
+    });
+    expect(outcome.status).toBe('ok');
+    expect(calls).toBe(1);
+    expect(outcome.llmCalls).toBe(1);
+  });
+
+  it('surfaces max_tokens with reasoningContent diagnostic when output budget is exhausted', async () => {
+    const read = config();
+    if (!read.ok) throw new Error('config');
+    const fetchImpl = async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      text: async () =>
+        JSON.stringify({
+          output: {
+            message: {
+              content: [{ reasoningContent: { reasoningText: { text: 'thinking...' } } }],
+            },
+          },
+          stopReason: 'max_tokens',
+        }),
+    });
+    const client = new BedrockClient({
+      config: { ...read.config, fallbackModel: null, maxAttempts: 1 },
+      fetchImpl,
+      sleep: noSleep,
+    });
+    const outcome = await client.runToolLoop({
+      agent: 'blog_draft',
+      runId: 'run-reasoning-max-tokens',
+      systemPrompt: 'sys',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [],
+      now: () => 0,
+    });
+    expect(outcome.status).toBe('failed');
+    expect(outcome.failure?.reason).toBe('empty_response');
+    expect(outcome.failure?.message).toContain('maxTokens');
+    expect(outcome.failure?.diagnostic).toMatchObject({
+      stopReason: 'max_tokens',
+      hasReasoning: true,
+    });
+  });
+
+  it('stops immediately on guardrail_intervened without retrying', async () => {
+    const read = config();
+    if (!read.ok) throw new Error('config');
+    let calls = 0;
+    const fetchImpl = async () => {
+      calls += 1;
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        text: async () =>
+          JSON.stringify({
+            output: { message: { content: [{ text: 'Blocked.' }] } },
+            stopReason: 'guardrail_intervened',
+          }),
+      };
+    };
+    const client = new BedrockClient({
+      config: { ...read.config, maxAttempts: 3 },
+      fetchImpl,
+      sleep: noSleep,
+    });
+    const outcome = await client.runToolLoop({
+      agent: 'planner',
+      runId: 'run-guardrail',
+      systemPrompt: 'sys',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [],
+      now: () => 0,
+    });
+    expect(outcome.status).toBe('failed');
+    expect(calls).toBe(1);
+    expect(outcome.failure?.diagnostic?.stopReason).toBe('guardrail_intervened');
+  });
+
+  it('enforces maxLlmCallsPerRun across retries', async () => {
+    const read = config();
+    if (!read.ok) throw new Error('config');
+    let calls = 0;
+    const fetchImpl = async () => {
+      calls += 1;
+      return {
+        ok: false,
+        status: 503,
+        headers: { get: () => null },
+        text: async () => JSON.stringify({ message: 'unavailable' }),
+      };
+    };
+    const client = new BedrockClient({
+      config: { ...read.config, fallbackModel: null, maxAttempts: 5, maxLlmCallsPerRun: 2 },
+      fetchImpl,
+      sleep: noSleep,
+    });
+    const outcome = await client.runToolLoop({
+      agent: 'planner',
+      runId: 'run-call-budget',
+      systemPrompt: 'sys',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [],
+      now: () => 0,
+    });
+    expect(outcome.status).toBe('failed');
+    expect(calls).toBe(2);
+    expect(outcome.llmCalls).toBe(2);
   });
 });

@@ -18,7 +18,7 @@
 
 /* API -------------------------------------------------------------------- */
 export * from './api/index';
-export * from './inquiry-markdown';
+export * from './blog-markdown';
 /* Events ----------------------------------------------------------------- */
 export {
   type AgentLogPayload,
@@ -105,6 +105,7 @@ export {
   type TripRef,
   tripRefSchema,
 } from './ids';
+export * from './inquiry-markdown';
 /* Itinerary -------------------------------------------------------------- */
 export {
   type ActivityOverlapsTransferViolation,
@@ -193,6 +194,7 @@ export {
   type ActivityLineInput,
   type BudgetCheck,
   type ComputeQuoteInput,
+  computeProposalTierTotals,
   computeQuote,
   findTrajet,
   type GuideLineInput,
@@ -204,7 +206,11 @@ export {
   type PricingLineInput,
   type PricingLineKind,
   type PricingTrajet,
+  type ProposalTierComputedTotals,
+  type ProposalTierTotalsInput,
   type Quote,
+  type QuoteBreakdown,
+  type QuoteEconomicOptions,
   type QuoteLine,
   type QuoteResult,
   type QuoteRouteNotOffered,
@@ -252,18 +258,39 @@ export {
 export * from './schema/tables';
 /* Settings --------------------------------------------------------------- */
 export {
+  COMMISSION_BENEFICIARIES,
+  COMMISSION_MODES,
+  type CommissionBeneficiary,
+  type CommissionMode,
+  CREDIT_FUNDING_POLICIES,
+  type CreditFundingPolicy,
+  DEFAULT_COMMISSION_BENEFICIARY,
+  DEFAULT_COMMISSION_MODE,
+  DEFAULT_CREDIT_FUNDING_POLICY,
   DEFAULT_DEPOSIT_PCT,
   DEFAULT_EARLY_TREK_BEFORE,
   DEFAULT_MARGIN_PCT,
   DEFAULT_MAX_DRIVING_MINUTES_PER_DAY,
+  DEFAULT_MAX_REPORT_REWARD_CENTS_PER_TRIP,
+  DEFAULT_PREMIUM_SERVICE_FEE_CENTS,
+  DEFAULT_PREMIUM_SERVICE_FEE_IS_HYPOTHESIS,
+  DEFAULT_PSP_FEE_BEARER,
   DEFAULT_TAX_PCT,
+  ECONOMIC_SETTING_KEYS,
+  type EconomicSettingKey,
+  type EconomicSettings,
+  economicSettingsSchema,
   encodeSettings,
   type OrderSettings,
   type PlannerSettings,
+  PREMIUM_SERVICE_MARGIN_PCT,
   type PricingSettings,
+  PSP_FEE_BEARERS,
+  type PspFeeBearer,
   plannerSettingsSchema,
   pricingSettingsSchema,
   type RuntimeSettings,
+  readEconomicSettings,
   readPlannerSettings,
   readPricingSettings,
   readRuntimeSettings,
@@ -271,3 +298,13 @@ export {
   type SettingKey,
   type SettingsSource,
 } from './settings';
+/* Trip highlights -------------------------------------------------------- */
+export {
+  buildPreparationHighlights,
+  PROPOSAL_HIGHLIGHT_CATEGORIES,
+  PROPOSAL_HIGHLIGHT_PRIORITIES,
+  type PreparationHighlightsInput,
+  type ProposalHighlight,
+  type ProposalHighlightCategory,
+  type ProposalHighlightPriority,
+} from './trip-highlights';

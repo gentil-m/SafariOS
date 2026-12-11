@@ -27,7 +27,7 @@ export const DEFAULT_OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1';
 export const DEFAULT_AWS_REGION = 'us-east-1';
 
 /** Default fallback profile when the primary model is throttled (optional `BEDROCK_MODEL_ID_FALLBACK`). */
-export const DEFAULT_BEDROCK_FALLBACK_MODEL_ID = 'global.xai.grok-4.3';
+export const DEFAULT_BEDROCK_FALLBACK_MODEL_ID = 'global.xai.grok-4.6';
 
 /**
  * Default primary model: xAI Grok 4.7 via global inference profile — Converse + tool use.
@@ -47,6 +47,12 @@ export interface BedrockConfig {
   readonly sessionToken: string | null;
   readonly timeoutMs: number;
   readonly maxIterations: number;
+  /** Per-model call retries. Defaults to two attempts; slow one-shot drafting may choose one. */
+  readonly maxAttempts?: number;
+  /** Restricts model fallback to empty responses, avoiding a second long wait after timeouts. */
+  readonly fallbackOnEmptyResponseOnly?: boolean;
+  /** Do not switch to `fallbackModel` after a full request timeout (e.g. long single-shot drafts). */
+  readonly skipFallbackOnTimeout?: boolean;
   readonly maxLlmCallsPerRun: number;
   readonly retryAfterMaxMs: number;
   readonly temperature: number;
@@ -80,7 +86,12 @@ export function isAllowedBedrockModelId(modelId: string): boolean {
 function parseReasoningEffort(raw: string | null): BedrockReasoningEffort | null {
   if (raw === null) return null;
   const normalised = raw.trim().toLowerCase();
-  if (normalised === 'low' || normalised === 'medium' || normalised === 'high' || normalised === 'xhigh') {
+  if (
+    normalised === 'low' ||
+    normalised === 'medium' ||
+    normalised === 'high' ||
+    normalised === 'xhigh'
+  ) {
     return normalised;
   }
   return null;
@@ -112,6 +123,9 @@ export function readBedrockConfig(
   const region = readString(source, 'AWS_REGION') ?? DEFAULT_AWS_REGION;
   const model = readString(source, 'BEDROCK_MODEL_ID') ?? DEFAULT_BEDROCK_MODEL_ID;
   const fallbackRaw = readString(source, 'BEDROCK_MODEL_ID_FALLBACK');
+  const fallbackDisabled =
+    fallbackRaw !== null && ['none', 'off', 'false'].includes(fallbackRaw.toLowerCase());
+  const resolvedFallbackRaw = fallbackDisabled ? null : fallbackRaw;
 
   if (!isAllowedBedrockModelId(model)) {
     return {
@@ -120,11 +134,11 @@ export function readBedrockConfig(
       message: `BEDROCK_MODEL_ID must be an xAI Grok profile (e.g. global.xai.grok-4.7) or a Mistral on-demand / inference id; got "${model}".`,
     };
   }
-  if (fallbackRaw !== null && !isAllowedBedrockModelId(fallbackRaw)) {
+  if (resolvedFallbackRaw !== null && !isAllowedBedrockModelId(resolvedFallbackRaw)) {
     return {
       ok: false,
       missing: ['BEDROCK_MODEL_ID_FALLBACK'],
-      message: `BEDROCK_MODEL_ID_FALLBACK must be a supported Grok or Mistral model id when set; got "${fallbackRaw}".`,
+      message: `BEDROCK_MODEL_ID_FALLBACK must be a supported Grok or Mistral model id when set; got "${resolvedFallbackRaw}".`,
     };
   }
 
@@ -144,10 +158,20 @@ export function readBedrockConfig(
     };
   }
 
-  const fallbackModel = fallbackRaw === null || fallbackRaw === model ? null : fallbackRaw;
+  const defaultFallback =
+    !fallbackDisabled &&
+    isGrokBedrockModelId(model) &&
+    model.toLowerCase() !== DEFAULT_BEDROCK_FALLBACK_MODEL_ID
+      ? DEFAULT_BEDROCK_FALLBACK_MODEL_ID
+      : null;
+  const fallbackModel =
+    resolvedFallbackRaw === null
+      ? defaultFallback
+      : resolvedFallbackRaw === model
+        ? null
+        : resolvedFallbackRaw;
   const maxOutputRaw = readString(source, 'BEDROCK_MAX_OUTPUT_TOKENS');
-  const maxOutputParsed =
-    maxOutputRaw === null ? null : Number.parseInt(maxOutputRaw, 10);
+  const maxOutputParsed = maxOutputRaw === null ? null : Number.parseInt(maxOutputRaw, 10);
   const maxOutputTokens =
     maxOutputParsed !== null && Number.isInteger(maxOutputParsed) && maxOutputParsed > 0
       ? maxOutputParsed

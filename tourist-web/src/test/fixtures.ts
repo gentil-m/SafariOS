@@ -30,9 +30,9 @@ import {
   type TripDiscoveryStreamEvent,
   type TripView,
   todayProgrammeSchema,
+  touristAssistantEngagementsResponseSchema,
   touristSiteSchema,
   touristSitesSearchResponseSchema,
-  touristAssistantEngagementsResponseSchema,
   tripRequestResponseSchema,
   tripRequestsResponseSchema,
   tripViewSchema,
@@ -93,6 +93,7 @@ export function buildTripView(overrides: Partial<TripView> = {}): TripView {
     tripRef: TRIP_REF,
     title: 'Gorillas + Lake Kivu (Sarah & Tom Miller)',
     status: 'quoted',
+    quoteVerificationStatus: 'verified',
     pax: 2,
     startDate: '2026-12-05',
     endDate: '2026-12-06',
@@ -148,6 +149,9 @@ export function buildTripView(overrides: Partial<TripView> = {}): TripView {
       guide: null,
     },
     bookings: [],
+    bookingConfirmations: [],
+    clarifications: [],
+    plannedRoute: null,
     incidents: [],
     updatedAt: '2026-11-17T09:00:00.000Z',
     ...overrides,
@@ -170,7 +174,7 @@ export function buildQuoteView(overrides: Partial<QuoteView> = {}): QuoteView {
     marginCents: asCents(50_000),
     taxCents: asCents(38_938),
     totalCents: asCents(588_938),
-    depositCents: asCents(176_681),
+    depositCents: asCents(588_938),
     lines: [
       {
         kind: 'transfer',
@@ -194,6 +198,7 @@ export function buildQuoteView(overrides: Partial<QuoteView> = {}): QuoteView {
       'Passport required at the park gate.',
     ],
     explanation: 'Two gorilla permits are the bulk of this trip.',
+    breakdown: null,
     ...overrides,
   };
 }
@@ -220,7 +225,7 @@ export function buildTripRequestResponse() {
   });
 }
 
-export function buildAcceptQuoteResponse(depositCents = 176_681) {
+export function buildAcceptQuoteResponse(depositCents = 588_938) {
   return acceptQuoteResponseSchema.parse({
     invoiceRef: INVOICE_REF,
     depositUsd: depositCents,
@@ -232,7 +237,7 @@ export function buildCreatePaymentResponse(overrides: Record<string, unknown> = 
   return createPaymentResponseSchema.parse({
     paymentRef: PAYMENT_REF,
     status: 'pending',
-    amountCents: 176_681,
+    amountCents: 588_938,
     method: 'momo',
     provider: 'simulator',
     checkoutUrl: null,

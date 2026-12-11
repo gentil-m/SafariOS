@@ -1,13 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { TABLES } from '../src/schema/tables';
 import {
+  DEFAULT_COMMISSION_BENEFICIARY,
+  DEFAULT_COMMISSION_MODE,
+  DEFAULT_CREDIT_FUNDING_POLICY,
   DEFAULT_DEPOSIT_PCT,
   DEFAULT_EARLY_TREK_BEFORE,
   DEFAULT_MARGIN_PCT,
   DEFAULT_MAX_DRIVING_MINUTES_PER_DAY,
+  DEFAULT_PREMIUM_SERVICE_FEE_CENTS,
   DEFAULT_TAX_PCT,
   encodeSettings,
   type RuntimeSettings,
+  readEconomicSettings,
   readPlannerSettings,
   readPricingSettings,
   readRuntimeSettings,
@@ -108,5 +113,33 @@ describe('settings — encoding', () => {
     }
     expect(new Set(rows.map((row) => row.ref)).size).toBe(rows.length);
     expect(readRuntimeSettings(rows)).toEqual(settings);
+  });
+
+  it('decodes configurable economic settings with hypothesis defaults and overrides', () => {
+    const defaults = readEconomicSettings({});
+    expect(defaults.premiumServiceFeeCents).toBe(DEFAULT_PREMIUM_SERVICE_FEE_CENTS);
+    expect(defaults.premiumServiceFeeIsHypothesis).toBe(true);
+    expect(defaults.commissionBeneficiary).toBe(DEFAULT_COMMISSION_BENEFICIARY);
+    expect(defaults.commissionMode).toBe(DEFAULT_COMMISSION_MODE);
+    expect(defaults.creditFundingPolicy).toBe(DEFAULT_CREDIT_FUNDING_POLICY);
+
+    const custom = readEconomicSettings({
+      premium_service_fee_cents: '7500',
+      premium_service_fee_is_hypothesis: 'false',
+      tax_on_service_fee_pct: '10',
+      tax_on_suppliers_pct: '18',
+      commission_beneficiary: 'operator',
+      commission_mode: 'added_to_quote',
+      max_report_reward_cents_per_trip: '1500',
+      psp_fee_bearer: 'shared',
+    });
+    expect(custom.premiumServiceFeeCents).toBe(7500);
+    expect(custom.premiumServiceFeeIsHypothesis).toBe(false);
+    expect(custom.taxOnServiceFeePct).toBe(10);
+    expect(custom.taxOnSuppliersPct).toBe(18);
+    expect(custom.commissionBeneficiary).toBe('operator');
+    expect(custom.commissionMode).toBe('added_to_quote');
+    expect(custom.maxReportRewardCentsPerTrip).toBe(1500);
+    expect(custom.pspFeeBearer).toBe('shared');
   });
 });

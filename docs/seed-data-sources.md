@@ -1,9 +1,10 @@
 # Seed data — content, shape and what must be verified
 
-`seed-data/data/*.json` is the demo dataset: realistic Rwanda tourism data, loaded into the
-Workpeg Tables by the operator Peg's **Load demo data** button, and into the replica in
-`DATA_MODE=local-seed`. This page records what the data is, why it is shaped that way, and every
-value a human must confirm before the demo.
+`seed-data/data/*.json` is the synthetic demo dataset: realistic-looking Rwanda tourism records,
+loaded into Workpeg only through the explicit owner action in the isolated development Peg, and
+into the replica in `DATA_MODE=local-seed`. Never load these records into the production business.
+This page records what the data is, why it is shaped that way, and every value a human must
+confirm before the demo.
 
 Run `pnpm --filter seed-data validate` after any edit; `pnpm gen` rewrites the generated Python,
 and `pnpm --filter seed-data test` re-checks the invariants below.
@@ -42,7 +43,8 @@ Each file is a JSON array of rows, validated against `TABLES[alias].rowSchema` i
 | `agent_logs.json` | 8 | Audit trail incl. one timeout |
 | `settings.json` | 8 | The eight known settings |
 
-**239 rows** across the 22 tables (the brief's budget was ~250).
+**237 rows** across the 22 contract tables (the brief's budget was ~250). The Peg loader also
+adds three synthetic internal request-review rows when that optional table exists.
 
 ### 1.2 Three ancillary files that are not table rows
 

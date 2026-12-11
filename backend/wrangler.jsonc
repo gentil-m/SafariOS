@@ -8,11 +8,19 @@
     "enabled": true
   },
   "vars": {
+    "ENVIRONMENT": "production",
     "DATA_MODE": "workpeg",
     "DEMO_MODE": "false",
     "PAYMENT_PROVIDER": "saspay",
+    // Outbound partner payouts are OFF unless this is exactly "true". They additionally need a
+    // fixed, whitelisted egress IP at SasPay; see docs/saspay-integration.md.
+    "PAYOUTS_ENABLED": "false",
+    // Temporary testing behavior; set false to require manual identity review.
+    "ASSISTANT_AUTO_APPROVE": "true",
     "ALLOWED_ORIGINS": "https://safari-os.dev.workpeg.com",
     "WORKPEG_INBOUND_URL": "https://api.workpeg.com/v1/inbound/rows/",
+    // Workpeg businesses whose request-review hook may queue the accepted-request email.
+    "WORKPEG_BUSINESS_IDS": "298cc500-0336-42bd-89e3-06fa79003ff5",
     "AWS_REGION": "us-east-1",
     "BEDROCK_MODEL_ID": "global.xai.grok-4.7",
     "AGENT_RUNNER": "real",
@@ -40,10 +48,14 @@
   ],
   // Create this R2 bucket before deployment and keep public access disabled.
   "r2_buckets": [
-    { "binding": "IDENTITY_DOCS", "bucket_name": "safarios-identity-docs" }
+    { "binding": "IDENTITY_DOCS", "bucket_name": "safarios-identity-docs" },
+    { "binding": "BLOG_MEDIA", "bucket_name": "safarios-blog-media" }
   ],
   // GEOAPIFY_API_KEY is optional and intentionally omitted from `required`; the tourist
   // search endpoint returns an actionable configuration error when it is not set.
+  // Booking Demand search is also optional: set BOOKING_DEMAND_API_TOKEN and
+  // BOOKING_AFFILIATE_ID as Worker secrets to enable live hotel search. Do not add them to
+  // Vite/browser variables; BOOKING_DEMAND_ENVIRONMENT defaults to production.
   "secrets": {
     "required": [
       "SYNC_TOKEN",

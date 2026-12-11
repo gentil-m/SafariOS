@@ -1,14 +1,14 @@
 /**
  * Quote page: money rendering, tourist notes next to the route, and the accept flow.
  *
- * The money assertions are the point: the API sends integer cents, and a component that formatted
- * by hand would show $176681.00 instead of $1,766.81.
+ * The money assertions are the point: the API sends integer cents, and the payable amount is the
+ * complete trip total, not a partial deposit.
  */
 
 import { asCents } from '@safarios/shared';
-import { useEffect } from 'react';
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useEffect } from 'react';
 import { describe, expect, it } from 'vitest';
 import { useTripQuery } from '../hooks/use-trip-queries';
 import { isAccessError } from '../lib/api';
@@ -55,9 +55,8 @@ describe('QuotePage', () => {
 
     renderWithProviders(<QuotePage />, { route: '/quote' });
 
-    // Total 588_938 cents and deposit 176_681 cents, formatted by formatUsd.
-    expect(await screen.findByText('$5,889.38')).toBeInTheDocument();
-    expect(screen.getByText('$1,766.81')).toBeInTheDocument();
+    // Both the quote total and amount due are the full $5,889.38, formatted from cents.
+    expect(await screen.findAllByText('$5,889.38')).toHaveLength(2);
     // The raw cents value must not appear anywhere: that is the bug this test exists for.
     expect(screen.queryByText('588938')).not.toBeInTheDocument();
     expect(screen.queryByText('$588938.00')).not.toBeInTheDocument();
@@ -110,8 +109,11 @@ describe('QuotePage', () => {
 
     await user.click(await screen.findByRole('button', { name: 'Accept this quote' }));
 
-    expect(await screen.findByText('Quote accepted')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Pay the deposit' })).toHaveAttribute('href', '/pay');
+    expect(await screen.findByText('Premium quote accepted')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Pay the full amount' })).toHaveAttribute(
+      'href',
+      '/deposit',
+    );
     const [call] = mock.callsTo('/quote/accept');
     expect(call?.body).toEqual({ quoteRef: 'quo_01M3TC5HZ80000000000000001' });
     resetFetchMock();
@@ -285,7 +287,7 @@ describe('QuotePage', () => {
     resetFetchMock();
   });
 
-  it('formats a small deposit without losing the cents', async () => {
+  it('formats a small full-trip payment without losing the cents', async () => {
     installFetchMock([
       {
         method: 'GET',
@@ -304,8 +306,8 @@ describe('QuotePage', () => {
 
     renderWithProviders(<QuotePage />, { route: '/quote' });
 
-    // 4_000 cents is $40.00, never "$4000".
-    expect(await screen.findByText('$40.00')).toBeInTheDocument();
+    // The full amount due is the quote total ($400.00), never a 10% deposit.
+    expect(await screen.findAllByText('$400.00')).toHaveLength(2);
     resetFetchMock();
   });
 });

@@ -2,7 +2,7 @@
 
 Two things here are load-bearing and none of them may be "improved" back:
 
-1. **The 22 table definitions are inline literals.** The compiler only inlines
+1. **The 23 table definitions are inline literals.** The compiler only inlines
    module-level constants that are a string, number or boolean; a module-level
    list or dict fails with `Unknown name in expression` (ADR 002). So the column
    dicts live in `table_definitions()` as literal dicts and nowhere else.
@@ -12,21 +12,26 @@ Two things here are load-bearing and none of them may be "improved" back:
 """
 from workpeg.ui import ( App, Button, Column, Expanded, Icon, Input, Modal,
     Padding, Row, Spacer, State, Tab, Table, TableCell, TableHeader, TableRow,
-    Tabs, Text, TextInput, clock, dates, http, on_table_change, set_title, store,
+    Tabs, Text, TextInput, clock, dates, http, on_table_change, set_title,
     toast, workpeg,
 )
 
 from components import (
     ErrorNote, HelpNote, LoadingState, PageHeader, Section,
 )
+from demo_seed import SeedData
 BACKEND_URL = ""
 SYNC_TOKEN = ""
+# Verified Workpeg owner account for schema setup; update if business ownership changes.
+ADMIN_EMAIL = "gentil.m.dev@gmail.com"
 LIMIT = 1000
 
 # The table namespace every table of this Peg is created with (the Admin page's
 # definitions). Scoping the read to it keeps another Peg's table of the same
 # alias out of this business's list.
 NAMESPACE = "safari-os"
+# Keep this version aligned with the next Peg project version submitted to Workpeg.
+REQUEST_REVIEW_POST_SAVE_HOOK = "custom.safari-os:0.2.2"
 
 
 class AdminPage(App):
@@ -85,7 +90,6 @@ class AdminPage(App):
         return "Something went wrong. Check your access and try again."
 
     async def on_mount(self):
-        store.page_title = "Admin"
         set_title("Admin")
         await self.load()
         await self.refresh_inbound_status()
@@ -98,7 +102,12 @@ class AdminPage(App):
             self.found = await workpeg.get_tables(NAMESPACE)
             by_alias = {}
             for table in self.found:
-                by_alias[table.get("alias", "")] = table["uuid"]
+                alias = table.get("name", "").lower().replace(" ", "_")
+                if alias == "trajets_(fixed_route_prices)":
+                    alias = "trajets"
+                elif alias == "permit_types_(rdb)":
+                    alias = "permit_types"
+                by_alias[alias] = table["uuid"]
             self.tables = by_alias
             settings_uuid = by_alias.get("settings", "")
             if settings_uuid != "" and settings_uuid not in self.subscribed_tables:
@@ -122,14 +131,15 @@ class AdminPage(App):
     def set_tab(self, value):
         self.tab = value
 
-    # --- 22 tables ---------------------------------------------------------
+    # --- 23 tables ---------------------------------------------------------
 
     def table_permission(self, alias):
         if alias == "settings":
             return "700"
         if alias in (
             "activities", "accommodations", "bookings", "guides", "invoices",
-            "payments", "permit_types", "quotes", "trajets", "trips",
+            "payments", "permit_types", "quotes", "request_reviews",
+            "trajets", "trips",
         ):
             return "740"
         return "760"
@@ -564,6 +574,24 @@ class AdminPage(App):
                     {"id": "value", "name": "Value", "type": "text", "position": 11, "required": True},
                 ],
             },
+            {
+                "name": "Request reviews",
+                "alias": "request_reviews",
+                "namespace": "safari-os",
+                "permission": self.table_permission("request_reviews"),
+                "post_save_hook": REQUEST_REVIEW_POST_SAVE_HOOK,
+                "columns": [
+                    {"id": "ref", "name": "Ref", "type": "text", "position": 1, "required": True},
+                    {"id": "created_at", "name": "Created at", "type": "datetime", "position": 2, "required": True},
+                    {"id": "updated_at", "name": "Updated at", "type": "datetime", "position": 3, "required": True},
+                    {"id": "source", "name": "Source", "type": "text", "position": 4, "required": True},
+                    {"id": "trip_ref", "name": "Trip ref", "type": "text", "position": 10, "required": True},
+                    {"id": "status", "name": "Review status", "type": "text", "position": 11, "required": True},
+                    {"id": "assigned_to", "name": "Assigned operator", "type": "text", "position": 12, "required": False},
+                    {"id": "operator_note", "name": "Internal note", "type": "text", "position": 13, "required": False},
+                    {"id": "reviewed_at", "name": "Reviewed at", "type": "datetime", "position": 14, "required": False},
+                ],
+            },
         ]
 
     async def ensure_tables(self):
@@ -572,24 +600,28 @@ class AdminPage(App):
         self.creating = True
         self.create_note = ""
         try:
-            role = ""
-            try:
-                me = await workpeg.get_protected(
-                    "/v1/businesses/" + store.business + "/staff/me/")
-                role = me.get("role", "")
-            except Exception:
-                role = ""
-            if role != "owner":
-                toast("Only the business owner can create tables.", kind="danger")
+            # /staff/me is outside the Peg runtime's Workpeg API allowlist.
+            # Restrict setup to the verified owner profile instead; Workpeg still
+            # authorizes every table read/write on its own API.
+            if user.email != ADMIN_EMAIL:
+                toast("Only the configured owner account can create tables.",
+                      kind="danger")
                 self.creating = False
                 return
             found = await workpeg.get_tables(NAMESPACE)
             existing_by_alias = {}
             for table in found:
-                existing_by_alias[table.get("alias", "")] = table
+                alias = table.get("name", "").lower().replace(" ", "_")
+                if alias == "trajets_(fixed_route_prices)":
+                    alias = "trajets"
+                elif alias == "permit_types_(rdb)":
+                    alias = "permit_types"
+                existing_by_alias[alias] = table
             by_alias = {}
             made = 0
             tightened = 0
+            hook_installed = 0
+            hook_conflict = ""
             for spec in self.table_definitions():
                 existing = existing_by_alias.get(spec["alias"], None)
                 if existing is not None:
@@ -597,17 +629,29 @@ class AdminPage(App):
                     by_alias[spec["alias"]] = uuid
                     current_permission = str(existing.get("permission", ""))
                     target_permission = spec["permission"]
+                    patch = {}
                     if self.permission_is_too_open(
                         current_permission, target_permission
                     ):
-                        await workpeg.update_table(
-                            uuid, {"permission": target_permission}
-                        )
+                        patch["permission"] = target_permission
                         tightened = tightened + 1
+                    if spec["alias"] == "request_reviews":
+                        details = await workpeg.get_table(uuid)
+                        current_hook = (details.get("post_save_hook", "") or "").strip()
+                        if current_hook == "" or current_hook == REQUEST_REVIEW_POST_SAVE_HOOK:
+                            if current_hook != REQUEST_REVIEW_POST_SAVE_HOOK:
+                                patch["post_save_hook"] = REQUEST_REVIEW_POST_SAVE_HOOK
+                            hook_installed = 1
+                        else:
+                            hook_conflict = current_hook
+                    if len(patch) > 0:
+                        await workpeg.update_table(uuid, patch)
                 else:
                     fresh = await workpeg.create_table(spec)
                     by_alias[spec["alias"]] = fresh["uuid"]
                     made = made + 1
+                    if spec["alias"] == "request_reviews":
+                        hook_installed = 1
             self.tables = by_alias
             self.found = found
             self.created_count = made
@@ -616,6 +660,15 @@ class AdminPage(App):
                 f"Created {made} table(s); tightened permissions on "
                 f"{tightened}; checked default settings."
             )
+            if hook_conflict != "":
+                self.create_note = (
+                    self.create_note + " Existing request-review hook kept unchanged: "
+                    + hook_conflict + "."
+                )
+            elif hook_installed == 1:
+                self.create_note = (
+                    self.create_note + " Request accepted-email hook configured."
+                )
             toast(self.create_note, kind="success")
             await self.load()
             await self.refresh_inbound_status()
@@ -850,6 +903,16 @@ class AdminPage(App):
                 data[key] = row["data"][key]
         return data
 
+    async def has_demo_records(self):
+        for alias in self.alias_list():
+            uuid = self.tables.get(alias, "")
+            if uuid != "":
+                rows = await workpeg.get_rows(uuid, limit=LIMIT)
+                for row in rows:
+                    if row["data"].get("source", "") == "seed":
+                        return True
+        return False
+
     async def push_to_backend(self):
         """Push every Workpeg table to the backend read replica (option B, phase 1).
 
@@ -862,6 +925,19 @@ class AdminPage(App):
             self.push_note = ""
             self.sync_error = "Backend sync is not configured in this Peg build."
             return
+        try:
+            has_demo = await self.has_demo_records()
+        except Exception as e:
+            self.push_note = ""
+            self.sync_error = self.friendly_error(e.message)
+            return
+        if has_demo:
+            self.push_note = ""
+            self.sync_error = (
+                "Backend sync is blocked while synthetic demo records are present. "
+                "Use a clean business for real data."
+            )
+            return
         self.pushing = True
         self.push_note = ""
         self.sync_error = ""
@@ -870,22 +946,25 @@ class AdminPage(App):
         rows_rejected = 0
         try:
             for alias in self.alias_list():
-                uuid = self.tables.get(alias, "")
-                if uuid == "":
+                if alias == "request_reviews":
                     pass
                 else:
-                    peg_rows = await workpeg.get_rows(uuid, limit=LIMIT)
-                    payload = []
-                    for row in peg_rows:
-                        payload.append(self.row_for_sync(row))
-                    answer = await http.post(
-                        self.backend() + "/sync/snapshot",
-                        {"table": alias, "rows": payload},
-                        auth=self.token(),
-                    )
-                    tables_pushed = tables_pushed + 1
-                    rows_pushed = rows_pushed + answer.get("count", len(payload))
-                    rows_rejected = rows_rejected + answer.get("rejected", 0)
+                    uuid = self.tables.get(alias, "")
+                    if uuid == "":
+                        pass
+                    else:
+                        peg_rows = await workpeg.get_rows(uuid, limit=LIMIT)
+                        payload = []
+                        for row in peg_rows:
+                            payload.append(self.row_for_sync(row))
+                        answer = await http.post(
+                            self.backend() + "/sync/snapshot",
+                            {"table": alias, "rows": payload},
+                            auth=self.token(),
+                        )
+                        tables_pushed = tables_pushed + 1
+                        rows_pushed = rows_pushed + answer.get("count", len(payload))
+                        rows_rejected = rows_rejected + answer.get("rejected", 0)
             self.push_note = (
                 f"Pushed {tables_pushed} table(s), {rows_pushed} row(s) accepted"
                 + (f", {rows_rejected} rejected" if rows_rejected > 0 else "")
@@ -935,7 +1014,7 @@ class AdminPage(App):
         return Column(
             Section(
                 "Table setup",
-                "Creates the 22 tables this Peg needs (owner only), skipping any "
+                "Creates the 23 tables this Peg needs (owner only), skipping any "
                 "that already exist.",
                 Column(
                     Row(
@@ -961,14 +1040,28 @@ class AdminPage(App):
                     gap=4,
                 ),
             ),
+            Section(
+                "Synthetic development data",
+                "Opt-in sample records for this development business only. "
+                "They are labelled as demo data and never replace existing records.",
+                self.demo_seed_panel(),
+            ),
             gap=24,
         )
+
+    def demo_seed_panel(self):
+        if user.email == ADMIN_EMAIL:
+            return SeedData(True)
+        else:
+            return HelpNote(
+                "Only the configured owner can load synthetic development data."
+            )
 
     def setup_button(self):
         if self.creating:
             return Button("Creating...", disabled=True)
         else:
-            return Button("Create the 22 tables", icon="database",
+            return Button("Create the 23 tables", icon="database",
                           on_click=self.ensure_tables)
 
     def inventory_line(self, alias):

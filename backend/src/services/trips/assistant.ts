@@ -69,8 +69,12 @@ export function answerQuestion(
       }
       const notes =
         view.touristNotes.length === 0 ? '' : ` Please note: ${view.touristNotes.join(' ')}`;
+      const paymentTerms =
+        view.quote.depositCents >= view.quote.totalCents
+          ? 'The full amount is due before travel preparation opens.'
+          : `The deposit is ${formatUsd(view.quote.depositCents)}.`;
       return {
-        answer: `Your trip totals ${formatUsd(view.quote.totalCents)} (${view.quote.status}), with a deposit of ${formatUsd(view.quote.depositCents)}.${notes}`,
+        answer: `Your trip totals ${formatUsd(view.quote.totalCents)} (${view.quote.status}). ${paymentTerms}${notes}`,
         language,
         usedTools: ['get_trip', 'get_tourist_notes'],
       };
@@ -133,11 +137,17 @@ export function answerQuestion(
       };
     }
     case 'payment': {
-      const paid = view.status === 'confirmed' || view.status === 'in_progress';
+      const paid =
+        view.status === 'confirmed' ||
+        view.status === 'in_progress' ||
+        view.status === 'completed' ||
+        view.workflowStatus === 'awaiting_supplier_confirmation' ||
+        view.workflowStatus === 'partially_confirmed' ||
+        view.workflowStatus === 'supplier_declined';
       return {
         answer: paid
-          ? 'Your deposit is recorded and your trip is confirmed.'
-          : 'No payment is recorded yet. You can pay the deposit from your trip page.',
+          ? 'Your full payment is recorded. Supplier reservations are being confirmed.'
+          : 'No payment is recorded yet. You can pay the full approved amount from your trip page.',
         language,
         usedTools: ['get_trip'],
       };

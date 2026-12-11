@@ -8,7 +8,7 @@
  */
 
 import { newRawRef, usdToCents } from '@safarios/shared';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   buildCatalogue,
   type Catalogue,
@@ -24,12 +24,24 @@ import {
   resetReplica,
   syncHeaders,
   tableCount,
+  testEnv,
 } from './helpers';
+import { ensureAuthDbSchema } from './support/auth-db';
 
 let catalogue: Catalogue;
 
+beforeAll(async () => {
+  await ensureAuthDbSchema(testEnv.AUTH_DB);
+});
+
 beforeEach(async () => {
   await resetReplica();
+  await testEnv.AUTH_DB.batch([
+    testEnv.AUTH_DB.prepare('DELETE FROM quote_verifications'),
+    testEnv.AUTH_DB.prepare('DELETE FROM trip_operational_state'),
+    testEnv.AUTH_DB.prepare('DELETE FROM trip_planned_routes'),
+    testEnv.AUTH_DB.prepare('DELETE FROM quote_breakdowns'),
+  ]);
   catalogue = buildCatalogue();
   await pushCatalogue(catalogue);
 });
@@ -47,9 +59,12 @@ async function requestTrip(
 }
 
 /** Writes a quote row the way the Finance agent will: money in integer cents. */
-async function writeQuote(tripRef: string, options: { totalCents?: number } = {}): Promise<string> {
+async function writeQuote(
+  tripRef: string,
+  options: { totalCents?: number; verified?: boolean } = {},
+): Promise<string> {
   const totalCents = options.totalCents ?? usdToCents(4000);
-  const depositCents = Math.round(totalCents * 0.3);
+  const depositCents = totalCents;
   const quoteRef = newRawRef('quo');
   const lines = [
     {
@@ -88,6 +103,29 @@ async function writeQuote(tripRef: string, options: { totalCents?: number } = {}
     },
   });
   expect(response.status).toBe(200);
+  if (options.verified !== false) {
+    const now = new Date().toISOString();
+    await testEnv.AUTH_DB.prepare(
+      `INSERT INTO quote_verifications (
+        quote_ref, trip_ref, verification_status, evidence_json,
+        verified_by, verified_at, created_at
+      ) VALUES (?, ?, 'verified', ?, 'test_operator', ?, ?)`,
+    )
+      .bind(
+        quoteRef,
+        tripRef,
+        JSON.stringify([
+          {
+            lineIndex: 0,
+            priceEvidenceUrl: 'https://supplier.example/price',
+            availabilityEvidenceUrl: 'https://supplier.example/availability',
+          },
+        ]),
+        now,
+        now,
+      )
+      .run();
+  }
   return quoteRef;
 }
 
@@ -114,6 +152,7 @@ describe('POST /api/trips/request', () => {
       contacts: { operatorName: string };
       quote: unknown;
       bookings: unknown[];
+      plannedRoute: unknown;
     }>(`/api/trips/${created.tripRef}`, { headers: { 'x-trip-token': created.tripToken } });
 
     expect(view.body.status).toBe('draft');
@@ -122,6 +161,7 @@ describe('POST /api/trips/request', () => {
     expect(view.body.contacts.operatorName).toBe('Safari OS');
     expect(view.body.quote).toBeNull();
     expect(view.body.bookings).toEqual([]);
+    expect(view.body).toMatchObject({ plannedRoute: null });
     expect(await tableCount('bookings')).toBe(bookingsBefore);
     expect(await tableCount('invoices')).toBe(invoicesBefore);
     expect(await tableCount('payments')).toBe(paymentsBefore);
@@ -134,6 +174,27 @@ describe('POST /api/trips/request', () => {
     expect(forThisTrip[0]?.['body']).toBe(minimalTripRequest.text);
     expect(messages).toHaveLength(messagesBefore + 1);
     expect(await tableCount('customers')).toBe(customersBefore + 1);
+  });
+
+  it('stores the planning route and returns it on the trip view', async () => {
+    const plannedRoute = {
+      type: 'map' as const,
+      origin: { lat: -1.95, lon: 30.06, label: 'Kigali' },
+      destination: { lat: -1.5, lon: 29.63, label: 'Nyungwe' },
+      distanceKm: 220,
+      durationMin: 300,
+      route: 'driving' as const,
+      geometry: [
+        [30.06, -1.95],
+        [29.63, -1.5],
+      ] as [number, number][],
+    };
+    const created = await requestTrip({ ...minimalTripRequest, plannedRoute });
+    const view = await apiJson<{ plannedRoute: typeof plannedRoute | null }>(
+      `/api/trips/${created.tripRef}`,
+      { headers: { 'x-trip-token': created.tripToken } },
+    );
+    expect(view.body.plannedRoute).toEqual(plannedRoute);
   });
 
   it('derives the title from the tourist own words (never invents content)', async () => {
@@ -212,12 +273,43 @@ describe('GET /api/trips/:ref', () => {
     expect(view.body.quote).not.toBeNull();
     expect(view.body.quote?.currency).toBe('USD');
     expect(view.body.quote?.totalCents).toBe(400000);
-    expect(view.body.quote?.depositCents).toBe(120000);
+    expect(view.body.quote?.depositCents).toBe(400000);
     expect(view.body.quote?.lines[0]?.partnerCostCents).toBe(12000);
     expect(view.body.touristNotes).toContain('Long drive: water, breaks, motion sickness.');
     expect(view.body.steps).toEqual([]);
     expect(view.body.bookings).toEqual([]);
     expect(view.body.incidents).toEqual([]);
+  });
+
+  it('hides an unverified estimate and refuses to accept it', async () => {
+    const invoiceCountBefore = await tableCount('invoices');
+    const created = await requestTrip();
+    const quoteRef = await writeQuote(created.tripRef, { verified: false });
+    const view = await apiJson<{
+      quote: unknown;
+      quoteVerificationStatus: string;
+      workflowStatus: string | null;
+    }>(`/api/trips/${created.tripRef}`, { headers: { 'x-trip-token': created.tripToken } });
+
+    expect(view.body.quote).toBeNull();
+    expect(view.body.quoteVerificationStatus).toBe('awaiting_operator_review');
+    expect(view.body.workflowStatus).toBe('awaiting_operator_review');
+
+    const assistant = await apiJson<{ answer: string }>(`/api/trips/${created.tripRef}/assistant`, {
+      method: 'POST',
+      headers: { 'x-trip-token': created.tripToken },
+      json: { question: 'How much does it cost?' },
+    });
+    expect(assistant.body.answer).toContain('still being prepared');
+    expect(assistant.body.answer).not.toContain('$4,000.00');
+
+    const accepted = await api(`/api/trips/${created.tripRef}/quote/accept`, {
+      method: 'POST',
+      headers: { 'x-trip-token': created.tripToken },
+      json: { quoteRef },
+    });
+    expect(accepted.status).toBe(409);
+    expect(await tableCount('invoices')).toBe(invoiceCountBefore);
   });
 
   it('degrades to nulls and empty lists when nothing is written yet', async () => {
@@ -236,6 +328,7 @@ describe('GET /api/trips/:ref', () => {
 
   it('survives a corrupt quote payload instead of failing the view', async () => {
     const created = await requestTrip();
+    const quoteRef = newRawRef('quo');
     await api('/sync/delta', {
       method: 'POST',
       headers: syncHeaders(),
@@ -243,7 +336,7 @@ describe('GET /api/trips/:ref', () => {
         table: 'quotes',
         op: 'upsert',
         row: {
-          ref: newRawRef('quo'),
+          ref: quoteRef,
           created_at: '2026-11-17T09:00:00.000Z',
           updated_at: '2026-11-17T09:00:00.000Z',
           source: 'agent',
@@ -261,6 +354,15 @@ describe('GET /api/trips/:ref', () => {
         },
       },
     });
+    const now = new Date().toISOString();
+    await testEnv.AUTH_DB.prepare(
+      `INSERT INTO quote_verifications (
+        quote_ref, trip_ref, verification_status, evidence_json,
+        verified_by, verified_at, created_at
+      ) VALUES (?, ?, 'verified', '[]', 'test_operator', ?, ?)`,
+    )
+      .bind(quoteRef, created.tripRef, now, now)
+      .run();
 
     const view = await apiJson<{ quote: { lines: unknown[]; touristNotes: string[] } | null }>(
       `/api/trips/${created.tripRef}`,
@@ -364,7 +466,7 @@ describe('POST /api/trips/:ref/messages', () => {
 });
 
 describe('POST /api/trips/:ref/quote/accept', () => {
-  it('issues the deposit invoice and accepts the quote', async () => {
+  it('issues a full-total invoice and accepts the verified quote', async () => {
     const created = await requestTrip();
     const quoteRef = await writeQuote(created.tripRef);
 
@@ -378,7 +480,8 @@ describe('POST /api/trips/:ref/quote/accept', () => {
     );
     expect(accepted.status).toBe(200);
     expect(accepted.body.invoiceRef).toMatch(/^inv_/);
-    expect(accepted.body.depositUsd).toBe(120000);
+    expect(accepted.body.depositUsd).toBe(400000);
+    expect(accepted.body.amountUsd).toBe(400000);
 
     const view = await apiJson<{
       status: string;
@@ -453,7 +556,7 @@ describe('POST /api/trips/:ref/quote/accept', () => {
 });
 
 describe('POST /api/trips/:ref/payments', () => {
-  it('creates a pending simulated payment for the deposit invoice', async () => {
+  it('creates a pending simulated payment for the full-trip invoice', async () => {
     const created = await requestTrip();
     const quoteRef = await writeQuote(created.tripRef);
     await api(`/api/trips/${created.tripRef}/quote/accept`, {
@@ -479,7 +582,7 @@ describe('POST /api/trips/:ref/payments', () => {
     expect(payment.status).toBe(201);
     expect(payment.body.paymentRef).toMatch(/^pay_/);
     expect(payment.body.status).toBe('pending');
-    expect(payment.body.amountCents).toBe(120000);
+    expect(payment.body.amountCents).toBe(400000);
     expect(payment.body.provider).toBe('simulator');
     expect(payment.body.simulated).toBe(true);
     expect(payment.body.checkoutUrl).toBeNull();
@@ -556,7 +659,7 @@ describe('POST /api/trips/:ref/assistant', () => {
     );
     expect(answer.status).toBe(200);
     expect(answer.body.answer).toContain('$4,000.00');
-    expect(answer.body.answer).toContain('$1,200.00');
+    expect(answer.body.answer).toContain('full amount is due');
     expect(answer.body.language).toBe('en');
     expect(answer.body.usedTools).toContain('get_trip');
   });

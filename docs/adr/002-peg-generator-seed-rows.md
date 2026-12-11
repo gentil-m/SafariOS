@@ -57,6 +57,19 @@ appearing in Workpeg.
 The current Admin page has no sample-row loader. Do not seed the live Workpeg business; real
 tourist records are mirrored only after onboarding and the approved inbound connection is active.
 
+### Development preview exception — 10 Dec 2026
+
+The owner explicitly requested non-empty development screens and approved synthetic data for
+that purpose. `pnpm gen` now also emits `peg/safarios/ui/demo_seed.py`, which the Admin page
+mounts as a manual, owner-only action. Every row is marked `source=seed`; a persistent warning
+identifies the whole workspace as demo data. The loader is idempotent, refuses to proceed if
+non-demo operational rows exist (operator-created default settings are preserved), and does not
+delete or rewrite existing rows. Admin also blocks pushing any seeded snapshot to the backend.
+
+This exception is for the isolated development business only. It does not activate website
+sync, create real tourist accounts, authorize a production seed, or permit submission of a
+package with demo data to the production business.
+
 ## Historical consequences at acceptance
 
 **Good**

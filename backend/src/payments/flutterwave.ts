@@ -87,10 +87,21 @@ export class FlutterwavePaymentProvider implements PaymentProvider {
         ...(request.customer.phone === undefined ? {} : { phone_number: request.customer.phone }),
       },
       customizations: {
-        title: 'Safari OS',
-        description: `Trip deposit (${request.tripRef})`,
+        title: 'SafariOS',
+        description:
+          request.description ??
+          (request.tripRef === undefined
+            ? 'International Payin'
+            : `Trip deposit (${request.tripRef})`),
       },
-      meta: { trip_ref: request.tripRef, invoice_ref: request.invoiceRef },
+      ...(request.paymentOptions === undefined
+        ? {}
+        : { payment_options: request.paymentOptions }),
+      meta: {
+        safarios_payment_ref: request.paymentRef,
+        ...(request.tripRef === undefined ? {} : { trip_ref: request.tripRef }),
+        ...(request.invoiceRef === undefined ? {} : { invoice_ref: request.invoiceRef }),
+      },
     };
 
     let response: Response;

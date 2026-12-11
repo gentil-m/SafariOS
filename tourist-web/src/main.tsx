@@ -14,6 +14,7 @@ import { AppRoutes } from './app';
 import { ErrorBoundary } from './components/error-boundary';
 import { ApiError } from './lib/api';
 import { AuthProvider } from './lib/auth-context';
+import { OperatorAuthProvider } from './lib/operator-auth-context';
 import { RealtimeProvider } from './lib/realtime-context';
 import { TripSessionProvider } from './lib/trip-session-context';
 import './styles/index.css';
@@ -50,11 +51,13 @@ createRoot(rootElement).render(
       <QueryClientProvider client={queryClient}>
         <BrowserRouter>
           <AuthProvider>
-            <TripSessionProvider>
-              <RealtimeProvider>
-                <AppRoutes />
-              </RealtimeProvider>
-            </TripSessionProvider>
+            <OperatorAuthProvider>
+              <TripSessionProvider>
+                <RealtimeProvider>
+                  <AppRoutes />
+                </RealtimeProvider>
+              </TripSessionProvider>
+            </OperatorAuthProvider>
           </AuthProvider>
         </BrowserRouter>
       </QueryClientProvider>

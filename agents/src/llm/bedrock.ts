@@ -33,6 +33,7 @@ import { parseToolResultForConverse, serialiseToolOutputForLlm } from './tool-tr
 
 type ConverseContentBlock =
   | { readonly text: string }
+  | { readonly reasoningContent: unknown }
   | {
       readonly toolUse: {
         readonly toolUseId: string;
@@ -111,6 +112,13 @@ type Attempt =
       readonly message: string;
       readonly status: number | null;
       readonly retryAfterMs: number;
+      readonly diagnostic?: NonNullable<LlmTurnFailure['diagnostic']>;
+    }
+  | {
+      readonly kind: 'model_fatal';
+      readonly reason: LlmFailureReason;
+      readonly message: string;
+      readonly status: number | null;
       readonly diagnostic?: NonNullable<LlmTurnFailure['diagnostic']>;
     }
   | {
@@ -413,12 +421,43 @@ export function parseEmbeddedToolCalls(
   toolNames: ReadonlySet<string>,
 ): LlmToolCall[] {
   const trimmed = text.trim();
-  const start = trimmed.indexOf('[');
-  if (start === -1) return [];
+  const candidates: string[] = [];
+  let start = -1;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
 
-  for (let end = trimmed.length; end > start; end -= 1) {
-    if (trimmed[end - 1] !== ']') continue;
-    const slice = trimmed.slice(start, end);
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === '[') {
+      if (depth === 0) start = i;
+      depth += 1;
+    } else if (ch === ']' && depth > 0) {
+      depth -= 1;
+      if (depth === 0 && start >= 0) {
+        candidates.push(trimmed.slice(start, i + 1));
+        start = -1;
+      }
+    }
+  }
+
+  for (let idx = candidates.length - 1; idx >= 0; idx -= 1) {
+    const slice = candidates[idx];
+    if (slice === undefined) continue;
     const parsed = parseJson(slice);
     if (!Array.isArray(parsed)) continue;
 
@@ -505,6 +544,11 @@ export function converseRequestToolConfig(
   if (tools.length === 0) return undefined;
   if (wrapUp && !transcriptUsesConverseTools(messages)) return undefined;
   return converseToolConfig(tools, wrapUp);
+}
+
+function responseHasReasoningContent(body: ConverseResponseBody): boolean {
+  const content = body.output?.message?.content ?? [];
+  return content.some((block) => 'reasoningContent' in block);
 }
 
 export function parseConverseTurn(
@@ -596,10 +640,33 @@ export class BedrockClient {
     let toolPhaseComplete = false;
 
     for (;;) {
+      if (request.signal?.aborted) {
+        const abortedFailure: LlmTurnFailure = {
+          ok: false,
+          reason: 'network_error',
+          message: 'Bedrock request was aborted by caller.',
+          status: null,
+          usedFallbackModel,
+        };
+        return {
+          status: 'failed',
+          text: '',
+          messages: transcript,
+          iterations,
+          llmCalls,
+          toolCalls: records,
+          usedFallbackModel,
+          hitIterationCap,
+          failure: abortedFailure,
+        };
+      }
+
       const wantsWrapUp = toolPhaseComplete || iterations >= this.config.maxIterations;
-      const turn = await this.complete(transcript, tools, wantsWrapUp, request);
+      const callBudget = Math.max(0, this.config.maxLlmCallsPerRun - llmCalls);
+      const turn = await this.complete(transcript, tools, wantsWrapUp, request, callBudget);
       llmCalls += turn.llmCalls;
       if (turn.ok === false) {
+        if (turn.llmCalls > 0) await request.onLlmTurn?.(turn);
         return {
           status: 'failed',
           text: '',
@@ -715,6 +782,19 @@ export class BedrockClient {
         toolPhaseComplete = true;
       }
       iterations += 1;
+      if (toolPhaseComplete && request.skipWrapUp === true) {
+        return {
+          status: 'ok',
+          text: assistant.content.trim(),
+          messages: transcript,
+          iterations,
+          llmCalls,
+          toolCalls: records,
+          usedFallbackModel,
+          hitIterationCap,
+          failure: null,
+        };
+      }
       if (iterations >= this.config.maxIterations) hitIterationCap = true;
     }
   }
@@ -724,11 +804,23 @@ export class BedrockClient {
     tools: readonly AgentTool[],
     wrapUp: boolean,
     request: ToolLoopRequest,
+    callBudget: number,
   ): Promise<
     | { readonly ok: true; readonly turn: LlmTurn; readonly llmCalls: number }
     | (LlmTurnFailure & { readonly llmCalls: number })
   > {
     let llmCalls = 0;
+    if (callBudget <= 0) {
+      return {
+        ok: false,
+        reason: 'iteration_cap',
+        message: `Exceeded maxLlmCallsPerRun (${String(this.config.maxLlmCallsPerRun)}).`,
+        status: null,
+        usedFallbackModel: false,
+        llmCalls: 0,
+      };
+    }
+
     let lastFailure: LlmTurnFailure = {
       ok: false,
       reason: 'no_config',
@@ -737,10 +829,34 @@ export class BedrockClient {
       usedFallbackModel: false,
     };
 
+    const maxAttempts = Math.max(1, this.config.maxAttempts ?? 2);
     for (const [index, model] of this.models().entries()) {
       const usedFallbackModel = index > 0;
       let fatal = false;
-      for (let attempt = 0; attempt < 2; attempt += 1) {
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        if (request.signal?.aborted) {
+          fatal = true;
+          lastFailure = {
+            ok: false,
+            reason: 'network_error',
+            message: 'Bedrock request was aborted by caller.',
+            status: null,
+            usedFallbackModel,
+          };
+          break;
+        }
+        if (llmCalls >= callBudget) {
+          fatal = true;
+          lastFailure = {
+            ok: false,
+            reason: 'iteration_cap',
+            message: `Exceeded maxLlmCallsPerRun (${String(this.config.maxLlmCallsPerRun)}).`,
+            status: null,
+            usedFallbackModel,
+          };
+          break;
+        }
+
         llmCalls += 1;
         const result = await this.attempt(transcript, tools, wrapUp, model, request);
         if (result.kind === 'turn') {
@@ -762,9 +878,32 @@ export class BedrockClient {
           fatal = true;
           break;
         }
-        if (attempt === 0 && result.retryAfterMs > 0) await this.sleep(result.retryAfterMs);
+        if (result.kind === 'model_fatal') {
+          break;
+        }
+        if (attempt + 1 < maxAttempts && !request.signal?.aborted && llmCalls < callBudget) {
+          const backoffMs =
+            result.retryAfterMs > 0
+              ? result.retryAfterMs
+              : Math.min(this.config.retryAfterMaxMs, 250 * 2 ** attempt);
+          if (backoffMs > 0) await this.sleep(backoffMs);
+        }
       }
       if (fatal) break;
+      if (
+        index === 0 &&
+        this.config.fallbackOnEmptyResponseOnly === true &&
+        lastFailure.reason !== 'empty_response'
+      ) {
+        break;
+      }
+      if (
+        index === 0 &&
+        this.config.skipFallbackOnTimeout === true &&
+        lastFailure.reason === 'timeout'
+      ) {
+        break;
+      }
     }
     return { ...lastFailure, llmCalls };
   }
@@ -777,20 +916,41 @@ export class BedrockClient {
     request: ToolLoopRequest,
   ): Promise<Attempt> {
     const now = request.now;
+    let system: readonly { readonly text: string }[];
+    let messages: ConverseMessage[];
+    try {
+      const converted = wireToConverse(transcript);
+      system = converted.system;
+      messages = converted.messages;
+    } catch (error) {
+      return {
+        kind: 'fatal',
+        reason: 'malformed_response',
+        message:
+          error instanceof Error
+            ? error.message
+            : 'Invalid conversation transcript for Bedrock Converse.',
+        status: null,
+      };
+    }
+
     const controller = new AbortController();
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
       controller.abort();
     }, this.config.timeoutMs);
+    const combinedSignal =
+      request.signal === undefined
+        ? controller.signal
+        : AbortSignal.any([request.signal, controller.signal]);
 
-    const { system, messages } = wireToConverse(transcript);
     const grok = isGrokBedrockModelId(model);
     const reasoning =
       grok && !wrapUp
         ? reasoningEffortForAgent(request.agent, this.config.reasoningEffort)
         : grok
-          ? ('medium' as const)
+          ? ('low' as const)
           : null;
     const body: ConverseRequestBody = {
       messages,
@@ -822,7 +982,7 @@ export class BedrockClient {
     let responseOk: boolean | undefined;
 
     try {
-      const response = await this.postJson(url, JSON.stringify(body), controller.signal);
+      const response = await this.postJson(url, JSON.stringify(body), combinedSignal);
       status = response.status;
       responseOk = response.ok;
       stage = 'response_body';
@@ -841,9 +1001,20 @@ export class BedrockClient {
           ...(awsRequestId === undefined ? {} : { awsRequestId }),
           ...(awsErrorCode === undefined ? {} : { awsErrorCode }),
         };
+        const modelUnavailable =
+          status === 404 ||
+          awsErrorCode === 'ResourceNotFoundException' ||
+          awsErrorCode === 'ModelNotReadyException';
         const retryable = status === 429 || status === 408 || status >= 500 || status === 424;
         return {
-          kind: status === 401 || status === 403 ? 'fatal' : retryable ? 'retryable' : 'fatal',
+          kind:
+            status === 401 || status === 403
+              ? 'fatal'
+              : modelUnavailable
+                ? 'model_fatal'
+                : retryable
+                  ? 'retryable'
+                  : 'fatal',
           reason: 'http_error',
           message: `Bedrock responded ${String(status)}: ${truncate(text, 300)}`,
           status,
@@ -858,6 +1029,15 @@ export class BedrockClient {
         ...(awsRequestId === undefined ? {} : { awsRequestId }),
         ...(awsErrorCode === undefined ? {} : { awsErrorCode }),
       };
+      if (request.signal?.aborted) {
+        return {
+          kind: 'fatal',
+          reason: 'network_error',
+          message: 'Bedrock request was aborted by caller.',
+          status: status === 0 ? null : status,
+          diagnostic,
+        };
+      }
       if (timedOut) {
         return {
           kind: 'retryable',
@@ -895,14 +1075,47 @@ export class BedrockClient {
     }
 
     const parsed = parsedJson as ConverseResponseBody;
+    const stopReason = typeof parsed.stopReason === 'string' ? parsed.stopReason : undefined;
+    if (stopReason === 'guardrail_intervened' || stopReason === 'content_filtered') {
+      return {
+        kind: 'fatal',
+        reason: 'http_error',
+        message: `Bedrock stopped generation (${stopReason}).`,
+        status,
+        diagnostic: { stage: 'response_body', stopReason },
+      };
+    }
+
     const toolNames = new Set(tools.map((tool) => tool.definition.name));
     const turn = parseConverseTurn(model, parsed, toolNames);
+    const hasReasoning = responseHasReasoningContent(parsed);
     if (turn === null) {
       return {
         kind: 'retryable',
         reason: 'malformed_response',
         message: 'The Converse response had no assistant content.',
         status,
+        ...(stopReason === undefined ? {} : { diagnostic: { stage: 'response_body', stopReason } }),
+        retryAfterMs: 0,
+      };
+    }
+    if (turn.content.trim() === '' && turn.toolCalls.length === 0) {
+      const reasonMsg =
+        stopReason === 'max_tokens' && hasReasoning
+          ? `Bedrock reached maxTokens (${String(this.config.maxOutputTokens)}) while reasoning before producing output.`
+          : stopReason === 'max_tokens'
+            ? `Bedrock reached maxTokens (${String(this.config.maxOutputTokens)}) with no text or tool call.`
+            : 'Bedrock returned an assistant turn with no text or tool call.';
+      return {
+        kind: 'retryable',
+        reason: stopReason === 'malformed_tool_use' ? 'malformed_response' : 'empty_response',
+        message: reasonMsg,
+        status,
+        diagnostic: {
+          stage: 'response_body',
+          ...(stopReason === undefined ? {} : { stopReason }),
+          ...(hasReasoning ? { hasReasoning } : {}),
+        },
         retryAfterMs: 0,
       };
     }

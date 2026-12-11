@@ -108,7 +108,7 @@ describe('the routing table (prompt.md §10.1)', () => {
 
   it('declares the trip status each event leads to', () => {
     expect(route('trip.requested').resultingTripStatus).toBe('quoted');
-    expect(route('payment.succeeded').resultingTripStatus).toBe('confirmed');
+    expect(route('payment.succeeded').resultingTripStatus).toBe('accepted');
     expect(route('quote.accepted').resultingTripStatus).toBe('accepted');
     // An incident never changes the trip status: it changes steps.
     expect(route('incident.flight_delay').resultingTripStatus).toBe(null);
@@ -402,7 +402,7 @@ describe('the full trip.requested pipeline (demo path)', () => {
 });
 
 describe('the payment.succeeded pipeline', () => {
-  it('records the payment then books, and ends confirmed', async () => {
+  it('records the payment then holds resources, staying accepted pending supplier confirmation', async () => {
     const world = loadSeedWorld();
     const context: AgentContext = {
       ...tripContext(world, 'trp_01M3TC5HZ80000000000000001'),
@@ -426,7 +426,7 @@ describe('the payment.succeeded pipeline', () => {
     expect(outcome.state.carry.bookedCount).not.toBeNull();
     const effects = effectsOf(outcome.state);
     expect(
-      effects.some((effect) => effect.kind === 'set_trip_status' && effect.status === 'confirmed'),
+      effects.some((effect) => effect.kind === 'set_trip_status' && effect.status === 'accepted'),
     ).toBe(true);
   });
 });

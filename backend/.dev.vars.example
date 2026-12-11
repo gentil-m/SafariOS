@@ -23,17 +23,25 @@ AWS_BEARER_TOKEN_BEDROCK=<clé API Bedrock>
 # Grok : profil cross-Region sur bedrock-runtime (région = endpoint, pas le modèle)
 AWS_REGION=us-east-1
 BEDROCK_MODEL_ID=global.xai.grok-4.7
-# BEDROCK_MODEL_ID_FALLBACK=global.xai.grok-4.3
+# BEDROCK_MODEL_ID_FALLBACK=global.xai.grok-4.6
 # BEDROCK_REASONING_EFFORT=high
 # BEDROCK_MAX_OUTPUT_TOKENS=8192
+
+# Assistant identity uploads auto-approve after successful validation by default.
+# To require admin review, set ASSISTANT_AUTO_APPROVE=false in wrangler.local.jsonc.
 
 AGENT_RUNNER=real
 ORDER_APPLIER=local
 AGENT_LOG_LEVEL=info
 AGENT_TOKEN_BUDGET=250000
 
-# SasPay (sandbox). Keep API keys in .dev.vars locally and Wrangler secrets in production.
+// SasPay (sandbox). Keep API keys in .dev.vars locally and Wrangler secrets in production.
 SASPAY_API_KEY=
+# Optional webhook signing secret from SasPay Developer settings (for POST /api/webhooks/saspay)
+# SASPAY_WEBHOOK_SECRET=
+# Outbound partner payouts are OFF unless this is exactly "true". SasPay also requires the
+# Worker's fixed egress IP to be whitelisted before any payout call can succeed.
+PAYOUTS_ENABLED=false
 
 # Flutterwave (sandbox)
 FLW_PUBLIC_KEY=
@@ -45,6 +53,13 @@ FLW_WEBHOOK_HASH=
 # AMADEUS_CLIENT_ID=
 # AMADEUS_CLIENT_SECRET=
 # AMADEUS_ENVIRONMENT=test
+
+# Booking.com Demand API (optional, live search + redirect only).
+# Requires a Booking.com Managed Affiliate Partner account, enabled Partner Centre access,
+# a Demand API token, and the matching affiliate ID. Keep both values backend-only.
+# BOOKING_DEMAND_API_TOKEN=<Booking.com-Demand-API-token>
+# BOOKING_AFFILIATE_ID=<numeric-affiliate-id>
+# BOOKING_DEMAND_ENVIRONMENT=sandbox
 
 # Comptes touristes (D1 : binding AUTH_DB, base safarios-auth).
 # Chaîne aléatoire d'au moins 32 caractères. Ne jamais committer la vraie valeur.

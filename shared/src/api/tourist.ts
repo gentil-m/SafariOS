@@ -10,7 +10,7 @@
  */
 import { z } from 'zod';
 import { itinerarySchema } from '../itinerary';
-import { centsSchema } from '../money';
+import { centsSchema, percentSchema } from '../money';
 import { isoDateSchema, isoDateTimeSchema } from '../schema/common';
 import {
   bookingStatusSchema,
@@ -23,7 +23,17 @@ import {
   STEP_KINDS,
   TRIP_STATUSES,
 } from '../schema/tables';
+import { PROPOSAL_HIGHLIGHT_CATEGORIES, PROPOSAL_HIGHLIGHT_PRIORITIES } from '../trip-highlights';
+import { offerTierSchema } from './auth';
 import { tripTokenSchema } from './common';
+import { discoverMapCardSchema } from './discover';
+import {
+  bookingConfirmationRecordSchema,
+  quoteBreakdownViewSchema,
+  quoteVerificationStatusSchema,
+  tripClarificationSchema,
+  tripWorkflowStatusSchema,
+} from './economics';
 import { cardPaymentDetailsSchema } from './payment-card';
 
 export {
@@ -45,8 +55,27 @@ export const tripRequestCustomerSchema = z.object({
 });
 export type TripRequestCustomer = z.infer<typeof tripRequestCustomerSchema>;
 
+export const QUOTE_TIERS = ['economy', 'comfort', 'prestige'] as const;
+export const quoteTierSchema = z.enum(QUOTE_TIERS);
+export type QuoteTier = z.infer<typeof quoteTierSchema>;
+
+export const selectedQuoteSummarySchema = z.object({
+  tier: quoteTierSchema,
+  baseSubtotalCents: centsSchema,
+  contingencyCents: centsSchema,
+  freeTotalCents: centsSchema,
+  premiumTotalCents: centsSchema,
+});
+export type SelectedQuoteSummary = z.infer<typeof selectedQuoteSummarySchema>;
+
 export const tripRequestBodySchema = z.object({
   customer: tripRequestCustomerSchema,
+  /** Offer selected for this trip; selecting Premium is not proof of payment. */
+  offerTier: offerTierSchema.default('premium'),
+  /** Selected 3-tier devis level from /trip overlay when provided. */
+  quoteTier: quoteTierSchema.optional(),
+  /** Computed tier summary (subtotal + 10% contingency + Free/Premium totals) from /trip. */
+  selectedQuoteSummary: selectedQuoteSummarySchema.optional(),
   /** The tourist's own words. */
   text: z.string().min(1).max(4000),
   pax: z.number().int().min(1).max(30).optional(),
@@ -55,8 +84,14 @@ export const tripRequestBodySchema = z.object({
   startDate: isoDateSchema.optional(),
   /** Where the request came from; defaults to `web`. */
   channel: z.enum(CHANNELS).default('web'),
+  /**
+   * Route resolved on the planning screen (origin, destination, coordinates, geometry).
+   * Stored with the trip so Current Travel can plot the same map later.
+   */
+  plannedRoute: discoverMapCardSchema.optional(),
 });
-export type TripRequestBody = z.infer<typeof tripRequestBodySchema>;
+/** Input keeps the defaulted offer optional for internal callers; HTTP validation supplies it. */
+export type TripRequestBody = z.input<typeof tripRequestBodySchema>;
 
 export const tripRequestResponseSchema = z.object({
   tripRef: z.string().min(1),
@@ -116,6 +151,9 @@ export const quoteLineViewSchema = z.object({
   detail: z.string(),
   touristNotes: z.array(z.string()).default([]),
   day: z.number().int().optional(),
+  supplierName: z.string().optional(),
+  commissionPct: z.number().min(0).max(100).optional(),
+  commissionCents: centsSchema.optional(),
 });
 export type QuoteLineView = z.infer<typeof quoteLineViewSchema>;
 
@@ -132,6 +170,7 @@ export const quoteViewSchema = z.object({
   lines: z.array(quoteLineViewSchema),
   touristNotes: z.array(z.string()).default([]),
   explanation: z.string().nullable(),
+  breakdown: quoteBreakdownViewSchema.nullable().default(null),
 });
 export type QuoteView = z.infer<typeof quoteViewSchema>;
 
@@ -173,6 +212,8 @@ export const tripViewSchema = z.object({
   tripRef: z.string().min(1),
   title: z.string().min(1),
   status: z.enum(TRIP_STATUSES),
+  workflowStatus: tripWorkflowStatusSchema.optional(),
+  quoteVerificationStatus: quoteVerificationStatusSchema.default('not_ready'),
   pax: z.number().int().min(1),
   startDate: isoDateSchema.nullable(),
   endDate: isoDateSchema.nullable(),
@@ -192,7 +233,14 @@ export const tripViewSchema = z.object({
   steps: z.array(tripStepViewSchema),
   contacts: contactsViewSchema,
   bookings: z.array(tripBookingViewSchema).default([]),
+  bookingConfirmations: z.array(bookingConfirmationRecordSchema).default([]),
+  clarifications: z.array(tripClarificationSchema).default([]),
   incidents: z.array(tripIncidentViewSchema).default([]),
+  /**
+   * Route saved when the trip was requested. `null` when planning had no resolved map
+   * (older trips, or a request that never identified a place).
+   */
+  plannedRoute: discoverMapCardSchema.nullable().default(null),
   /** Last update of the trip row, for cheap change detection. */
   updatedAt: isoDateTimeSchema,
 });
@@ -203,6 +251,16 @@ export const tripRequestsResponseSchema = z.object({
   requests: z.array(tripViewSchema).max(100),
 });
 export type TripRequestsResponse = z.infer<typeof tripRequestsResponseSchema>;
+
+/* ------------------------------------------------------------------------- */
+/* POST /api/trips/:ref/approve-simulate                                     */
+/* ------------------------------------------------------------------------- */
+
+export const approveSimulateTripResponseSchema = z.object({
+  trip: tripViewSchema,
+  simulated: z.literal(true),
+});
+export type ApproveSimulateTripResponse = z.infer<typeof approveSimulateTripResponseSchema>;
 
 /* ------------------------------------------------------------------------- */
 /* POST /api/trips/:ref/messages                                             */
@@ -328,3 +386,118 @@ export type FlutterwaveWebhook = z.infer<typeof flutterwaveWebhookSchema>;
 
 export const webhookAckSchema = z.object({ status: z.literal('ok') });
 export type WebhookAck = z.infer<typeof webhookAckSchema>;
+
+/* ------------------------------------------------------------------------- */
+/* POST /api/trips/proposal-quotes                                           */
+/* ------------------------------------------------------------------------- */
+
+export const PROPOSAL_QUOTE_LINE_CATEGORIES = [
+  'transport',
+  'accommodation',
+  'meals',
+  'activities',
+  'permits_or_fees',
+  'guide',
+] as const;
+export const proposalQuoteLineCategorySchema = z.enum(PROPOSAL_QUOTE_LINE_CATEGORIES);
+export type ProposalQuoteLineCategory = z.infer<typeof proposalQuoteLineCategorySchema>;
+
+export const PROPOSAL_PRICING_SOURCES = ['catalog_verified', 'hybrid', 'ai_estimate'] as const;
+export const proposalPricingSourceSchema = z.enum(PROPOSAL_PRICING_SOURCES);
+export type ProposalPricingSource = z.infer<typeof proposalPricingSourceSchema>;
+
+export const proposalQuoteLineSchema = z.object({
+  category: proposalQuoteLineCategorySchema,
+  label: z.string().min(1).max(120),
+  detail: z.string().min(1).max(240),
+  amountCents: centsSchema,
+  source: z.enum(['catalog', 'ai_estimate']),
+});
+export type ProposalQuoteLine = z.infer<typeof proposalQuoteLineSchema>;
+
+export const proposalTierQuoteSchema = z.object({
+  tier: quoteTierSchema,
+  label: z.string().min(1).max(60),
+  tagline: z.string().min(1).max(180),
+  pricingSource: proposalPricingSourceSchema,
+  lines: z.array(proposalQuoteLineSchema).min(1).max(12),
+  baseSubtotalCents: centsSchema,
+  contingencyCents: centsSchema,
+  contingencyPct: z.literal(10),
+  freeTotalCents: centsSchema,
+  premiumServiceFeeCents: centsSchema,
+  premiumTaxOnServiceFeeCents: centsSchema,
+  premiumTaxOnSuppliersCents: centsSchema,
+  premiumTaxCents: centsSchema,
+  premiumTotalCents: centsSchema,
+  includedHighlights: z.array(z.string().min(1).max(120)).max(6).default([]),
+});
+export type ProposalTierQuote = z.infer<typeof proposalTierQuoteSchema>;
+
+export const proposalHighlightSchema = z.object({
+  id: z.string().min(1).max(80),
+  category: z.enum(PROPOSAL_HIGHLIGHT_CATEGORIES),
+  priority: z.enum(PROPOSAL_HIGHLIGHT_PRIORITIES),
+  title: z.string().min(1).max(120),
+  detail: z.string().min(1).max(400),
+  sourceLabel: z.string().max(120).nullable(),
+  sourceUrl: z.string().url().nullable(),
+});
+
+export const proposalQuotesRequestSchema = z.object({
+  destination: z.string().trim().min(1).max(120),
+  country: z.string().trim().max(80).nullable().optional(),
+  countryCode: z.string().trim().max(2).nullable().optional(),
+  originText: z.string().trim().max(120).nullable().optional(),
+  originCountryCode: z.string().trim().max(2).nullable().optional(),
+  departureDate: isoDateSchema,
+  returnDate: isoDateSchema,
+  durationDays: z.number().int().min(1).max(30),
+  pax: z.number().int().min(1).max(30).default(2),
+  vehicleType: z.enum(['4x4', 'minibus', 'any']).optional(),
+  routeKind: z.enum(['driving', 'straight', 'none']).nullable().optional(),
+  distanceKm: z.number().nonnegative().nullable().optional(),
+  durationMin: z.number().nonnegative().nullable().optional(),
+  weather: z
+    .object({
+      tempC: z.number(),
+      label: z.string().max(60),
+    })
+    .nullable()
+    .optional(),
+  sites: z
+    .array(
+      z.object({
+        name: z.string().min(1).max(120),
+        category: z.string().min(1).max(60),
+      }),
+    )
+    .max(8)
+    .default([]),
+  officialAdvice: z
+    .object({
+      title: z.string().max(200).nullable(),
+      authority: z.string().max(120).nullable(),
+      url: z.string().url().nullable(),
+    })
+    .nullable()
+    .optional(),
+  locale: z.enum(['fr', 'en']).default('fr'),
+});
+export type ProposalQuotesRequest = z.input<typeof proposalQuotesRequestSchema>;
+
+export const proposalQuotesResponseSchema = z.object({
+  currency: z.literal('USD'),
+  generatedAt: isoDateTimeSchema,
+  contingencyPct: z.literal(10),
+  economicRules: z.object({
+    premiumServiceFeeCents: centsSchema,
+    premiumServiceFeeIsHypothesis: z.boolean(),
+    taxOnServiceFeePct: percentSchema,
+    taxOnSuppliersPct: percentSchema,
+  }),
+  quotes: z.array(proposalTierQuoteSchema).length(3),
+  highlights: z.array(proposalHighlightSchema).min(1).max(10),
+  disclaimer: z.string().min(1).max(400),
+});
+export type ProposalQuotesResponse = z.infer<typeof proposalQuotesResponseSchema>;

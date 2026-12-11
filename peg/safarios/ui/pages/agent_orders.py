@@ -18,7 +18,7 @@ written (allowlist on this page).
 from workpeg.ui import ( App, Button, Column, Container, Expanded, Icon, Modal,
     Padding, Row, Spacer, State, Table, TableCell, TableHeader, TableRow, Text,
     biz_url, clock, dates, http, json, navigate, on_table_change, set_title,
-    store, toast, workpeg,
+    toast, workpeg,
 )
 
 from components import ( EmptyState, ErrorNote, FieldLine, LoadingState,
@@ -225,7 +225,6 @@ class AgentOrdersPage(App):
         return filtered
 
     async def on_mount(self):
-        store.page_title = "Agent orders"
         set_title("Agent orders")
         await self.load()
 
@@ -239,7 +238,12 @@ class AgentOrdersPage(App):
             found = await workpeg.get_tables(NAMESPACE)
             by_alias = {}
             for table in found:
-                by_alias[table.get("alias", "")] = table["uuid"]
+                alias = table.get("name", "").lower().replace(" ", "_")
+                if alias == "trajets_(fixed_route_prices)":
+                    alias = "trajets"
+                elif alias == "permit_types_(rdb)":
+                    alias = "permit_types"
+                by_alias[alias] = table["uuid"]
             self.tables = by_alias
             orders_uuid = by_alias.get("agent_orders", "")
             if orders_uuid != "" and orders_uuid not in self.subscribed_tables:
@@ -463,7 +467,10 @@ class AgentOrdersPage(App):
     async def claim(self, order):
         """Claim the order on the backend. False means: do not touch it."""
         if not self.backend_ready():
-            self.note = "The backend is not configured, so this order was not changed."
+            self.note = (
+                "Backend sync is not configured in this Peg build. "
+                "No change was made."
+            )
             toast(self.note, kind="warning")
             return False
         ref = order["data"].get("ref", "")
@@ -552,11 +559,37 @@ class AgentOrdersPage(App):
         else:
             return Column(
                 ErrorNote(self.error),
+                self.backend_notice(),
                 self.policy_line(),
                 ErrorNote(self.note),
                 self.pending_section(),
                 self.history_section(),
                 gap=24,
+            )
+
+    def backend_notice(self):
+        if self.backend_ready():
+            return Text("")
+        else:
+            return Container(
+                Column(
+                    Text("Agent orders are read-only", weight="semibold",
+                         tone="warning"),
+                    Text(
+                        "This Peg has no configured backend connection. "
+                        "Approve and Reject are disabled; no order will be changed. "
+                        "Check Admin → Sync status or ask the deployment owner "
+                        "to configure the backend securely.",
+                        variant="muted",
+                    ),
+                    Row(
+                        Spacer(),
+                        Button("Open Admin", variant="outline-gray",
+                               on_click=self.go_admin),
+                    ),
+                    gap=8,
+                ),
+                variant="card", padding=16,
             )
 
     def policy_line(self):
@@ -620,7 +653,9 @@ class AgentOrdersPage(App):
         )
 
     def approve_button(self, order):
-        if self.busy:
+        if not self.backend_ready():
+            return Button("Approve", icon="check", disabled=True)
+        elif self.busy:
             return Button("Working...", disabled=True)
         else:
             return Button("Approve", icon="check",
@@ -628,7 +663,10 @@ class AgentOrdersPage(App):
                               order["data"].get("ref", "")))
 
     def reject_button(self, order):
-        if self.busy:
+        if not self.backend_ready():
+            return Button("Reject", variant="outline-gray", error=True,
+                          disabled=True)
+        elif self.busy:
             return Button("Reject", variant="outline-gray", error=True,
                           disabled=True)
         else:

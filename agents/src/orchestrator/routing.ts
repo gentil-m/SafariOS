@@ -11,7 +11,7 @@
  * | `trip.message`                 | planner (revise) → finance           | new quote version     |
  * | `channel.message_received`     | planner → finance                    | trip draft → quoted   |
  * | `quote.accepted`               | finance (deposit invoice)            | invoice issued        |
- * | `payment.succeeded`            | finance (record) → booker            | trip `confirmed`      |
+ * | `payment.succeeded`            | finance (record) → booker            | trip `accepted` (holds pending supplier confirmation) |
  * | `payment.failed`               | finance (note)                       | trip stays `accepted` |
  * | `incident.*`                   | trip_monitor                         | incident closed       |
  * | `operator.command`             | operator_assistant                   | answer                |
@@ -142,7 +142,7 @@ export const ROUTES: Readonly<Record<OrchestratorTrigger, Route>> = {
       step('record_payment', 'finance', 'Record the payment'),
       step('book', 'booker', 'Hold rooms, permits and resources'),
     ],
-    resultingTripStatus: 'confirmed',
+    resultingTripStatus: 'accepted',
     needsIncidentFacts: false,
   },
   'payment.failed': {

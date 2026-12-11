@@ -80,12 +80,18 @@ export interface StepRunResult {
 export async function runStep(
   state: RunState,
   command: Extract<NextStepCommand, { kind: 'run_step' }>,
-  deps: { readonly agents: AgentSet; readonly context: AgentContext; readonly now: () => string },
+  deps: {
+    readonly agents: AgentSet;
+    readonly context: AgentContext;
+    readonly now: () => string;
+    readonly signal?: AbortSignal;
+  },
 ): Promise<StepRunResult> {
   const agent = agentFor(deps.agents, command.step.agent);
   const input: AgentRunInput = {
     text: command.inputText,
     facts: command.facts,
+    ...(deps.signal === undefined ? {} : { signal: deps.signal }),
     ...(historyOf(state) === null
       ? {}
       : { history: historyOf(state) as NonNullable<AgentRunInput['history']> }),
@@ -268,6 +274,7 @@ export interface OrchestratorStepRunner {
     readonly context: AgentContext;
     readonly now: () => string;
     readonly agents: AgentSet;
+    readonly signal?: AbortSignal;
   }): Promise<{
     readonly state: RunState;
     readonly effects: readonly RunEffect[];
@@ -317,6 +324,7 @@ export function createStepRunner(): OrchestratorStepRunner {
         agents: input.agents,
         context: input.context,
         now: input.now,
+        ...(input.signal === undefined ? {} : { signal: input.signal }),
       });
       return {
         state: executed.state,

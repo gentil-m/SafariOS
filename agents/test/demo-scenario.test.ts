@@ -243,7 +243,7 @@ describe('demo scenario — acceptance and payment', () => {
     expect(booked).toBeGreaterThan(0);
     const effects = effectsOf(outcome.state);
     expect(
-      effects.some((effect) => effect.kind === 'set_trip_status' && effect.status === 'confirmed'),
+      effects.some((effect) => effect.kind === 'set_trip_status' && effect.status === 'accepted'),
     ).toBe(true);
     expect(world.writer.records.some((entry) => entry.table === 'bookings')).toBe(true);
   });

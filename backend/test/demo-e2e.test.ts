@@ -9,8 +9,8 @@
  * The demo it walks (prompt.md §16):
  *  1. Sarah's request → itinerary + quote v1, total $5,889.38, status `quoted`;
  *  2. "cheaper hotel in Rubavu" → quote v2, v1 superseded;
- *  3. accept → deposit invoice;
- *  4. pay → confirmed, resources booked;
+ *  3. an operator verifies the quote; accept → full-trip invoice;
+ *  4. pay → preparation opens, internal resource holds are created, supplier confirmation stays pending;
  *  5. flight delayed 4 h → transfer shifted, the one free driver reassigned, hotel + tourist told,
  *     incident resolved;
  *  6. Kigali → Goma → `route_not_offered`, naming the leg, with no price anywhere.
@@ -22,7 +22,15 @@
 import { env, runDurableObjectAlarm } from 'cloudflare:test';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { setScriptedLlm } from '../src/agents/test-seams';
-import { apiJson, orchestratorStub, replicaRows, resetReplica, syncHeaders } from './helpers';
+import {
+  apiJson,
+  orchestratorStub,
+  replicaRows,
+  resetReplica,
+  syncHeaders,
+  testEnv,
+} from './helpers';
+import { ensureAuthDbSchema } from './support/auth-db';
 import { demoScriptFor } from './support/demo-scripts';
 import { createScriptedModel } from './support/scripted-model';
 
@@ -40,7 +48,13 @@ const STATED_BUDGET_CENTS = 400_000;
 
 const model = createScriptedModel({ scriptFor: demoScriptFor });
 
-beforeAll(() => {
+beforeAll(async () => {
+  await ensureAuthDbSchema(testEnv.AUTH_DB);
+  await testEnv.AUTH_DB.batch([
+    testEnv.AUTH_DB.prepare('DELETE FROM quote_verifications'),
+    testEnv.AUTH_DB.prepare('DELETE FROM trip_operational_state'),
+    testEnv.AUTH_DB.prepare('DELETE FROM quote_breakdowns'),
+  ]);
   // The product path: real agents, scripted model, no network. The runner reads `AGENT_RUNNER` from
   // the bindings when a Durable Object is constructed, so this must be set before any stub is made.
   const mutable = env as unknown as Record<string, unknown>;
@@ -50,6 +64,31 @@ beforeAll(() => {
   mutable['ORDER_APPLIER'] = 'local';
   setScriptedLlm(model);
 });
+
+/** Test-only operator action: the AI's estimate stays hidden until the fixture records verification. */
+async function markQuoteVerified(tripRef: string, quoteRef: string): Promise<void> {
+  const now = new Date().toISOString();
+  await testEnv.AUTH_DB.prepare(
+    `INSERT INTO quote_verifications (
+      quote_ref, trip_ref, verification_status, evidence_json,
+      verified_by, verified_at, created_at
+    ) VALUES (?, ?, 'verified', ?, 'fixture_operator', ?, ?)`,
+  )
+    .bind(
+      quoteRef,
+      tripRef,
+      JSON.stringify([
+        {
+          lineIndex: 0,
+          priceEvidenceUrl: 'https://supplier.example/price',
+          availabilityEvidenceUrl: 'https://supplier.example/availability',
+        },
+      ]),
+      now,
+      now,
+    )
+    .run();
+}
 
 afterAll(() => {
   setScriptedLlm(null);
@@ -115,7 +154,9 @@ async function actionLog(
 ): Promise<{ tool: string; agent: string; status: string; output?: unknown }[]> {
   const response = await apiJson<{
     logs: { runId: string; tool: string; agent: string; status: string; output?: unknown }[];
-  }>(`/api/agent-logs?runId=${runId}&limit=200`);
+  }>(`/api/agent-logs?runId=${runId}&limit=200`, {
+    headers: syncHeaders(),
+  });
   return response.body.logs;
 }
 
@@ -138,6 +179,24 @@ describe('the demo, end to end, with the model scripted at the fetch boundary', 
 
   beforeAll(async () => {
     await resetReplica();
+    // Local-seed baseline ships with auto_apply_low_risk_orders=false for R6 safety;
+    // enable it in this local E2E harness so ORDER_APPLIER=local applies low-risk status moves.
+    await apiJson('/sync/delta', {
+      method: 'POST',
+      headers: syncHeaders(),
+      json: {
+        table: 'settings',
+        op: 'upsert',
+        row: {
+          ref: 'set_01M3TC5MX00000000000000004',
+          created_at: '2026-11-10T06:00:00.000Z',
+          updated_at: '2026-12-10T00:00:00.000Z',
+          source: 'operator',
+          key: 'auto_apply_low_risk_orders',
+          value: 'true',
+        },
+      },
+    });
   });
 
   /* 1. The request ------------------------------------------------------- */
@@ -162,6 +221,27 @@ describe('the demo, end to end, with the model scripted at the fetch boundary', 
     // The last step of a `trip.requested` run is the quote, and the run record must say so.
     expect(run.stepKind).toBe('quote');
 
+    const estimate = await apiJson<{
+      status: string;
+      quote: unknown;
+      quoteVerificationStatus: string;
+      workflowStatus: string | null;
+      quoteUnavailableReason: string | null;
+    }>(`/api/trips/${tripRef}`, { headers: { 'x-trip-token': tripToken } });
+
+    expect(estimate.body.status).toBe('quoted');
+    expect(estimate.body.quote).toBeNull();
+    expect(estimate.body.quoteVerificationStatus).toBe('awaiting_operator_review');
+    expect(estimate.body.workflowStatus).toBe('awaiting_operator_review');
+
+    const quoteRows = (await replicaRows('quotes')).filter((row) => row['trip_ref'] === tripRef);
+    const latestQuote = quoteRows.sort(
+      (left, right) => Number(right['version']) - Number(left['version']),
+    )[0];
+    expect(latestQuote).toBeDefined();
+    quoteRef = String(latestQuote?.['ref'] ?? '');
+    await markQuoteVerified(tripRef, quoteRef);
+
     const view = await apiJson<{
       status: string;
       quote: {
@@ -175,9 +255,11 @@ describe('the demo, end to end, with the model scripted at the fetch boundary', 
       itinerary: unknown;
       steps: { kind: string }[];
       quoteUnavailableReason: string | null;
+      quoteVerificationStatus: string;
     }>(`/api/trips/${tripRef}`, { headers: { 'x-trip-token': tripToken } });
 
     expect(view.body.status).toBe('quoted');
+    expect(view.body.quoteVerificationStatus).toBe('verified');
     expect(view.body.quoteUnavailableReason).toBeNull();
     expect(view.body.quote?.version).toBe(1);
     expect(view.body.quote?.status).toBe('sent');
@@ -185,7 +267,7 @@ describe('the demo, end to end, with the model scripted at the fetch boundary', 
     expect(view.body.quote?.depositCents).toBeGreaterThan(0);
     v1QuoteTotalCents = view.body.quote?.totalCents ?? 0;
     v1DepositCents = view.body.quote?.depositCents ?? 0;
-    quoteRef = view.body.quote?.quoteRef ?? '';
+    quoteRef = view.body.quote?.quoteRef ?? quoteRef;
 
     // The itinerary became rows: a trip with a quote but no steps cannot be booked or disrupted.
     expect(view.body.itinerary).not.toBeNull();
@@ -226,6 +308,16 @@ describe('the demo, end to end, with the model scripted at the fetch boundary', 
 
     const run = await driveRun(tripRef, response.body.runId);
     expect(run.status).toBe('succeeded');
+
+    const revisionQuotes = (await replicaRows('quotes')).filter(
+      (row) => row['trip_ref'] === tripRef,
+    );
+    const revisionQuote = revisionQuotes.sort(
+      (left, right) => Number(right['version']) - Number(left['version']),
+    )[0];
+    expect(revisionQuote).toBeDefined();
+    const revisionQuoteRef = String(revisionQuote?.['ref'] ?? '');
+    await markQuoteVerified(tripRef, revisionQuoteRef);
 
     const view = await apiJson<{
       quote: {
@@ -341,7 +433,7 @@ describe('the demo, end to end, with the model scripted at the fetch boundary', 
 
   /* 3. Acceptance --------------------------------------------------------- */
 
-  it('3. accepting issues the deposit invoice for the quote’s own deposit', async () => {
+  it('3. accepting issues an invoice for the verified quote’s full total', async () => {
     const view = await apiJson<{ quote: { quoteRef: string; depositCents: number } }>(
       `/api/trips/${tripRef}`,
       { headers: { 'x-trip-token': tripToken } },
@@ -357,9 +449,8 @@ describe('the demo, end to end, with the model scripted at the fetch boundary', 
       },
     );
     expect(accepted.status).toBe(200);
-    // The invoice amount is read from the quote row, never recomputed: it must equal the deposit
-    // the *current* quote carries, to the cent. (It is v2's deposit here, because the tourist asked
-    // for a cheaper hotel — a hard-coded $1,766.81 would be asserting the wrong quote.)
+    // The invoice amount is read from the quote row, never recomputed: the full current total is
+    // due, to the cent. v2 is cheaper because the tourist asked for another hotel.
     expect(accepted.body.depositUsd).toBe(current.depositCents);
     expect(accepted.body.amountUsd).toBe(current.depositCents);
     expect(accepted.body.depositUsd).toBeLessThanOrEqual(v1DepositCents);
@@ -367,7 +458,7 @@ describe('the demo, end to end, with the model scripted at the fetch boundary', 
 
   /* 4. Payment ------------------------------------------------------------ */
 
-  it('4. paying confirms the trip and the Booker holds the resources', async () => {
+  it('4. full payment opens preparation while the Booker records supplier-pending holds', async () => {
     const payment = await apiJson<{ paymentRef: string; simulated: boolean }>(
       `/api/trips/${tripRef}/payments`,
       {
@@ -389,9 +480,9 @@ describe('the demo, end to end, with the model scripted at the fetch boundary', 
     expect(paid).toBe(true);
 
     // ... then let the orchestrator run the payment pipeline to its end.
-    // `confirmPayment` writes the payment, settles the invoice, confirms the trip and *then* starts
-    // the run, so the run appears a moment after the payment row does. Poll for it instead of
-    // racing it (the run itself is triggered inside the same `waitUntil` task).
+    // `confirmPayment` writes the payment and settles the full invoice before starting the run, so
+    // the run appears a moment after the payment row does. The trip remains awaiting suppliers;
+    // the internal holds below are not final supplier confirmations.
     const paymentRunAppeared = await waitFor(async () => {
       const runs = await listRuns(tripRef);
       return runs.some((run) => run.trigger === 'payment.succeeded');
@@ -406,9 +497,11 @@ describe('the demo, end to end, with the model scripted at the fetch boundary', 
 
     const view = await apiJson<{
       status: string;
+      workflowStatus?: string;
       bookings: { kind: string; status: string }[];
     }>(`/api/trips/${tripRef}`, { headers: { 'x-trip-token': tripToken } });
-    expect(view.body.status).toBe('confirmed');
+    expect(view.body.status).toBe('accepted');
+    expect(view.body.workflowStatus).toBe('awaiting_supplier_confirmation');
     expect(view.body.bookings.length).toBeGreaterThan(0);
 
     // The Booker's own tool log names the resources it held.

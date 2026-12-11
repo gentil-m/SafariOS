@@ -7,8 +7,8 @@
  * label; nothing is a `<div role="button">`.
  */
 import {
-  forwardRef,
   type ButtonHTMLAttributes,
+  forwardRef,
   type InputHTMLAttributes,
   type ReactNode,
   type SelectHTMLAttributes,
@@ -20,28 +20,45 @@ import {
 /* ------------------------------------------------------------------------- */
 
 type ButtonVariant = 'primary' | 'secondary' | 'ghost';
+type ButtonSize = 'default' | 'sm';
 
 const BUTTON_BASE =
-  'inline-flex items-center justify-center gap-2 rounded-[2px] font-mono text-xs font-medium tracking-[0.1em] uppercase transition ' +
+  'inline-flex items-center justify-center gap-2 rounded-lg font-mono font-bold transition ' +
   'disabled:cursor-not-allowed disabled:opacity-55 focus-visible:outline-2 ' +
   'focus-visible:outline-offset-3 focus-visible:outline-brand';
 
 const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
-  primary:
-    'border border-brand bg-brand px-5 py-3 text-[var(--token-bg-base)] hover:brightness-110 active:translate-y-px',
+  primary: 'border border-brand bg-brand text-[#ffffff] hover:brightness-110 active:translate-y-px',
   secondary:
-    'panel-solid border-[var(--token-gilt)] text-ink px-5 py-3 hover:bg-[var(--token-gilt-soft)] active:translate-y-px',
-  ghost: 'text-ink-soft px-3 py-2 hover:text-ink active:scale-[0.99]',
+    'panel-solid border-[var(--token-gilt)] text-ink font-semibold hover:bg-[var(--token-gilt-soft)] active:translate-y-px',
+  ghost: 'text-ink-soft hover:text-ink active:scale-[0.99]',
+};
+
+const BUTTON_SIZES: Record<ButtonVariant, Record<ButtonSize, string>> = {
+  primary: {
+    default: 'px-5 py-3 text-xs tracking-[0.1em] uppercase',
+    sm: 'px-2.5 py-1.5 text-[11px] tracking-[0.06em] uppercase',
+  },
+  secondary: {
+    default: 'px-5 py-3 text-xs tracking-[0.1em] uppercase',
+    sm: 'px-2.5 py-1.5 text-[11px] tracking-[0.06em] uppercase',
+  },
+  ghost: {
+    default: 'px-3 py-2 text-xs tracking-[0.1em] uppercase',
+    sm: 'px-2 py-1 text-[11px] tracking-[0.06em] uppercase',
+  },
 };
 
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant;
+  size?: ButtonSize;
   /** Shows a spinner and blocks input; the label stays visible so the action is still readable. */
   busy?: boolean;
 }
 
 export function Button({
   variant = 'primary',
+  size = 'default',
   busy = false,
   className = '',
   children,
@@ -51,21 +68,27 @@ export function Button({
   return (
     <button
       type={rest.type ?? 'button'}
-      className={`${BUTTON_BASE} ${BUTTON_VARIANTS[variant]} ${className}`}
+      className={`${BUTTON_BASE} ${BUTTON_VARIANTS[variant]} ${BUTTON_SIZES[variant][size]} ${className}`}
       aria-busy={busy || undefined}
       disabled={disabled === true || busy}
       {...rest}
     >
-      {busy ? <Spinner /> : null}
+      {busy ? <Spinner className={size === 'sm' ? 'size-3' : 'size-4'} /> : null}
       {children}
     </button>
   );
 }
 
-export function Spinner({ label = 'Working' }: { label?: string }) {
+export function Spinner({
+  label = 'Working',
+  className = 'size-4',
+}: {
+  label?: string;
+  className?: string;
+}) {
   return (
     <span
-      className="inline-block size-4 animate-spin rounded-full border-2 border-current border-t-transparent"
+      className={`inline-block animate-spin rounded-full border-2 border-current border-t-transparent ${className}`}
       role="img"
       aria-label={label}
     />
@@ -102,7 +125,7 @@ export function Card({
 
 export function SectionTitle({ children, id }: { children: ReactNode; id?: string }) {
   return (
-    <h2 id={id} className="text-base font-semibold tracking-tight text-ink">
+    <h2 id={id} className="text-base font-bold tracking-tight text-ink">
       {children}
     </h2>
   );
@@ -131,7 +154,7 @@ export function Banner({
   };
   return (
     <div
-      className={`flex flex-col gap-2 rounded-xl border p-3 text-sm sm:flex-row sm:items-center sm:justify-between ${tones[tone]}`}
+      className={`flex flex-col gap-2 rounded-card border p-3 text-sm backdrop-blur-md sm:flex-row sm:items-center sm:justify-between ${tones[tone]}`}
       role={tone === 'error' ? 'alert' : 'status'}
     >
       <div>
@@ -168,7 +191,7 @@ export function Field({ id, label, hint, error, optional, children }: FieldProps
   const describedBy = [hintId, errorId].filter((value): value is string => value !== undefined);
   return (
     <div className="flex flex-col gap-1.5">
-      <label htmlFor={id} className="text-sm font-medium text-ink">
+      <label htmlFor={id} className="text-sm font-semibold text-ink">
         {label}
         {optional === true ? (
           <span className="ml-1 font-normal text-ink-soft">(optional)</span>
@@ -194,7 +217,7 @@ export function Field({ id, label, hint, error, optional, children }: FieldProps
 }
 
 const INPUT_CLASS =
-  'w-full rounded-[2px] border bg-surface-muted px-3.5 py-3 text-base text-ink placeholder:text-ink-faint ' +
+  'w-full rounded-lg border bg-surface-muted px-3.5 py-3 text-base text-ink placeholder:text-ink-faint ' +
   'focus:border-[var(--token-gilt)] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-1 ' +
   'focus-visible:outline-brand disabled:opacity-60';
 
@@ -250,9 +273,11 @@ export const TextArea = forwardRef<
 export function Pill({
   children,
   tone = 'neutral',
+  className = '',
 }: {
   children: ReactNode;
   tone?: 'neutral' | 'brand' | 'accent' | 'danger';
+  className?: string;
 }) {
   const tones = {
     neutral: 'bg-surface-muted text-ink-soft border-line',
@@ -262,7 +287,7 @@ export function Pill({
   } as const;
   return (
     <span
-      className={`inline-flex items-center rounded-full border px-2.5 py-1 text-xs font-semibold ${tones[tone]}`}
+      className={`inline-flex items-center rounded-full border px-2.5 py-1 text-xs font-semibold ${tones[tone]} ${className}`}
     >
       {children}
     </span>
@@ -302,8 +327,8 @@ export function EmptyState({
   action?: ReactNode;
 }) {
   return (
-    <div className="flex flex-col items-start gap-2 rounded-card border border-dashed border-line bg-surface p-5">
-      <p className="font-semibold text-ink">{title}</p>
+    <div className="flex flex-col items-start gap-2 rounded-card border border-dashed border-line bg-surface-muted/45 p-5">
+      <p className="font-bold text-ink">{title}</p>
       {children === undefined ? null : <div className="text-sm text-ink-soft">{children}</div>}
       {action}
     </div>

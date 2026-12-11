@@ -16,6 +16,7 @@ from app_shell import AppShell
 from components import EmptyState, ErrorState, LoadingState
 from pages.dashboard import DashboardPage
 from pages.trips import TripsPage
+from pages.requests import RequestsPage
 from pages.inbox import InboxPage
 from pages.resources import ResourcesPage
 from pages.partners import PartnersPage
@@ -76,18 +77,17 @@ class Landing(App):
 
 
 class Main(Router):
-    """page_title is written by each page and shown in the Scaffold's top bar.
-
-    The brand: one green, from the Rwanda hills. A Theme value serves light and
-    dark alike, so primary_fg is checked against primary in both schemes.
+    """The brand: one green, from the Rwanda hills. A Theme value serves light
+    and dark alike, so primary_fg is checked against primary in both schemes.
     """
-    store = Store(business="", page_title="")
+    store = Store(business="", demo_data_loaded=False)
     theme = Theme(primary="#0a7a4f", primary_fg="#ffffff", radius="10px")
     routes = [
         Route("/", Landing),
         Shell(AppShell, "/b/[business_id]", [
             Route("/", DashboardPage),
             Route("/trips", TripsPage),
+            Route("/requests", RequestsPage),
             Route("/inbox", InboxPage),
             Route("/resources", ResourcesPage),
             Route("/partners", PartnersPage),

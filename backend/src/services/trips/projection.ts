@@ -12,9 +12,11 @@
 import {
   type AccommodationRow,
   type ActivityRow,
+  type BookingConfirmationRecord,
   type BookingRow,
   type Cents,
   type ContactsView,
+  type DiscoverMapCard,
   type DriverRow,
   type GuideRow,
   type IncidentRow,
@@ -22,18 +24,22 @@ import {
   itinerarySchema,
   type ParkRow,
   parseItinerary,
+  type QuoteBreakdownView,
   type QuoteLine,
   type QuoteRow,
   type QuoteUnavailableReason,
+  type QuoteVerificationStatus,
   type QuoteView,
   type StepKind,
   type TrajetRow,
   type TripBookingView,
+  type TripClarification,
   type TripIncidentView,
   type TripRow,
   type TripStepRow,
   type TripStepView,
   type TripView,
+  type TripWorkflowStatus,
   type UnroutableRoute,
 } from '@safarios/shared';
 
@@ -67,6 +73,16 @@ export interface TripProjectionInput {
     readonly phone: string | null;
     readonly email: string | null;
   };
+  /** Optional operational workflow + itemized quote breakdown + supplier confirmations from D1. */
+  readonly operational?: {
+    readonly workflowStatus: TripWorkflowStatus | null;
+    readonly quoteVerificationStatus?: QuoteVerificationStatus;
+    readonly clarifications: readonly TripClarification[];
+    readonly quoteBreakdown: QuoteBreakdownView | null;
+    readonly bookingConfirmations: readonly BookingConfirmationRecord[];
+  };
+  /** Route captured on the planning screen. Absent on trips requested before it was stored. */
+  readonly plannedRoute?: DiscoverMapCard | null;
 }
 
 /** Parses `itinerary_json` defensively; `null` when absent or invalid. */
@@ -106,7 +122,10 @@ function isQuoteLine(value: unknown): value is QuoteLine {
  * stringified in the table (§7), so they are parsed here — and a corrupt value yields empty
  * lists rather than a 500.
  */
-export function toQuoteView(quote: QuoteRow): QuoteView {
+export function toQuoteView(
+  quote: QuoteRow,
+  breakdown: QuoteBreakdownView | null = null,
+): QuoteView {
   const lines = parseJsonArray(quote.lines_json)
     .filter(isQuoteLine)
     .map((line) => ({
@@ -116,6 +135,9 @@ export function toQuoteView(quote: QuoteRow): QuoteView {
       detail: line.detail,
       touristNotes: [...line.touristNotes],
       ...(line.day === undefined ? {} : { day: line.day }),
+      ...(line.supplierName === undefined ? {} : { supplierName: line.supplierName }),
+      ...(line.commissionPct === undefined ? {} : { commissionPct: line.commissionPct }),
+      ...(line.commissionCents === undefined ? {} : { commissionCents: line.commissionCents }),
     }));
   const notes = parseJsonArray(quote.tourist_notes_json).filter(
     (note): note is string => typeof note === 'string',
@@ -133,6 +155,7 @@ export function toQuoteView(quote: QuoteRow): QuoteView {
     lines,
     touristNotes: notes,
     explanation: quote.explanation,
+    breakdown,
   };
 }
 
@@ -302,7 +325,13 @@ function resolveQuoteLineLabel(label: string, locations: TripProjectionInput['lo
 /** Builds the full `TripView`. */
 export function buildTripView(input: TripProjectionInput): TripView {
   const quote = selectQuote(input.trip, input.quotes);
-  const rawQuote = quote === null ? null : toQuoteView(quote);
+  const quoteVerificationStatus =
+    input.operational?.quoteVerificationStatus ??
+    (quote === null ? 'not_ready' : 'awaiting_operator_review');
+  const rawQuote =
+    quote === null || quoteVerificationStatus !== 'verified'
+      ? null
+      : toQuoteView(quote, input.operational?.quoteBreakdown ?? null);
   const quoteView =
     rawQuote === null
       ? null
@@ -318,10 +347,21 @@ export function buildTripView(input: TripProjectionInput): TripView {
   // Only meaningful when there is no quote: the tourist app must be able to say "we do not sell
   // this route" (R8) instead of showing a generic spinner or a bare error.
   const unavailable = quote === null ? explainMissingQuote(input, itinerary) : null;
+  const workflowStatus =
+    quoteVerificationStatus === 'awaiting_operator_review'
+      ? 'awaiting_operator_review'
+      : (input.operational?.workflowStatus ??
+        (input.trip.status === 'draft'
+          ? 'submitted'
+          : input.trip.status === 'accepted' && input.bookings.length > 0
+            ? 'awaiting_supplier_confirmation'
+            : input.trip.status));
   return {
     tripRef: input.trip.ref,
     title: stripDemoMarker(input.trip.title),
     status: input.trip.status,
+    workflowStatus,
+    quoteVerificationStatus,
     pax: input.trip.pax,
     startDate: input.trip.start_date,
     endDate: input.trip.end_date,
@@ -335,7 +375,10 @@ export function buildTripView(input: TripProjectionInput): TripView {
     steps,
     contacts: toContacts(input),
     bookings: toBookingViews(input.bookings, input),
+    bookingConfirmations: [...(input.operational?.bookingConfirmations ?? [])],
+    clarifications: [...(input.operational?.clarifications ?? [])],
     incidents: toIncidentViews(input.incidents),
+    plannedRoute: input.plannedRoute ?? null,
     updatedAt: input.trip.updated_at,
   };
 }

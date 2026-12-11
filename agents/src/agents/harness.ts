@@ -39,6 +39,8 @@ export interface AgentRunInput {
   readonly history?: readonly { readonly role: 'user' | 'assistant'; readonly content: string }[];
   /** Extra facts the agent's prompt may need (incident type, trip ref, command…). */
   readonly facts?: Readonly<Record<string, unknown>>;
+  /** Optional abort signal from the orchestrator step timeout. */
+  readonly signal?: AbortSignal;
 }
 
 /** Why the deterministic fallback ran. */
@@ -108,10 +110,7 @@ export interface ToolLoopHooks {
     records: readonly ToolCallRecord[],
     context: AgentContext,
   ) => boolean | Promise<boolean>;
-  readonly idleNudge?: (
-    records: readonly ToolCallRecord[],
-    context: AgentContext,
-  ) => string | null;
+  readonly idleNudge?: (records: readonly ToolCallRecord[], context: AgentContext) => string | null;
 }
 
 export interface AgentDefinition<TOutput> {
@@ -136,7 +135,11 @@ export interface LlmRunner {
     readonly onToolCall?: (record: ToolCallRecord) => void | Promise<void>;
     readonly onLlmTurn?: (turn: LlmTurn | LlmTurnFailure) => void | Promise<void>;
     readonly now: () => number;
-    readonly isToolPhaseComplete?: (records: readonly ToolCallRecord[]) => boolean | Promise<boolean>;
+    readonly signal?: AbortSignal;
+    readonly skipWrapUp?: boolean;
+    readonly isToolPhaseComplete?: (
+      records: readonly ToolCallRecord[],
+    ) => boolean | Promise<boolean>;
     readonly idleNudge?: (records: readonly ToolCallRecord[]) => string | null;
   }): Promise<{
     readonly status: 'ok' | 'failed';
@@ -237,6 +240,7 @@ export function createAgent<TOutput>(options: {
         messages,
         tools,
         now: () => context.clock.nowMs(),
+        ...(input.signal === undefined ? {} : { signal: input.signal }),
         ...(definition.toolLoop?.isPhaseComplete === undefined
           ? {}
           : {

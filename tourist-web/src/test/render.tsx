@@ -12,10 +12,11 @@ import type { ReactNode } from 'react';
 import { MemoryRouter } from 'react-router';
 import { vi } from 'vitest';
 import { AuthProvider } from '../lib/auth-context';
-import { saveAuthSession } from '../lib/auth-session';
+import { clearAuthSession, saveAuthSession } from '../lib/auth-session';
 import { resetConnectionState } from '../lib/connection';
+import { OperatorAuthProvider } from '../lib/operator-auth-context';
 import { RealtimeProvider } from '../lib/realtime-context';
-import { saveTripSession } from '../lib/session';
+import { clearTripSession, saveTripSession } from '../lib/session';
 import { TripSessionProvider } from '../lib/trip-session-context';
 import { AUTH_TEST_TOKEN, buildAuthUser, TRIP_REF, TRIP_TOKEN } from './fixtures';
 
@@ -93,7 +94,9 @@ export function renderWithProviders(ui: ReactNode, options: RenderOptions = {}):
   resetConnectionState();
   stubUnavailableWebSocket();
   if (withSession) seedTripSession();
+  else clearTripSession();
   if (withAuth) seedAuthSession();
+  else clearAuthSession();
 
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -104,9 +107,11 @@ export function renderWithProviders(ui: ReactNode, options: RenderOptions = {}):
 
   const tree = (
     <AuthProvider>
-      <TripSessionProvider>
-        <RealtimeProvider>{ui}</RealtimeProvider>
-      </TripSessionProvider>
+      <OperatorAuthProvider>
+        <TripSessionProvider>
+          <RealtimeProvider>{ui}</RealtimeProvider>
+        </TripSessionProvider>
+      </OperatorAuthProvider>
     </AuthProvider>
   );
 

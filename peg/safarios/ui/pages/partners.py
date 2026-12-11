@@ -9,7 +9,7 @@ sold.
 """
 from workpeg.ui import ( App, Button, Column, Modal, Padding, Row, Spacer,
     State, Tab, Table, TableCell, TableHeader, TableRow, Tabs, Text, biz_url,
-    navigate, on_table_change, set_title, store, workpeg,
+    navigate, on_table_change, set_title, workpeg,
 )
 
 from components import ( DateText, EmptyState, ErrorNote, HelpNote,
@@ -46,7 +46,6 @@ class PartnersPage(App):
     add_kind = State("")
 
     async def on_mount(self):
-        store.page_title = "Partners"
         set_title("Partners")
         await self.load()
 
@@ -58,7 +57,12 @@ class PartnersPage(App):
             found = await workpeg.get_tables(NAMESPACE)
             by_alias = {}
             for table in found:
-                by_alias[table.get("alias", "")] = table["uuid"]
+                alias = table.get("name", "").lower().replace(" ", "_")
+                if alias == "trajets_(fixed_route_prices)":
+                    alias = "trajets"
+                elif alias == "permit_types_(rdb)":
+                    alias = "permit_types"
+                by_alias[alias] = table["uuid"]
             self.tables = by_alias
             for alias in [
                 "accommodations", "parks", "permit_types",

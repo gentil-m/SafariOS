@@ -13,11 +13,12 @@ due date on or before today.
 from workpeg.ui import ( App, Button, Column, Expanded, Input, Modal, Padding,
     Row, Select, Spacer, State, Tab, Table, TableCell, TableHeader, TableRow,
     Tabs, Text, TextInput, Wrap, biz_url, clock, dates, navigate,
-    on_table_change, set_title, store, toast, workpeg,
+    on_table_change, set_title, toast, workpeg,
 )
 
 from components import ( DateText, EmptyState, ErrorNote, HelpNote,
-    LoadingState, MoneyStat, MoneyText, PageHeader, RowEditor, StatusTag,
+    LoadingState, MoneyStat, MoneyText, PageHeader, RowEditor,
+    StatusTag,
 )
 
 # The table namespace every table of this Peg is created with (Admin page).
@@ -67,7 +68,6 @@ class FinancePage(App):
     pay_ref = State("")
 
     async def on_mount(self):
-        store.page_title = "Finance"
         set_title("Finance")
         await self.load()
 
@@ -79,7 +79,12 @@ class FinancePage(App):
             found = await workpeg.get_tables(NAMESPACE)
             by_alias = {}
             for table in found:
-                by_alias[table.get("alias", "")] = table["uuid"]
+                alias = table.get("name", "").lower().replace(" ", "_")
+                if alias == "trajets_(fixed_route_prices)":
+                    alias = "trajets"
+                elif alias == "permit_types_(rdb)":
+                    alias = "permit_types"
+                by_alias[alias] = table["uuid"]
             self.tables = by_alias
             for alias in [
                 "quotes", "invoices", "payments", "trips", "customers",

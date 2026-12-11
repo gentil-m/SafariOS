@@ -23,13 +23,13 @@ function AccountLinks() {
       <div className="flex items-center gap-2">
         <Link
           to="/login"
-          className="inline-flex min-h-9 items-center rounded-[10px] px-3 py-1.5 text-sm font-semibold text-ink-soft hover:text-ink"
+          className="inline-flex min-h-9 items-center rounded-lg px-3 py-1.5 text-sm font-semibold text-ink-soft hover:text-ink"
         >
           Log in
         </Link>
         <Link
           to="/login"
-          className="inline-flex min-h-9 items-center rounded-[2px] border border-brand bg-brand px-3 py-1.5 font-mono text-xs font-medium tracking-wide text-[var(--token-bg-base)] uppercase hover:brightness-110"
+          className="inline-flex min-h-9 items-center rounded-lg border border-brand bg-brand px-3 py-1.5 font-mono text-xs font-bold tracking-wide text-[#ffffff] uppercase hover:brightness-110"
         >
           Get started
         </Link>
@@ -43,7 +43,7 @@ function AccountLinks() {
         alt=""
         width={32}
         height={32}
-        className="size-8 shrink-0 rounded-[2px] bg-surface-muted object-cover"
+        className="size-8 shrink-0 rounded-lg bg-surface-muted object-cover"
       />
       <p className="max-w-[12rem] truncate text-sm font-semibold text-ink">
         <span className="sr-only">Signed in as </span>
@@ -73,7 +73,7 @@ function NotificationHeaderLink({
     <Link
       to="/notifications"
       aria-label={label}
-      className="relative inline-flex size-9 items-center justify-center rounded-[2px] border border-line text-ink-soft hover:border-brand hover:text-ink"
+      className="relative inline-flex size-9 items-center justify-center rounded-lg border border-line text-ink-soft hover:border-brand hover:text-ink"
     >
       <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" className="size-4" fill="none">
         <path
@@ -85,7 +85,7 @@ function NotificationHeaderLink({
         />
       </svg>
       {unreadCount > 0 ? (
-        <span className="absolute -top-1 -right-1 min-w-4 rounded-full bg-brand px-1 text-center text-[9px] leading-4 text-[var(--token-bg-base)]">
+        <span className="absolute -top-1 -right-1 min-w-4 rounded-full bg-brand px-1 text-center text-[9px] font-bold leading-4 text-[#ffffff]">
           {unreadCount > 99 ? '99+' : unreadCount}
         </span>
       ) : null}
@@ -106,7 +106,7 @@ function NotificationNavLabel({
   return (
     <span className="flex items-center justify-between gap-2">
       {label}
-      <span className="rounded-full bg-brand px-1.5 py-0.5 text-[10px] text-[var(--token-bg-base)]">
+      <span className="rounded-full bg-brand px-1.5 py-0.5 text-[10px] font-bold text-[#ffffff]">
         {unreadCount > 99 ? '99+' : unreadCount}
       </span>
     </span>
@@ -125,7 +125,7 @@ function SidebarAgentLink() {
       <NavLink
         to="/chat"
         className={({ isActive }) =>
-          `flex items-center gap-3 rounded-[2px] border px-2.5 py-2.5 transition-colors active:scale-[0.99] ${
+          `flex items-center gap-3 rounded-lg border px-2.5 py-2.5 transition-colors active:scale-[0.99] ${
             isActive ? 'border-brand/40 bg-brand/15' : 'border-transparent hover:border-line'
           }`
         }
@@ -135,7 +135,7 @@ function SidebarAgentLink() {
           alt=""
           width={48}
           height={48}
-          className="size-12 shrink-0 rounded-[2px] bg-surface-muted object-cover"
+          className="size-12 shrink-0 rounded-lg bg-surface-muted object-cover"
         />
         <span className="min-w-0">
           <span className="block truncate text-sm font-semibold text-ink">{name}</span>
@@ -166,6 +166,7 @@ export function AppShell() {
   const reachable = useConnection();
   const location = useLocation();
   const items = DASHBOARD_NAV;
+  const sidebarItems = items.filter((item) => item.to !== '/deposit');
   const groups = ['command', 'trip', 'finance', 'live', 'account', 'other'] as const;
   const chatRoute = location.pathname === '/chat';
   const [planningExpanded, setPlanningExpanded] = useState(false);
@@ -178,14 +179,18 @@ export function AppShell() {
 
   return (
     <div
-      className={`app-shell relative isolate h-dvh max-h-dvh overflow-hidden bg-[var(--token-bg-base)]${tripCockpit ? ' app-shell--trip-cockpit' : ''}${chatRoute ? ' app-shell--chat' : ''}`}
+      className={`app-shell relative isolate bg-[var(--token-bg-base)]${tripCockpit ? ' app-shell--trip-cockpit min-h-dvh overflow-visible' : ' h-dvh max-h-dvh overflow-hidden'}${chatRoute ? ' app-shell--chat' : ''}`}
     >
       {tripCockpit ? (
         <PageBackdrop src={backdrop} className="page-backdrop--cockpit" />
       ) : (
         <PageBackdrop src={backdrop} />
       )}
-      <div className="relative z-10 flex h-full min-h-0">
+      <div
+        className={
+          tripCockpit ? 'relative z-10 flex min-h-dvh' : 'relative z-10 flex h-full min-h-0'
+        }
+      >
         <GlassChrome
           as="aside"
           className="hidden h-full min-h-0 w-[15.5rem] shrink-0 flex-col border-r lg:flex"
@@ -205,7 +210,7 @@ export function AppShell() {
             className="flex flex-1 flex-col gap-5 overflow-y-auto px-3 py-4"
           >
             {groups.map((group) => {
-              const groupItems = items.filter((item) => item.group === group);
+              const groupItems = sidebarItems.filter((item) => item.group === group);
               if (groupItems.length === 0) return null;
               const isCollapsible =
                 group === 'trip' || group === 'finance' || group === 'account' || group === 'other';
@@ -267,7 +272,7 @@ export function AppShell() {
                           to={item.to}
                           end={item.to === '/'}
                           className={({ isActive }) =>
-                            `block rounded-[2px] border border-transparent px-3 py-2.5 font-mono text-[11px] tracking-[0.08em] uppercase transition-colors active:scale-[0.99] ${
+                            `block rounded-lg border border-transparent px-3 py-2.5 font-mono text-[11px] tracking-[0.08em] uppercase transition-colors active:scale-[0.99] ${
                               isActive
                                 ? 'border-brand/40 bg-brand/15 text-brand-strong'
                                 : 'text-ink-soft hover:border-line hover:text-ink'
@@ -290,7 +295,13 @@ export function AppShell() {
           <SidebarAgentLink />
         </GlassChrome>
 
-        <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
+        <div
+          className={
+            tripCockpit
+              ? 'flex min-h-dvh min-w-0 flex-1 flex-col'
+              : 'flex h-full min-h-0 min-w-0 flex-1 flex-col'
+          }
+        >
           <GlassChrome
             as="header"
             className={`z-30 shrink-0 border-b${tripCockpit ? ' trip-cockpit-header' : ''}`}
@@ -321,11 +332,11 @@ export function AppShell() {
             </div>
           )}
 
-          <div className="flex min-h-0 flex-1">
+          <div className={tripCockpit ? 'flex flex-1' : 'flex min-h-0 flex-1'}>
             <main
               className={
                 tripCockpit
-                  ? 'trip-route-main min-h-0 min-w-0 flex-1 overflow-hidden px-0 py-0 pb-[calc(4.25rem+env(safe-area-inset-bottom))] lg:pb-0'
+                  ? 'trip-route-main min-w-0 flex-1 overflow-visible px-0 py-0 pb-[calc(4.25rem+env(safe-area-inset-bottom))] lg:pb-0'
                   : chatRoute
                     ? 'chat-route-main min-h-0 min-w-0 flex-1 overflow-hidden px-1.5 py-1.5 pb-[calc(5.5rem+env(safe-area-inset-bottom))] sm:px-2 sm:py-2 lg:pb-2'
                     : 'min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-y-contain px-3 py-4 pb-[calc(5.5rem+env(safe-area-inset-bottom))] sm:px-5 lg:pb-6'
@@ -334,7 +345,7 @@ export function AppShell() {
               <div
                 className={
                   tripCockpit
-                    ? 'flex h-full min-h-0 w-full flex-col'
+                    ? 'flex min-w-0 w-full flex-col'
                     : chatRoute
                       ? 'flex h-full min-h-0 min-w-0 w-full flex-col'
                       : 'mx-auto flex w-full max-w-[120rem] flex-col gap-4'
@@ -357,7 +368,7 @@ export function AppShell() {
           <GlassChrome
             as="nav"
             aria-label="Main"
-            className="fixed inset-x-3 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-30 rounded-[2px] border lg:hidden"
+            className="fixed inset-x-3 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-30 rounded-[10px] border lg:hidden"
           >
             <ul className="flex overflow-x-auto">
               {items.map((item) => (

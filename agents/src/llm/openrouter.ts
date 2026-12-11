@@ -189,6 +189,8 @@ export interface LlmTurnFailure {
     readonly causeCode?: string;
     readonly awsRequestId?: string;
     readonly awsErrorCode?: string;
+    readonly stopReason?: string;
+    readonly hasReasoning?: boolean;
   };
 }
 
@@ -210,10 +212,12 @@ export interface ToolLoopRequest {
   readonly onLlmTurn?: (turn: LlmTurn | LlmTurnFailure) => void | Promise<void>;
   /** Clock, injected so `ts` and `duration_ms` are deterministic in tests. */
   readonly now: () => number;
+  /** Optional caller abort signal (e.g. client cancelled SSE stream or step timeout). */
+  readonly signal?: AbortSignal;
+  /** Skip the final wrap-up prose call once `isToolPhaseComplete` or a terminal tool succeeds. */
+  readonly skipWrapUp?: boolean;
   /** When set, replaces the default “terminal tool” heuristic for ending the forced-tool phase. */
-  readonly isToolPhaseComplete?: (
-    records: readonly ToolCallRecord[],
-  ) => boolean | Promise<boolean>;
+  readonly isToolPhaseComplete?: (records: readonly ToolCallRecord[]) => boolean | Promise<boolean>;
   /** Injected user turn when the model answers in prose before `isToolPhaseComplete` is true. */
   readonly idleNudge?: (records: readonly ToolCallRecord[]) => string | null;
 }

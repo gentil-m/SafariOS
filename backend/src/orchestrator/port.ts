@@ -139,6 +139,7 @@ export interface NextStepInput {
   readonly state: RunState;
   /** Injected so the runner is testable and so timeouts are measurable. */
   readonly now: () => number;
+  readonly signal?: AbortSignal;
 }
 
 export interface AgentRunner {

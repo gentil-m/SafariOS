@@ -8,7 +8,7 @@
  */
 import { z } from 'zod';
 import { newRawRef } from './ids';
-import { type Percent, percentSchema } from './money';
+import { type Cents, centsSchema, type Percent, percentSchema } from './money';
 import { type TimeOfDay, timeOfDaySchema } from './schema/common';
 import type { SettingsRow } from './schema/tables';
 
@@ -27,18 +27,50 @@ export const SETTING_KEYS = [
 export type SettingKey = (typeof SETTING_KEYS)[number];
 
 /**
- * Defaults used when a key is missing or unreadable. They are demo values: the pricing
- * rates are overridden by whatever the operator sets in the Peg.
- *
- * // VERIFY(workpeg): the Rwanda VAT rate applied to tourism services is 18 % at the time
- * of writing; the operator must confirm the rate before the demo (it stays a setting, so
- * correcting it needs no code change). See VERIFY.md V7.
+ * Economic rule keys configurable by the operator/server (never hardcoded on the client).
+ * `premium_service_fee_cents` defaults to 5000 ($50.00) as an initial pilot test hypothesis.
  */
+export const ECONOMIC_SETTING_KEYS = [
+  'premium_service_fee_cents',
+  'premium_service_fee_is_hypothesis',
+  'tax_on_service_fee_pct',
+  'tax_on_suppliers_pct',
+  'commission_beneficiary',
+  'commission_mode',
+  'credit_funding_policy',
+  'max_report_reward_cents_per_trip',
+  'psp_fee_bearer',
+] as const;
+export type EconomicSettingKey = (typeof ECONOMIC_SETTING_KEYS)[number];
+
+export const COMMISSION_BENEFICIARIES = ['safarios', 'operator', 'split'] as const;
+export type CommissionBeneficiary = (typeof COMMISSION_BENEFICIARIES)[number];
+
+export const COMMISSION_MODES = ['included_in_supplier_price', 'added_to_quote'] as const;
+export type CommissionMode = (typeof COMMISSION_MODES)[number];
+
+export const CREDIT_FUNDING_POLICIES = ['client_or_sponsor_only'] as const;
+export type CreditFundingPolicy = (typeof CREDIT_FUNDING_POLICIES)[number];
+
+export const PSP_FEE_BEARERS = ['safarios_from_service_fee', 'operator', 'shared'] as const;
+export type PspFeeBearer = (typeof PSP_FEE_BEARERS)[number];
+
 export const DEFAULT_MARGIN_PCT = 15;
 export const DEFAULT_TAX_PCT = 18;
 export const DEFAULT_DEPOSIT_PCT = 30;
 export const DEFAULT_MAX_DRIVING_MINUTES_PER_DAY = 360; // 6 h
 export const DEFAULT_EARLY_TREK_BEFORE: TimeOfDay = '08:00';
+
+/** Initial test hypothesis ($50 USD), configurable server-side at any time. */
+export const DEFAULT_PREMIUM_SERVICE_FEE_CENTS = 5_000 as Cents;
+export const DEFAULT_PREMIUM_SERVICE_FEE_IS_HYPOTHESIS = true;
+/** Premium's percentage fee replaces the legacy 15% operator margin. */
+export const PREMIUM_SERVICE_MARGIN_PCT = 10;
+export const DEFAULT_COMMISSION_BENEFICIARY: CommissionBeneficiary = 'safarios';
+export const DEFAULT_COMMISSION_MODE: CommissionMode = 'included_in_supplier_price';
+export const DEFAULT_CREDIT_FUNDING_POLICY: CreditFundingPolicy = 'client_or_sponsor_only';
+export const DEFAULT_MAX_REPORT_REWARD_CENTS_PER_TRIP = 2_500 as Cents;
+export const DEFAULT_PSP_FEE_BEARER: PspFeeBearer = 'safarios_from_service_fee';
 
 /* ------------------------------------------------------------------------- */
 /* Settings shapes                                                           */
@@ -79,6 +111,31 @@ export const plannerSettingsSchema = z.object({
 export interface OrderSettings {
   readonly autoApplyLowRiskOrders: boolean;
 }
+
+/** Configurable economic rules separating SafariOS fees, supplier costs, commissions, taxes, and credit policy. */
+export interface EconomicSettings {
+  readonly premiumServiceFeeCents: Cents;
+  readonly premiumServiceFeeIsHypothesis: boolean;
+  readonly taxOnServiceFeePct: Percent;
+  readonly taxOnSuppliersPct: Percent;
+  readonly commissionBeneficiary: CommissionBeneficiary;
+  readonly commissionMode: CommissionMode;
+  readonly creditFundingPolicy: CreditFundingPolicy;
+  readonly maxReportRewardCentsPerTrip: Cents;
+  readonly pspFeeBearer: PspFeeBearer;
+}
+
+export const economicSettingsSchema = z.object({
+  premiumServiceFeeCents: centsSchema,
+  premiumServiceFeeIsHypothesis: z.boolean(),
+  taxOnServiceFeePct: percentSchema,
+  taxOnSuppliersPct: percentSchema,
+  commissionBeneficiary: z.enum(COMMISSION_BENEFICIARIES),
+  commissionMode: z.enum(COMMISSION_MODES),
+  creditFundingPolicy: z.enum(CREDIT_FUNDING_POLICIES),
+  maxReportRewardCentsPerTrip: centsSchema,
+  pspFeeBearer: z.enum(PSP_FEE_BEARERS),
+});
 
 /* ------------------------------------------------------------------------- */
 /* Decoding                                                                  */
@@ -126,6 +183,26 @@ function readTime(map: Map<string, string>, key: SettingKey, fallback: TimeOfDay
   return parsed.success ? parsed.data : fallback;
 }
 
+function readNonNegativeCents(map: Map<string, string>, key: string, fallback: Cents): Cents {
+  const raw = map.get(key);
+  if (raw === undefined) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? (parsed as Cents) : fallback;
+}
+
+function readEnumValue<const T extends readonly string[]>(
+  map: Map<string, string>,
+  key: string,
+  allowed: T,
+  fallback: T[number],
+): T[number] {
+  const raw = map.get(key)?.trim();
+  if (raw !== undefined && (allowed as readonly string[]).includes(raw)) {
+    return raw as T[number];
+  }
+  return fallback;
+}
+
 /** Decodes the pricing rates (the only settings `computeQuote` reads). */
 export function readPricingSettings(source: SettingsSource): PricingSettings {
   const map = toMap(source);
@@ -133,6 +210,59 @@ export function readPricingSettings(source: SettingsSource): PricingSettings {
     marginPct: readPercent(map, 'margin_pct', DEFAULT_MARGIN_PCT),
     taxPct: readPercent(map, 'tax_pct', DEFAULT_TAX_PCT),
     depositPct: readPercent(map, 'deposit_pct', DEFAULT_DEPOSIT_PCT),
+  };
+}
+
+/** Decodes the configurable economic rules (SafariOS service fee, commission flow, tax split, credit source policy). */
+export function readEconomicSettings(source: SettingsSource): EconomicSettings {
+  const map = toMap(source);
+  const baseTax = readPercent(map, 'tax_pct', DEFAULT_TAX_PCT);
+  const serviceTaxRaw = map.get('tax_on_service_fee_pct');
+  const supplierTaxRaw = map.get('tax_on_suppliers_pct');
+  const parsePct = (raw: string | undefined, fallback: Percent): Percent => {
+    if (raw === undefined) return fallback;
+    const res = percentSchema.safeParse(Number(raw));
+    return res.success ? res.data : fallback;
+  };
+  const flagRaw = map.get('premium_service_fee_is_hypothesis')?.trim().toLowerCase();
+  const isHypothesis =
+    flagRaw === undefined
+      ? DEFAULT_PREMIUM_SERVICE_FEE_IS_HYPOTHESIS
+      : flagRaw === 'true' || flagRaw === '1' || flagRaw === 'yes';
+
+  return {
+    premiumServiceFeeCents: readNonNegativeCents(
+      map,
+      'premium_service_fee_cents',
+      DEFAULT_PREMIUM_SERVICE_FEE_CENTS,
+    ),
+    premiumServiceFeeIsHypothesis: isHypothesis,
+    taxOnServiceFeePct: parsePct(serviceTaxRaw, baseTax),
+    taxOnSuppliersPct: parsePct(supplierTaxRaw, baseTax),
+    commissionBeneficiary: readEnumValue(
+      map,
+      'commission_beneficiary',
+      COMMISSION_BENEFICIARIES,
+      DEFAULT_COMMISSION_BENEFICIARY,
+    ),
+    commissionMode: readEnumValue(
+      map,
+      'commission_mode',
+      COMMISSION_MODES,
+      DEFAULT_COMMISSION_MODE,
+    ),
+    creditFundingPolicy: readEnumValue(
+      map,
+      'credit_funding_policy',
+      CREDIT_FUNDING_POLICIES,
+      DEFAULT_CREDIT_FUNDING_POLICY,
+    ),
+    maxReportRewardCentsPerTrip: readNonNegativeCents(
+      map,
+      'max_report_reward_cents_per_trip',
+      DEFAULT_MAX_REPORT_REWARD_CENTS_PER_TRIP,
+    ),
+    pspFeeBearer: readEnumValue(map, 'psp_fee_bearer', PSP_FEE_BEARERS, DEFAULT_PSP_FEE_BEARER),
   };
 }
 

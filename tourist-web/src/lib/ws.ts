@@ -160,11 +160,15 @@ export function createTripRealtime(options: TripRealtimeOptions): TripRealtime {
   async function pollOnce(): Promise<void> {
     if (closed) return;
     try {
-      const response = await listAgentLogs({
-        tripRef,
-        limit: POLL_LIMIT,
-        ...(since === null ? {} : { since }),
-      });
+      const response = await listAgentLogs(
+        {
+          tripRef,
+          limit: POLL_LIMIT,
+          ...(since === null ? {} : { since }),
+        },
+        undefined,
+        tripToken,
+      );
       if (closed) return;
       if (response.nextSince !== null) since = response.nextSince;
       pollFailures = 0;

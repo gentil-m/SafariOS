@@ -14,7 +14,7 @@ The three toggles that matter, and what each one does:
 """
 from workpeg.ui import ( App, Button, Column, Icon, Modal, Padding, Row,
     Spacer, State, Switch, Table, TableCell, TableHeader, TableRow, Text,
-    biz_url, navigate, on_table_change, set_title, store, workpeg,
+    biz_url, navigate, on_table_change, set_title, workpeg,
 )
 
 from components import ( DriveTime, EmptyState, ErrorNote, HelpNote,
@@ -48,7 +48,6 @@ class PricingPage(App):
     adding = State(False)
 
     async def on_mount(self):
-        store.page_title = "Pricing"
         set_title("Pricing")
         await self.load()
 
@@ -60,7 +59,12 @@ class PricingPage(App):
             found = await workpeg.get_tables(NAMESPACE)
             by_alias = {}
             for table in found:
-                by_alias[table.get("alias", "")] = table["uuid"]
+                alias = table.get("name", "").lower().replace(" ", "_")
+                if alias == "trajets_(fixed_route_prices)":
+                    alias = "trajets"
+                elif alias == "permit_types_(rdb)":
+                    alias = "permit_types"
+                by_alias[alias] = table["uuid"]
             self.tables = by_alias
             for alias in ["trajets", "locations", "settings"]:
                 uuid = by_alias.get(alias, "")

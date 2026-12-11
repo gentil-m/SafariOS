@@ -569,4 +569,40 @@ describe('computeQuote — purity', () => {
     expect(result.quote.totalCents).toBe(0);
     expect(result.quote.lines).toEqual([]);
   });
+
+  it('separates SafariOS Premium service fee, supplier costs, commissions, and taxes', () => {
+    const result = run(
+      [
+        {
+          kind: 'night',
+          label: 'Virunga Lodge',
+          accommodationRef: 'acc_01JBH7Z3ZK8Q4W9N2M5T6R7V8X',
+          nights: 2,
+          rooms: 1,
+          pricePerNightCents: asCents(20_000),
+          commissionPct: percentSchema.parse(10),
+          supplierName: 'Virunga Lodge Ltd',
+        },
+      ],
+      {
+        economic: {
+          premiumServiceFeeCents: asCents(5_000),
+          commissionBeneficiary: 'safarios',
+          commissionMode: 'included_in_supplier_price',
+          taxOnSuppliersPct: percentSchema.parse(18),
+          taxOnServiceFeePct: percentSchema.parse(18),
+        },
+      },
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.quote.subtotalCents).toBe(40_000);
+    expect(result.quote.breakdown.supplierCostsCents).toBe(40_000);
+    expect(result.quote.breakdown.safariosServiceFeeCents).toBe(5_000);
+    expect(result.quote.breakdown.commissionTotalCents).toBe(4_000);
+    expect(result.quote.breakdown.commissionBeneficiary).toBe('safarios');
+    expect(result.quote.breakdown.taxOnServiceFeeCents).toBe(900);
+    expect(result.quote.lines[0]?.supplierName).toBe('Virunga Lodge Ltd');
+    expect(result.quote.lines[0]?.commissionCents).toBe(4_000);
+  });
 });

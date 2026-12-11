@@ -11,13 +11,24 @@ import {
   type AssistantAnswerResponse,
   acceptQuoteBodySchema,
   acceptQuoteResponseSchema,
+  approveSimulateTripResponseSchema,
   assistantQuestionBodySchema,
   type CreatePaymentResponse,
+  createClarificationBodySchema,
   createPaymentBodySchema,
+  createPaymentIntentBodySchema,
   createPaymentResponseSchema,
+  createPayoutBodySchema,
+  type DiscoverRequest,
   discoverRequestSchema,
   discoverResponseSchema,
   flutterwaveWebhookSchema,
+  paymentIntentResponseSchema,
+  payoutActionBodySchema,
+  payoutListResponseSchema,
+  payoutStatusResponseSchema,
+  proposalQuotesRequestSchema,
+  proposalQuotesResponseSchema,
   type TripDiscoveryStreamEvent,
   type TripRequestBody,
   todayProgrammeSchema,
@@ -25,6 +36,7 @@ import {
   touristSitesSearchResponseSchema,
   travelReadinessRequestSchema,
   travelReadinessResponseSchema,
+  tripClarificationSchema,
   tripDiscoveryStreamEventSchema,
   tripMessageBodySchema,
   tripMessageResponseSchema,
@@ -35,7 +47,7 @@ import {
   webhookAckSchema,
 } from '@safarios/shared';
 import { Hono } from 'hono';
-import type { AppEnv } from '../app-env';
+import type { AppEnv, AppServices } from '../app-env';
 import { ApiError, toApiError } from '../lib/errors';
 import { readTripToken } from '../middleware/auth';
 import { answerQuestion } from '../services/trips/assistant';
@@ -44,9 +56,10 @@ import { validationHook } from './validation';
 export const touristRoutes = new Hono<AppEnv>();
 
 const discoverHits = new Map<string, number[]>();
-const TRIP_STREAM_MAX_EVENTS = 24;
+const TRIP_STREAM_MAX_EVENTS = 32;
 const TRIP_STREAM_MAX_EVENT_BYTES = 32 * 1024;
 const TRIP_STREAM_MAX_TOTAL_BYTES = 256 * 1024;
+const TRIP_STREAM_TIMEOUT_MS = 40_000;
 const tripStreamEncoder = new TextEncoder();
 
 function tripStreamFrame(event: TripDiscoveryStreamEvent): Uint8Array {
@@ -67,7 +80,7 @@ function safeTripStreamError(error: unknown): TripDiscoveryStreamEvent {
     rawDetails !== null &&
     !Array.isArray(rawDetails) &&
     'provider' in rawDetails &&
-    rawDetails.provider === 'bedrock'
+    (rawDetails.provider === 'bedrock' || rawDetails.provider === 'geocoder')
       ? rawDetails
       : undefined;
   return {
@@ -131,82 +144,143 @@ touristRoutes.post(
 /* POST /api/trips/discover/stream — bounded SSE progress for the Trip UI     */
 /* ------------------------------------------------------------------------- */
 
+export function createTripDiscoveryStreamResponse(options: {
+  readonly services: AppServices;
+  readonly requestId: string;
+  readonly body: DiscoverRequest;
+  readonly requestSignal: AbortSignal;
+  readonly timeoutMs?: number;
+}): Response {
+  const { services, requestId, body, requestSignal, timeoutMs = TRIP_STREAM_TIMEOUT_MS } = options;
+  const abortController = new AbortController();
+  const timeoutController = new AbortController();
+  const discoverySignal = AbortSignal.any([abortController.signal, timeoutController.signal]);
+  const abortFromRequest = (): void => abortController.abort(requestSignal.reason);
+  if (requestSignal.aborted) abortFromRequest();
+  else requestSignal.addEventListener('abort', abortFromRequest, { once: true });
+
+  let cancelled = false;
+  let timedOut = false;
+  let streamTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearStreamTimer = (): void => {
+    if (streamTimer !== undefined) {
+      clearTimeout(streamTimer);
+      streamTimer = undefined;
+    }
+  };
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      let eventCount = 0;
+      let totalBytes = 0;
+      const send = (event: TripDiscoveryStreamEvent): void => {
+        if (cancelled || abortController.signal.aborted) return;
+        const limit = event.type === 'error' ? TRIP_STREAM_MAX_EVENTS : TRIP_STREAM_MAX_EVENTS - 1;
+        if (eventCount >= limit) {
+          throw new Error('Trip discovery stream exceeded its event limit.');
+        }
+        const frame = tripStreamFrame(event);
+        if (totalBytes + frame.byteLength > TRIP_STREAM_MAX_TOTAL_BYTES) {
+          throw new Error('Trip discovery stream exceeded its byte limit.');
+        }
+        eventCount += 1;
+        totalBytes += frame.byteLength;
+        controller.enqueue(frame);
+      };
+
+      streamTimer = setTimeout(() => {
+        timedOut = true;
+        timeoutController.abort(
+          new DOMException('Trip discovery stream timed out.', 'TimeoutError'),
+        );
+      }, timeoutMs);
+
+      void (async () => {
+        try {
+          await services.tripDiscover.discover(body, {
+            signal: discoverySignal,
+            requestId,
+            onEvent: send,
+          });
+        } catch (error) {
+          if (!cancelled && !abortController.signal.aborted) {
+            const streamError = timedOut
+              ? new ApiError(
+                  'upstream_error',
+                  'Trip discovery exceeded its server time limit. Retry in a moment.',
+                  { category: 'timeout' },
+                )
+              : error;
+            try {
+              send(safeTripStreamError(streamError));
+            } catch {
+              // The stream is intentionally bounded; a full or cancelled stream is not recoverable.
+            }
+          }
+        } finally {
+          clearStreamTimer();
+          requestSignal.removeEventListener('abort', abortFromRequest);
+          if (!cancelled) {
+            try {
+              controller.close();
+            } catch {
+              // A concurrent client cancellation already closed the readable side.
+            }
+          }
+        }
+      })();
+    },
+    cancel(reason) {
+      cancelled = true;
+      clearStreamTimer();
+      abortController.abort(reason);
+      requestSignal.removeEventListener('abort', abortFromRequest);
+    },
+  });
+
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      'cache-control': 'no-cache, no-transform',
+      'content-type': 'text/event-stream; charset=utf-8',
+      'x-content-type-options': 'nosniff',
+    },
+  });
+}
+
 touristRoutes.post(
   '/trips/discover/stream',
   zValidator('json', discoverRequestSchema, validationHook),
   async (c) => {
     const ip = c.req.header('cf-connecting-ip') ?? 'local';
     if (!allowDiscover(ip)) throw ApiError.rateLimited('Too many place lookups. Wait a minute.');
+    return createTripDiscoveryStreamResponse({
+      services: c.var.services,
+      requestId: c.var.requestId,
+      body: c.req.valid('json'),
+      requestSignal: c.req.raw.signal,
+    });
+  },
+);
+
+/* ------------------------------------------------------------------------- */
+/* POST /api/trips/proposal-quotes — 3-tier AI quotes + 10% contingency      */
+/* ------------------------------------------------------------------------- */
+
+touristRoutes.post(
+  '/trips/proposal-quotes',
+  zValidator('json', proposalQuotesRequestSchema, validationHook),
+  async (c) => {
+    const ip = c.req.header('cf-connecting-ip') ?? 'local';
+    if (!allowDiscover(ip)) {
+      throw ApiError.rateLimited('Too many quote calculations. Wait a minute.');
+    }
     const body = c.req.valid('json');
-    const services = c.var.services;
-    const requestId = c.var.requestId;
-    const abortController = new AbortController();
-    const requestSignal = c.req.raw.signal;
-    const abortFromRequest = (): void => abortController.abort(requestSignal.reason);
-    if (requestSignal.aborted) abortFromRequest();
-    else requestSignal.addEventListener('abort', abortFromRequest, { once: true });
-
-    let cancelled = false;
-    const stream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        let eventCount = 0;
-        let totalBytes = 0;
-        const send = (event: TripDiscoveryStreamEvent): void => {
-          if (cancelled || abortController.signal.aborted) return;
-          if (eventCount >= TRIP_STREAM_MAX_EVENTS) {
-            throw new Error('Trip discovery stream exceeded its event limit.');
-          }
-          const frame = tripStreamFrame(event);
-          if (totalBytes + frame.byteLength > TRIP_STREAM_MAX_TOTAL_BYTES) {
-            throw new Error('Trip discovery stream exceeded its byte limit.');
-          }
-          eventCount += 1;
-          totalBytes += frame.byteLength;
-          controller.enqueue(frame);
-        };
-
-        void (async () => {
-          try {
-            await services.tripDiscover.discover(body, {
-              signal: abortController.signal,
-              requestId,
-              onEvent: send,
-            });
-          } catch (error) {
-            if (!cancelled && !abortController.signal.aborted) {
-              try {
-                send(safeTripStreamError(error));
-              } catch {
-                // The stream is intentionally bounded; a full or cancelled stream is not recoverable.
-              }
-            }
-          } finally {
-            requestSignal.removeEventListener('abort', abortFromRequest);
-            if (!cancelled) {
-              try {
-                controller.close();
-              } catch {
-                // A concurrent client cancellation already closed the readable side.
-              }
-            }
-          }
-        })();
-      },
-      cancel(reason) {
-        cancelled = true;
-        abortController.abort(reason);
-        requestSignal.removeEventListener('abort', abortFromRequest);
-      },
+    const result = await c.var.services.proposalQuotes.generate(body, {
+      requestId: c.var.requestId,
+      signal: c.req.raw.signal,
     });
-
-    return new Response(stream, {
-      status: 200,
-      headers: {
-        'cache-control': 'no-cache, no-transform',
-        'content-type': 'text/event-stream; charset=utf-8',
-        'x-content-type-options': 'nosniff',
-      },
-    });
+    c.header('cache-control', 'no-store');
+    return c.json(proposalQuotesResponseSchema.parse(result));
   },
 );
 
@@ -245,8 +319,10 @@ touristRoutes.post(
   async (c) => {
     const body = c.req.valid('json') as TripRequestBody;
     const services = c.var.services;
+    const accountRef = await services.auth.tryAuthenticate(c.req.raw);
+    const authContext = accountRef === null ? null : { accountRef };
     await services.replica.ensureSeed();
-    const outcome = await services.trips.requestTrip(body);
+    const outcome = await services.trips.requestTrip(body, authContext);
     return c.json(tripRequestResponseSchema.parse(outcome), 201);
   },
 );
@@ -263,6 +339,23 @@ touristRoutes.get('/trips/requests', async (c) => {
   const requests = await services.trips.listRequestsForAccount(accountRef, account.email);
   c.header('cache-control', 'no-store');
   return c.json(tripRequestsResponseSchema.parse({ requests }));
+});
+
+/* ------------------------------------------------------------------------- */
+/* POST /api/trips/:ref/approve-simulate — demo/dev simulated approval       */
+/* ------------------------------------------------------------------------- */
+
+touristRoutes.post('/trips/:ref/approve-simulate', async (c) => {
+  const services = c.var.services;
+  if (!services.config.demoMode || services.config.isProduction) {
+    throw ApiError.forbidden('Simulated trip approval is disabled in this environment.');
+  }
+  const accountRef = await services.auth.authenticate(c.req.raw);
+  const account = await services.auth.me(accountRef);
+  await services.replica.ensureSeed();
+  const trip = await services.trips.approveSimulated(c.req.param('ref'), accountRef, account.email);
+  c.header('cache-control', 'no-store');
+  return c.json(approveSimulateTripResponseSchema.parse({ trip, simulated: true }));
 });
 
 /* ------------------------------------------------------------------------- */
@@ -294,6 +387,36 @@ touristRoutes.post(
       c.req.valid('json').text,
     );
     return c.json(tripMessageResponseSchema.parse(result), 202);
+  },
+);
+
+touristRoutes.post(
+  '/trips/:ref/clarifications',
+  zValidator('json', createClarificationBodySchema, validationHook),
+  async (c) => {
+    const url = new URL(c.req.url);
+    const services = c.var.services;
+    await services.replica.ensureSeed();
+    const trip = await services.trips.requireTrip(
+      c.req.param('ref'),
+      readTripToken(c.req.raw, url),
+    );
+    const customer = await services.replica.getRow('customers', trip.customer_ref);
+    const authorName = typeof customer?.['name'] === 'string' ? customer['name'] : 'Traveller';
+    const result = await services.operations.addClarification({
+      tripRef: trip.ref,
+      authorType: 'client',
+      authorRef: trip.customer_ref,
+      authorName,
+      body: c.req.valid('json'),
+    });
+    return c.json(
+      {
+        clarification: tripClarificationSchema.parse(result.clarification),
+        workflowStatus: result.workflowStatus,
+      },
+      201,
+    );
   },
 );
 
@@ -399,6 +522,211 @@ touristRoutes.get('/trips/:ref/payments/:paymentRef', async (c) => {
 });
 
 /* ------------------------------------------------------------------------- */
+/* POST /api/payments — standalone International Payin                       */
+/* ------------------------------------------------------------------------- */
+
+touristRoutes.post(
+  '/payments',
+  zValidator('json', createPaymentIntentBodySchema, validationHook),
+  async (c) => {
+    const services = c.var.services;
+    const accountRef = await services.auth.authenticate(c.req.raw);
+    const idempotencyKey = c.req.header('idempotency-key')?.trim() ?? '';
+    if (!/^[A-Za-z0-9._:-]{16,128}$/.test(idempotencyKey)) {
+      throw new ApiError(
+        'validation_failed',
+        'A valid Idempotency-Key header is required for a standalone payment.',
+      );
+    }
+    const account = await services.auth.me(accountRef);
+    const body = c.req.valid('json');
+    const response = await services.payments.createPaymentIntent({
+      accountRef,
+      idempotencyKey,
+      amountMinor: body.amountMinor,
+      currency: body.currency,
+      method: body.method,
+      ...(body.phone === undefined ? {} : { phone: body.phone }),
+      ...(body.reference === undefined ? {} : { reference: body.reference }),
+      customer: { name: account.fullName, email: account.email },
+    });
+    c.header('cache-control', 'no-store');
+    return c.json(paymentIntentResponseSchema.parse(response), 201);
+  },
+);
+
+/* ------------------------------------------------------------------------- */
+/* GET /api/payments/:ref — account-scoped, provider-verified status          */
+/* ------------------------------------------------------------------------- */
+
+touristRoutes.get('/payments/:ref', async (c) => {
+  const accountRef = await c.var.services.auth.authenticate(c.req.raw);
+  const response = await c.var.services.payments.getPaymentIntentStatus(
+    accountRef,
+    c.req.param('ref'),
+  );
+  c.header('cache-control', 'no-store');
+  return c.json(paymentIntentResponseSchema.parse(response));
+});
+
+/* ------------------------------------------------------------------------- */
+/* /api/payouts — money OUT to partners                                      */
+/*                                                                           */
+/* Authenticated exactly like the pay-in routes above (account JWT, scoped by */
+/* `account_ref`), but a completely separate lifecycle: nothing here is       */
+/* reachable from a tourist deposit, and a second approval step plus a        */
+/* `PAYOUTS_ENABLED` switch gate the only call that moves money.              */
+/* ------------------------------------------------------------------------- */
+
+touristRoutes.get('/payouts', async (c) => {
+  const accountRef = await c.var.services.auth.authenticate(c.req.raw);
+  const result = await c.var.services.payouts.list(accountRef);
+  c.header('cache-control', 'no-store');
+  return c.json(payoutListResponseSchema.parse(result));
+});
+
+touristRoutes.post(
+  '/payouts',
+  zValidator('json', createPayoutBodySchema, validationHook),
+  async (c) => {
+    const accountRef = await c.var.services.auth.authenticate(c.req.raw);
+    const body = c.req.valid('json');
+    if (body.execute === true) {
+      const result = await c.var.services.payouts.createAndSend({
+        accountRef,
+        actorRef: accountRef,
+        body,
+      });
+      c.header('cache-control', 'no-store');
+      return c.json(
+        payoutStatusResponseSchema.parse({
+          payout: result.payout,
+          gateway: c.var.services.payouts.gatewayStatus(),
+          redirectUrl: result.redirectUrl,
+          providerProof: result.providerProof,
+        }),
+        201,
+      );
+    }
+    const payout = await c.var.services.payouts.create({
+      accountRef,
+      actorRef: accountRef,
+      body,
+    });
+    c.header('cache-control', 'no-store');
+    return c.json(
+      payoutStatusResponseSchema.parse({
+        payout,
+        gateway: c.var.services.payouts.gatewayStatus(),
+      }),
+      201,
+    );
+  },
+);
+
+touristRoutes.post(
+  '/payouts/send',
+  zValidator('json', createPayoutBodySchema, validationHook),
+  async (c) => {
+    const accountRef = await c.var.services.auth.authenticate(c.req.raw);
+    const result = await c.var.services.payouts.createAndSend({
+      accountRef,
+      actorRef: accountRef,
+      body: c.req.valid('json'),
+    });
+    c.header('cache-control', 'no-store');
+    return c.json(
+      payoutStatusResponseSchema.parse({
+        payout: result.payout,
+        gateway: c.var.services.payouts.gatewayStatus(),
+        redirectUrl: result.redirectUrl,
+        providerProof: result.providerProof,
+      }),
+      201,
+    );
+  },
+);
+
+touristRoutes.get('/payouts/:ref', async (c) => {
+  const accountRef = await c.var.services.auth.authenticate(c.req.raw);
+  const result = await c.var.services.payouts.detailWithProof(accountRef, c.req.param('ref'));
+  c.header('cache-control', 'no-store');
+  return c.json(
+    payoutStatusResponseSchema.parse({
+      payout: result.payout,
+      gateway: c.var.services.payouts.gatewayStatus(),
+      providerProof: result.providerProof,
+    }),
+  );
+});
+
+touristRoutes.post(
+  '/payouts/:ref/approve',
+  zValidator('json', payoutActionBodySchema, validationHook),
+  async (c) => {
+    const accountRef = await c.var.services.auth.authenticate(c.req.raw);
+    const account = await c.var.services.auth.me(accountRef);
+    const body = c.req.valid('json');
+    const payout = await c.var.services.payouts.approve({
+      accountRef,
+      payoutRef: c.req.param('ref'),
+      actorRef: accountRef,
+      actorEmail: account.email,
+      ...(body.note === undefined ? {} : { note: body.note }),
+    });
+    c.header('cache-control', 'no-store');
+    return c.json(
+      payoutStatusResponseSchema.parse({
+        payout,
+        gateway: c.var.services.payouts.gatewayStatus(),
+      }),
+    );
+  },
+);
+
+touristRoutes.post(
+  '/payouts/:ref/send',
+  zValidator('json', payoutActionBodySchema, validationHook),
+  async (c) => {
+    const accountRef = await c.var.services.auth.authenticate(c.req.raw);
+    const payout = await c.var.services.payouts.send({
+      accountRef,
+      payoutRef: c.req.param('ref'),
+      actorRef: accountRef,
+    });
+    c.header('cache-control', 'no-store');
+    return c.json(
+      payoutStatusResponseSchema.parse({
+        payout,
+        gateway: c.var.services.payouts.gatewayStatus(),
+      }),
+    );
+  },
+);
+
+touristRoutes.post(
+  '/payouts/:ref/cancel',
+  zValidator('json', payoutActionBodySchema, validationHook),
+  async (c) => {
+    const accountRef = await c.var.services.auth.authenticate(c.req.raw);
+    const body = c.req.valid('json');
+    const payout = await c.var.services.payouts.cancel({
+      accountRef,
+      payoutRef: c.req.param('ref'),
+      actorRef: accountRef,
+      ...(body.note === undefined ? {} : { note: body.note }),
+    });
+    c.header('cache-control', 'no-store');
+    return c.json(
+      payoutStatusResponseSchema.parse({
+        payout,
+        gateway: c.var.services.payouts.gatewayStatus(),
+      }),
+    );
+  },
+);
+
+/* ------------------------------------------------------------------------- */
 /* GET /api/trips/:ref/today                                                 */
 /* ------------------------------------------------------------------------- */
 
@@ -460,3 +788,45 @@ touristRoutes.post(
     return c.json(webhookAckSchema.parse({ status: 'ok' }));
   },
 );
+
+/* ------------------------------------------------------------------------- */
+/* POST /api/webhooks/saspay                                                 */
+/* ------------------------------------------------------------------------- */
+
+touristRoutes.post('/webhooks/saspay', async (c) => {
+  const services = c.var.services;
+  const rawBody = await c.req.text();
+  const signature = await services.payments.verifySasPayWebhook({
+    rawBody,
+    signature: c.req.header('x-webhook-signature') ?? null,
+    timestamp: c.req.header('x-webhook-timestamp') ?? null,
+  });
+  if (!signature.ok) {
+    throw new ApiError('unauthorized', signature.reason ?? 'Invalid SasPay webhook signature.');
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawBody);
+  } catch {
+    throw new ApiError('validation_failed', 'SasPay webhook payload must be valid JSON.');
+  }
+  if (
+    typeof parsed !== 'object' ||
+    parsed === null ||
+    Array.isArray(parsed) ||
+    typeof (parsed as Record<string, unknown>)['event'] !== 'string' ||
+    typeof (parsed as Record<string, unknown>)['data'] !== 'object' ||
+    (parsed as Record<string, unknown>)['data'] === null ||
+    Array.isArray((parsed as Record<string, unknown>)['data'])
+  ) {
+    throw new ApiError('validation_failed', 'SasPay webhook payload must include event and data.');
+  }
+  const body = parsed as { event: string; data: Record<string, unknown> };
+  try {
+    await services.payments.handleSasPayWebhook(body);
+  } catch (error) {
+    const apiError = toApiError(error);
+    if (apiError.code === 'internal_error') throw error;
+  }
+  return c.json(webhookAckSchema.parse({ status: 'ok' }));
+});

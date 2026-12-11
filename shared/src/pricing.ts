@@ -24,7 +24,7 @@
 
 import { applyPercent, asCents, type Cents, type Percent, sumCents, ZERO_CENTS } from './money';
 import type { TrajetRow } from './schema/tables';
-import type { PricingSettings } from './settings';
+import type { CommissionBeneficiary, CommissionMode, PricingSettings } from './settings';
 
 /* ------------------------------------------------------------------------- */
 /* Inputs                                                                    */
@@ -112,15 +112,37 @@ export interface ParkEntryLineInput {
 }
 
 /** Any priced line. Discriminated by `kind`, so every field is typed. */
-export type PricingLineInput =
+export type PricingLineInput = (
   | TransferLineInput
   | NightLineInput
   | ActivityLineInput
   | PermitLineInput
   | GuideLineInput
-  | ParkEntryLineInput;
+  | ParkEntryLineInput
+) & {
+  /** Optional supplier commission rate for this line, in percent points. */
+  readonly commissionPct?: Percent;
+  /** Optional supplier display name (for quote transparency). */
+  readonly supplierName?: string;
+};
 
 export type PricingLineKind = PricingLineInput['kind'];
+
+/** Optional economic options separating SafariOS service fees, commissions, taxes, and terms. */
+export interface QuoteEconomicOptions {
+  readonly premiumServiceFeeCents?: Cents;
+  /** Premium fee over supplier costs; replaces the standard operator margin when set. */
+  readonly serviceMarginPct?: Percent;
+  /** Premium is paid in full before travel preparation is unlocked. */
+  readonly fullPayment?: boolean;
+  readonly commissionBeneficiary?: CommissionBeneficiary;
+  readonly commissionMode?: CommissionMode;
+  readonly taxOnSuppliersPct?: Percent;
+  readonly taxOnServiceFeePct?: Percent;
+  readonly cancellationTerms?: string;
+  readonly paymentTerms?: string;
+  readonly confirmationTerms?: string;
+}
 
 /** Context: the route catalogue pricing resolves transfers against. */
 export interface PricingContext {
@@ -133,6 +155,8 @@ export interface ComputeQuoteInput {
   readonly settings: PricingSettings;
   /** Tourist budget in cents (optional): the quote reports whether it is exceeded. */
   readonly budgetCents?: Cents;
+  /** Optional economic breakdown configuration (service fee, commissions, tax split, terms). */
+  readonly economic?: QuoteEconomicOptions;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -164,6 +188,30 @@ export interface QuoteLine {
   readonly day?: number;
   /** `ref` of the underlying catalogue row (trajet ref, accommodation ref…). */
   readonly resourceRef: string | null;
+  /** Optional supplier name when specified. */
+  readonly supplierName?: string;
+  /** Supplier commission percentage on this line (0 if none). */
+  readonly commissionPct: Percent;
+  /** Computed commission in cents for this line. */
+  readonly commissionCents: Cents;
+}
+
+/** Separated economic breakdown (SafariOS service fee vs suppliers vs commissions vs taxes). */
+export interface QuoteBreakdown {
+  readonly supplierCostsCents: Cents;
+  readonly safariosServiceFeeCents: Cents;
+  readonly operatorMarginCents: Cents;
+  readonly commissionTotalCents: Cents;
+  readonly commissionBeneficiary: CommissionBeneficiary;
+  readonly commissionMode: CommissionMode;
+  readonly taxOnSuppliersCents: Cents;
+  readonly taxOnServiceFeeCents: Cents;
+  readonly totalCents: Cents;
+  readonly depositCents: Cents;
+  readonly balanceDueCents: Cents;
+  readonly cancellationTerms: string;
+  readonly paymentTerms: string;
+  readonly confirmationTerms: string;
 }
 
 /** Budget check attached to a successful quote. */
@@ -193,6 +241,8 @@ export interface Quote {
     readonly taxPct: Percent;
     readonly depositPct: Percent;
   };
+  /** Separated economic breakdown for transparent client and operator auditing. */
+  readonly breakdown: QuoteBreakdown;
 }
 
 export interface QuoteSuccess {
@@ -257,7 +307,9 @@ function transferFailure(line: TransferLineInput, trajets: readonly PricingTraje
 /* Line pricing                                                              */
 /* ------------------------------------------------------------------------- */
 
-function transferLine(line: TransferLineInput, trajets: readonly PricingTrajet[]): QuoteLine {
+type BaseQuoteLine = Omit<QuoteLine, 'commissionPct' | 'commissionCents' | 'supplierName'>;
+
+function transferLine(line: TransferLineInput, trajets: readonly PricingTrajet[]): BaseQuoteLine {
   const row = findTrajet(trajets, line.from, line.to, line.vehicleType);
   // Callers only reach this point when `findTrajet` returned an active, priced row.
   if (row === null) throw new Error(`Unpriced transfer reached pricing: ${line.label}`);
@@ -277,7 +329,7 @@ function transferLine(line: TransferLineInput, trajets: readonly PricingTrajet[]
   };
 }
 
-function nightLine(line: NightLineInput): QuoteLine {
+function nightLine(line: NightLineInput): BaseQuoteLine {
   return {
     kind: 'night',
     label: line.label,
@@ -289,7 +341,7 @@ function nightLine(line: NightLineInput): QuoteLine {
   };
 }
 
-function activityLine(line: ActivityLineInput): QuoteLine {
+function activityLine(line: ActivityLineInput): BaseQuoteLine {
   return {
     kind: 'activity',
     label: line.label,
@@ -301,7 +353,7 @@ function activityLine(line: ActivityLineInput): QuoteLine {
   };
 }
 
-function permitLine(line: PermitLineInput): QuoteLine {
+function permitLine(line: PermitLineInput): BaseQuoteLine {
   return {
     kind: 'permit',
     label: line.label,
@@ -313,7 +365,7 @@ function permitLine(line: PermitLineInput): QuoteLine {
   };
 }
 
-function guideLine(line: GuideLineInput): QuoteLine {
+function guideLine(line: GuideLineInput): BaseQuoteLine {
   return {
     kind: 'guide',
     label: line.label,
@@ -325,7 +377,7 @@ function guideLine(line: GuideLineInput): QuoteLine {
   };
 }
 
-function parkEntryLine(line: ParkEntryLineInput): QuoteLine {
+function parkEntryLine(line: ParkEntryLineInput): BaseQuoteLine {
   return {
     kind: 'park_entry',
     label: line.label,
@@ -337,22 +389,44 @@ function parkEntryLine(line: ParkEntryLineInput): QuoteLine {
   };
 }
 
+function withCommission(
+  base: Omit<QuoteLine, 'commissionPct' | 'commissionCents' | 'supplierName'>,
+  input: PricingLineInput,
+): QuoteLine {
+  const commissionPct = input.commissionPct ?? (0 as Percent);
+  const commissionCents =
+    commissionPct > 0 ? applyPercent(base.partnerCostCents, commissionPct) : ZERO_CENTS;
+  return {
+    ...base,
+    ...(input.supplierName === undefined ? {} : { supplierName: input.supplierName }),
+    commissionPct,
+    commissionCents,
+  };
+}
+
 function priceLine(line: PricingLineInput, trajets: readonly PricingTrajet[]): QuoteLine {
   switch (line.kind) {
     case 'transfer':
-      return transferLine(line, trajets);
+      return withCommission(transferLine(line, trajets), line);
     case 'night':
-      return nightLine(line);
+      return withCommission(nightLine(line), line);
     case 'activity':
-      return activityLine(line);
+      return withCommission(activityLine(line), line);
     case 'permit':
-      return permitLine(line);
+      return withCommission(permitLine(line), line);
     case 'guide':
-      return guideLine(line);
+      return withCommission(guideLine(line), line);
     case 'park_entry':
-      return parkEntryLine(line);
+      return withCommission(parkEntryLine(line), line);
   }
 }
+
+const DEFAULT_CANCELLATION_TERMS =
+  'Free cancellation before supplier confirmation; partner permit and lodge terms apply once confirmed.';
+const DEFAULT_PAYMENT_TERMS =
+  'Deposit due on quote acceptance; remaining balance due prior to departure or supplier deadline.';
+const DEFAULT_CONFIRMATION_TERMS =
+  'Bookings remain pending until written supplier confirmation is recorded by a SafariOS operator.';
 
 /* ------------------------------------------------------------------------- */
 /* Public entry point                                                        */
@@ -383,10 +457,32 @@ export function computeQuote(input: ComputeQuoteInput, context: PricingContext):
 
   const lines = input.lines.map((line) => priceLine(line, context.trajets));
   const subtotalCents = sumCents(lines.map((line) => line.partnerCostCents));
-  const marginCents = applyPercent(subtotalCents, input.settings.marginPct);
-  const taxCents = applyPercent(asCents(subtotalCents + marginCents), input.settings.taxPct);
-  const totalCents = asCents(subtotalCents + marginCents + taxCents);
-  const depositCents = applyPercent(totalCents, input.settings.depositPct);
+  const marginPct = input.economic?.serviceMarginPct ?? input.settings.marginPct;
+  const marginCents = applyPercent(subtotalCents, marginPct);
+  const commissionTotalCents = sumCents(lines.map((line) => line.commissionCents));
+  const commissionBeneficiary = input.economic?.commissionBeneficiary ?? 'safarios';
+  const commissionMode = input.economic?.commissionMode ?? 'included_in_supplier_price';
+  const addedCommissionCents =
+    commissionMode === 'added_to_quote' ? commissionTotalCents : ZERO_CENTS;
+  const safariosServiceFeeCents = input.economic?.premiumServiceFeeCents ?? ZERO_CENTS;
+  const taxSuppliersPct = input.economic?.taxOnSuppliersPct ?? input.settings.taxPct;
+  const taxServiceFeePct = input.economic?.taxOnServiceFeePct ?? input.settings.taxPct;
+  const taxOnSuppliersCents = applyPercent(
+    asCents(subtotalCents + marginCents + addedCommissionCents),
+    taxSuppliersPct,
+  );
+  const taxOnServiceFeeCents =
+    safariosServiceFeeCents > 0
+      ? applyPercent(safariosServiceFeeCents, taxServiceFeePct)
+      : ZERO_CENTS;
+  const taxCents = asCents(taxOnSuppliersCents + taxOnServiceFeeCents);
+  const totalCents = asCents(
+    subtotalCents + marginCents + addedCommissionCents + safariosServiceFeeCents + taxCents,
+  );
+  const depositCents = input.economic?.fullPayment
+    ? totalCents
+    : applyPercent(totalCents, input.settings.depositPct);
+  const balanceDueCents = asCents(Math.max(0, totalCents - depositCents));
 
   const notes: string[] = [];
   for (const line of lines) {
@@ -417,9 +513,29 @@ export function computeQuote(input: ComputeQuoteInput, context: PricingContext):
       touristNotes: notes,
       budget,
       applied: {
-        marginPct: input.settings.marginPct,
+        marginPct,
         taxPct: input.settings.taxPct,
         depositPct: input.settings.depositPct,
+      },
+      breakdown: {
+        supplierCostsCents: subtotalCents,
+        safariosServiceFeeCents,
+        operatorMarginCents: marginCents,
+        commissionTotalCents,
+        commissionBeneficiary,
+        commissionMode,
+        taxOnSuppliersCents,
+        taxOnServiceFeeCents,
+        totalCents,
+        depositCents,
+        balanceDueCents,
+        cancellationTerms: input.economic?.cancellationTerms ?? DEFAULT_CANCELLATION_TERMS,
+        paymentTerms:
+          input.economic?.paymentTerms ??
+          (input.economic?.fullPayment
+            ? 'The full approved total is due before travel preparation begins.'
+            : DEFAULT_PAYMENT_TERMS),
+        confirmationTerms: input.economic?.confirmationTerms ?? DEFAULT_CONFIRMATION_TERMS,
       },
     },
   };
@@ -448,4 +564,60 @@ export function totalForKind(quote: Quote, kind: PricingLineKind): Cents {
   return selected.length === 0
     ? ZERO_CENTS
     : sumCents(selected.map((line) => line.partnerCostCents));
+}
+
+/* ------------------------------------------------------------------------- */
+/* 3-Tier Proposal Quotes (10% contingency + Free vs Premium totals)        */
+/* ------------------------------------------------------------------------- */
+
+export interface ProposalTierTotalsInput {
+  readonly lineAmountsCents: readonly Cents[];
+  readonly premiumServiceFeeCents: Cents;
+  readonly taxOnServiceFeePct: Percent;
+  readonly taxOnSuppliersPct: Percent;
+}
+
+export interface ProposalTierComputedTotals {
+  readonly baseSubtotalCents: Cents;
+  readonly contingencyCents: Cents;
+  readonly freeTotalCents: Cents;
+  readonly premiumServiceFeeCents: Cents;
+  readonly premiumTaxOnServiceFeeCents: Cents;
+  readonly premiumTaxOnSuppliersCents: Cents;
+  readonly premiumTaxCents: Cents;
+  readonly premiumTotalCents: Cents;
+}
+
+const CONTINGENCY_PCT = 10 as Percent;
+
+/**
+ * Computes directly-usable Free and Premium totals from itemized tier lines,
+ * adding a deterministic 10% unforeseen-expense contingency (`imprévus`) and
+ * applying live `/pricing` economic rules (`premiumServiceFeeCents` + taxes).
+ */
+export function computeProposalTierTotals(
+  input: ProposalTierTotalsInput,
+): ProposalTierComputedTotals {
+  const baseSubtotalCents = sumCents(input.lineAmountsCents);
+  const contingencyCents = applyPercent(baseSubtotalCents, CONTINGENCY_PCT);
+  const freeTotalCents = asCents(baseSubtotalCents + contingencyCents);
+  const premiumServiceFeeCents = input.premiumServiceFeeCents;
+  const premiumTaxOnServiceFeeCents =
+    premiumServiceFeeCents > 0
+      ? applyPercent(premiumServiceFeeCents, input.taxOnServiceFeePct)
+      : ZERO_CENTS;
+  const premiumTaxOnSuppliersCents =
+    baseSubtotalCents > 0 ? applyPercent(baseSubtotalCents, input.taxOnSuppliersPct) : ZERO_CENTS;
+  const premiumTaxCents = asCents(premiumTaxOnServiceFeeCents + premiumTaxOnSuppliersCents);
+  const premiumTotalCents = asCents(freeTotalCents + premiumServiceFeeCents + premiumTaxCents);
+  return {
+    baseSubtotalCents,
+    contingencyCents,
+    freeTotalCents,
+    premiumServiceFeeCents,
+    premiumTaxOnServiceFeeCents,
+    premiumTaxOnSuppliersCents,
+    premiumTaxCents,
+    premiumTotalCents,
+  };
 }

@@ -30,6 +30,7 @@ import type {
   AccommodationRow,
   ActivityRow,
   BookingRow,
+  GuideRow,
   ParkRow,
   PermitTypeRow,
   TrajetRow,
@@ -826,70 +827,135 @@ function validateRooms(
   return violations;
 }
 
-/** Pricing lines contributed by one step `null` when the referenced row is unknown. */
+/** Optional catalogue extras so `itineraryPricingLines` can include permits, park entries, and guide rates. */
+export interface ItineraryPricingExtras {
+  readonly permitTypes?: ReadonlyMap<string, PermitTypeRow>;
+  readonly parks?: ReadonlyMap<string, ParkRow>;
+  readonly guides?: ReadonlyMap<string, GuideRow>;
+  readonly guideRef?: string | null;
+}
+
+/** Pricing lines contributed by one step (`null` when the referenced row is unknown). */
 function pricingLinesForStep(
   step: ItineraryStep,
   day: number,
   pax: number,
   indexedActivities: ReadonlyMap<string, ActivityRow>,
   indexedAccommodations: ReadonlyMap<string, AccommodationRow>,
-): PricingLineInput | null {
+  extras?: ItineraryPricingExtras,
+  seenParkRefs?: Set<string>,
+): PricingLineInput[] {
   switch (step.kind) {
     case 'transfer':
-      return {
-        kind: 'transfer',
-        label: `${step.from} → ${step.to}`,
-        from: step.from,
-        to: step.to,
-        vehicleType: step.vehicleType,
-        ...(step.vehicles === undefined ? {} : { vehicles: step.vehicles }),
-        day,
-      };
+      return [
+        {
+          kind: 'transfer',
+          label: `${step.from} → ${step.to}`,
+          from: step.from,
+          to: step.to,
+          vehicleType: step.vehicleType,
+          ...(step.vehicles === undefined ? {} : { vehicles: step.vehicles }),
+          day,
+        },
+      ];
     case 'activity': {
       const activity = indexedActivities.get(step.activityRef);
-      if (activity === undefined) return null;
-      return {
-        kind: 'activity',
-        label: activity.name,
-        activityRef: activity.ref,
-        pax: step.pax ?? pax,
-        pricePerPersonCents: activity.price_usd_per_person,
-        day,
-      };
+      if (activity === undefined) return [];
+      const activityPax = step.pax ?? pax;
+      const out: PricingLineInput[] = [
+        {
+          kind: 'activity',
+          label: activity.name,
+          activityRef: activity.ref,
+          pax: activityPax,
+          pricePerPersonCents: activity.price_usd_per_person,
+          day,
+        },
+      ];
+      if (activity.permit_type_ref !== null && extras?.permitTypes) {
+        const permit = extras.permitTypes.get(activity.permit_type_ref);
+        if (permit !== undefined) {
+          out.push({
+            kind: 'permit',
+            label: `${permit.name} permit`,
+            permitTypeRef: permit.ref,
+            pax: activityPax,
+            pricePerPermitCents: permit.price_usd_foreign,
+            day,
+          });
+        }
+      }
+      if (activity.park_ref !== null && extras?.parks && seenParkRefs) {
+        const park = extras.parks.get(activity.park_ref);
+        if (park !== undefined && park.entry_fee_usd > 0 && !seenParkRefs.has(park.ref)) {
+          seenParkRefs.add(park.ref);
+          out.push({
+            kind: 'park_entry',
+            label: `${park.name} entry`,
+            parkRef: park.ref,
+            pax: activityPax,
+            entryFeeCents: park.entry_fee_usd,
+            day,
+          });
+        }
+      }
+      return out;
     }
     case 'night': {
       const accommodation = indexedAccommodations.get(step.accommodationRef);
-      if (accommodation === undefined) return null;
-      return {
-        kind: 'night',
-        label: accommodation.name,
-        accommodationRef: accommodation.ref,
-        nights: 1,
-        rooms: step.rooms,
-        pricePerNightCents: accommodation.price_per_night_usd,
-        day,
-      };
+      if (accommodation === undefined) return [];
+      return [
+        {
+          kind: 'night',
+          label: accommodation.name,
+          accommodationRef: accommodation.ref,
+          nights: 1,
+          rooms: step.rooms,
+          pricePerNightCents: accommodation.price_per_night_usd,
+          commissionPct: accommodation.commission_pct,
+          supplierName: accommodation.name,
+          day,
+        },
+      ];
     }
   }
 }
 
-/** Builds the pricing lines of an itinerary, in day order, for the budget rule. */
+/** Builds the pricing lines of an itinerary, in day order, for quoting and the budget rule. */
 export function itineraryPricingLines(
   itinerary: Itinerary,
   indexedActivities: ReadonlyMap<string, ActivityRow>,
   indexedAccommodations: ReadonlyMap<string, AccommodationRow>,
+  extras?: ItineraryPricingExtras,
 ): PricingLineInput[] {
   const lines: PricingLineInput[] = [];
+  const seenParkRefs = new Set<string>();
   for (const day of itinerary.days) {
     for (const step of day.steps) {
-      const line = pricingLinesForStep(
-        step,
-        day.day,
-        itinerary.pax,
-        indexedActivities,
-        indexedAccommodations,
+      lines.push(
+        ...pricingLinesForStep(
+          step,
+          day.day,
+          itinerary.pax,
+          indexedActivities,
+          indexedAccommodations,
+          extras,
+          seenParkRefs,
+        ),
       );
-      if (line !== null) lines.push(line);
+    }
+  }
+  if (extras?.guides && extras.guideRef && itinerary.days.length > 0) {
+    const guide = extras.guides.get(extras.guideRef);
+    if (guide !== undefined && guide.daily_rate_usd > 0) {
+      lines.push({
+        kind: 'guide',
+        label: `Guide: ${guide.name}`,
+        guideRef: guide.ref,
+        days: itinerary.days.length,
+        dailyRateCents: guide.daily_rate_usd,
+        supplierName: guide.name,
+      });
     }
   }
   return lines;

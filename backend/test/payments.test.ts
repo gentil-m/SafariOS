@@ -33,7 +33,7 @@ const FLW_CONFIG: FlutterwaveConfig = {
   webhookHash: 'webhook-secret-hash',
 };
 
-/** A trip with an accepted quote and an issued deposit invoice, ready to be paid. */
+/** A trip with a verified quote and a full-total invoice, ready to be paid. */
 async function tripReadyToPay(label: string): Promise<{
   tripRef: string;
   tripToken: string;
@@ -50,7 +50,7 @@ async function tripReadyToPay(label: string): Promise<{
 
   const quoteRef = newRawRef('quo');
   const total = usdToCents(4000);
-  const deposit = usdToCents(1200);
+  const now = new Date().toISOString();
   await api('/sync/delta', {
     method: 'POST',
     headers: syncHeaders(),
@@ -69,13 +69,33 @@ async function tripReadyToPay(label: string): Promise<{
         margin_usd: 60000,
         tax_usd: 40000,
         total_usd: total,
-        deposit_usd: deposit,
+        deposit_usd: total,
         tourist_notes_json: null,
         explanation: null,
         status: 'sent',
       },
     },
   });
+  await testEnv.AUTH_DB.prepare(
+    `INSERT INTO quote_verifications (
+      quote_ref, trip_ref, verification_status, evidence_json,
+      verified_by, verified_at, created_at
+    ) VALUES (?, ?, 'verified', ?, 'test_operator', ?, ?)`,
+  )
+    .bind(
+      quoteRef,
+      tripRef,
+      JSON.stringify([
+        {
+          lineIndex: 0,
+          priceEvidenceUrl: 'https://supplier.example/price',
+          availabilityEvidenceUrl: 'https://supplier.example/availability',
+        },
+      ]),
+      now,
+      now,
+    )
+    .run();
 
   const accepted = await apiJson<{ invoiceRef: string }>(`/api/trips/${tripRef}/quote/accept`, {
     method: 'POST',
@@ -95,7 +115,7 @@ beforeEach(async () => {
 });
 
 describe('simulator provider', () => {
-  it('confirms a payment and moves the trip to confirmed', async () => {
+  it('confirms full payment and opens preparation without confirming suppliers', async () => {
     const trip = await tripReadyToPay('sim-pay');
 
     const payment = await apiJson<{ paymentRef: string; simulated: boolean; status: string }>(
@@ -109,18 +129,21 @@ describe('simulator provider', () => {
     expect(payment.body.simulated).toBe(true);
     expect(payment.body.status).toBe('pending');
 
-    // The route schedules the confirmation via `waitUntil`; poll the trip until it lands.
-    const confirmed = await vi.waitFor(
+    // The route schedules confirmation via `waitUntil`; the complete invoice settles and opens
+    // preparation, but supplier bookings remain distinct from payment confirmation.
+    const settled = await vi.waitFor(
       async () => {
-        const view = await apiJson<{ status: string }>(`/api/trips/${trip.tripRef}`, {
-          headers: { 'x-trip-token': trip.tripToken },
-        });
-        expect(view.body.status).toBe('confirmed');
+        const view = await apiJson<{ status: string; workflowStatus?: string }>(
+          `/api/trips/${trip.tripRef}`,
+          { headers: { 'x-trip-token': trip.tripToken } },
+        );
+        expect(view.body.status).toBe('accepted');
+        expect(view.body.workflowStatus).toBe('awaiting_supplier_confirmation');
         return view.body;
       },
       { timeout: 8000, interval: 200 },
     );
-    expect(confirmed.status).toBe('confirmed');
+    expect(settled.workflowStatus).toBe('awaiting_supplier_confirmation');
     const status = await apiJson<{ paymentRef: string; status: string }>(
       `/api/trips/${trip.tripRef}/payments/${payment.body.paymentRef}`,
       { headers: { 'x-trip-token': trip.tripToken } },
@@ -169,9 +192,8 @@ describe('simulator provider', () => {
     const paymentRef = created.body.paymentRef;
     expect(paymentRef).toMatch(/^pay_/);
 
-    // What matters is that *this* payment row exists and is the one that reaches `succeeded`,
-    // and that the whole confirmation settled (the trip moved to `confirmed`) — waiting for both
-    // also means no `waitUntil` confirmation is still in flight when the test ends.
+    // This payment row must match the full invoice, and settlement opens preparation without
+    // claiming that any supplier booking is confirmed.
     await vi.waitFor(
       async () => {
         const rows = await replicaRows('payments');
@@ -179,12 +201,14 @@ describe('simulator provider', () => {
         expect(payment?.['status']).toBe('succeeded');
         expect(payment?.['trip_ref']).toBe(trip.tripRef);
         expect(payment?.['invoice_ref']).toBe(trip.invoiceRef);
-        expect(payment?.['amount_usd']).toBe(usdToCents(1200));
+        expect(payment?.['amount_usd']).toBe(usdToCents(4000));
         expect(payment?.['provider']).toBe('simulator');
-        const view = await apiJson<{ status: string }>(`/api/trips/${trip.tripRef}`, {
-          headers: { 'x-trip-token': trip.tripToken },
-        });
-        expect(view.body.status).toBe('confirmed');
+        const view = await apiJson<{ status: string; workflowStatus?: string }>(
+          `/api/trips/${trip.tripRef}`,
+          { headers: { 'x-trip-token': trip.tripToken } },
+        );
+        expect(view.body.status).toBe('accepted');
+        expect(view.body.workflowStatus).toBe('awaiting_supplier_confirmation');
       },
       { timeout: 8000, interval: 200 },
     );
@@ -259,7 +283,7 @@ describe('flutterwave adapter — charge creation', () => {
     const body = requests[0]?.body as Record<string, unknown>;
     expect(body['tx_ref']).toBe('pay_01JBH7ZZZZZZZZZZZZZZZZZZZZ');
     // The hosted checkout speaks major units; the adapter converts once, at the boundary.
-    // `amountCents` is a $1,200 deposit, i.e. 120000 cents, so the wire amount is 1200.
+    // `amountCents` is a $1,200 card charge in this adapter contract test.
     expect(body['amount']).toBe(centsToUsd(usdToCents(1200)));
     expect(body['amount']).toBe(1200);
     expect(body['currency']).toBe('USD');
@@ -577,13 +601,15 @@ describe('POST /api/webhooks/flutterwave', () => {
     });
 
     // With the simulator provider selected, the transaction re-verification trusts the amount it
-    // was asked about, so the payment is confirmed and the trip moves on.
+    // was asked about, so the payment settles and awaits supplier confirmation.
     await vi.waitFor(
       async () => {
-        const view = await apiJson<{ status: string }>(`/api/trips/${trip.tripRef}`, {
-          headers: { 'x-trip-token': trip.tripToken },
-        });
-        expect(view.body.status).toBe('confirmed');
+        const view = await apiJson<{ status: string; workflowStatus?: string }>(
+          `/api/trips/${trip.tripRef}`,
+          { headers: { 'x-trip-token': trip.tripToken } },
+        );
+        expect(view.body.status).toBe('accepted');
+        expect(view.body.workflowStatus).toBe('awaiting_supplier_confirmation');
       },
       { timeout: 8000, interval: 200 },
     );

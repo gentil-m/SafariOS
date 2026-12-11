@@ -111,14 +111,13 @@ export function hasSyncToken(request: Request, expected: string | null): boolean
 }
 
 /**
- * Simulator authorisation: a valid sync token, or `DEMO_MODE` for the browser-driven demo.
- * A demo deployment is expected to be short-lived; production must keep `DEMO_MODE=false`.
+ * Simulator authorisation: a valid sync token, or `DEMO_MODE` strictly in non-production environments.
  */
 export function requireSimulatorAccess(
   request: Request,
-  options: { syncToken: string | null; demoMode: boolean },
+  options: { syncToken: string | null; demoMode: boolean; isProduction?: boolean },
 ): void {
-  if (options.demoMode) return;
+  if (options.demoMode && options.isProduction !== true) return;
   requireSyncToken(request, options.syncToken);
 }
 

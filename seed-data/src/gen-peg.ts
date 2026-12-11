@@ -1,5 +1,5 @@
 /**
- * Peg seed generator — writes a local-only Python loader outside the submitted Peg package.
+ * Peg seed generator — writes the local development seed loader and its opt-in Admin component.
  *
  * ADR 002 (docs/adr/002-peg-generator-seed-rows.md) is binding: the Peg's Python subset only
  * allows module-level constants whose value is a **string, number or boolean**. A module-level
@@ -8,9 +8,9 @@
  * here:
  *  - one class per module, with one method per table returning a **literal list of dicts**;
  *  - scalar module constants, used from methods of the same module;
- *  - a development/test-only `Component` (cross-class instance calls are not supported, so the
- *    loader lives in this class and calls its own `seed_rows_*` methods). It is not mounted in
- *    the recruiter-facing Admin UI.
+ *  - a development-only `Component` (cross-class instance calls are not supported, so the
+ *    loader lives in this class and calls its own `seed_rows_*` methods). It is an explicit,
+ *    owner-only action and refuses to mix sample rows with non-demo operational records.
  *
  * Determinism: rows are sorted by `ref` and columns follow the contract's column order, so the
  * same JSON always produces byte-identical Python. `--check` exits 1 when the committed file is
@@ -22,10 +22,12 @@ import { TABLE_ALIASES, TABLES, type TableAlias, workpegColumns } from '@safario
 import { REPO_ROOT } from './seed-files';
 import { validateSeed } from './validate';
 
-/** Where the local-only generated module lives, outside the submitted Peg package. */
+/** Local generated helper used by tests and scripts. */
 export const GENERATED_DIR = join(REPO_ROOT, 'seed-data', 'generated');
 /** Absolute path of the generated module. */
 export const GENERATED_FILE = join(GENERATED_DIR, 'seed.py');
+/** The opt-in loader included in the local development Peg preview. */
+export const PEG_UI_SEED_FILE = join(REPO_ROOT, 'peg', 'safarios', 'ui', 'demo_seed.py');
 /** The package marker kept beside the local-only generated module. */
 export const GENERATED_INIT = join(GENERATED_DIR, '__init__.py');
 
@@ -38,6 +40,42 @@ const SEED_VERSION = '1';
 
 /** Python keyword-free class name for the unmounted development/test helper. */
 export const SEED_CLASS = 'SeedData';
+
+const DEMO_REVIEW_ROWS = [
+  {
+    ref: 'rev_01M3TC5HZ80000000000000001',
+    created_at: '2026-11-18T09:00:00.000Z',
+    updated_at: '2026-11-18T09:00:00.000Z',
+    source: 'seed',
+    trip_ref: 'trp_01M3TC5JYG0000000000000002',
+    status: 'assigned',
+    assigned_to: 'Demo operator',
+    operator_note: 'Synthetic assignment for interface testing.',
+    reviewed_at: '2026-11-18T09:00:00.000Z',
+  },
+  {
+    ref: 'rev_01M3TC5JYG0000000000000002',
+    created_at: '2026-11-18T09:10:00.000Z',
+    updated_at: '2026-11-18T09:10:00.000Z',
+    source: 'seed',
+    trip_ref: 'trp_01M3TC5KXR0000000000000003',
+    status: 'accepted_for_followup',
+    assigned_to: 'Demo operator',
+    operator_note: 'Synthetic follow-up decision for interface testing.',
+    reviewed_at: '2026-11-18T09:10:00.000Z',
+  },
+  {
+    ref: 'rev_01M3TC5KXR0000000000000003',
+    created_at: '2026-11-18T09:20:00.000Z',
+    updated_at: '2026-11-18T09:20:00.000Z',
+    source: 'seed',
+    trip_ref: 'trp_01M3TC5MX00000000000000004',
+    status: 'declined_internal',
+    assigned_to: 'Demo operator',
+    operator_note: 'Synthetic internal decline for interface testing.',
+    reviewed_at: '2026-11-18T09:20:00.000Z',
+  },
+] as const;
 
 /* ------------------------------------------------------------------------- */
 /* Python literals                                                           */
@@ -162,6 +200,7 @@ function emitPlanMethod(counts: ReadonlyMap<TableAlias, number>): string {
       ])},`,
     );
   }
+  lines.push('            {"alias": "request_reviews", "label": "Request reviews", "rows": 3},');
   lines.push('        ]');
   return lines.join('\n');
 }
@@ -170,18 +209,22 @@ function emitPlanMethod(counts: ReadonlyMap<TableAlias, number>): string {
  * One loader branch per table. `getattr` and dynamic dispatch do not exist in the subset, so the
  * table → method mapping is written out; it is generated, so the repetition costs nothing.
  */
-function emitLoadBranches(): string {
+function emitLoadBranches(indent: string): string {
   const lines: string[] = [];
   for (const [index, alias] of TABLE_ALIASES.entries()) {
+    if (alias === 'settings') continue;
     const keyword = index === 0 ? 'if' : 'elif';
-    lines.push(`                    ${keyword} plan["alias"] == ${pythonString(alias)}:`);
+    lines.push(`${indent}${keyword} plan["alias"] == ${pythonString(alias)}:`);
     lines.push(
-      `                        fresh = [r for r in self.seed_rows_${alias}() if r["ref"] not in refs]`,
+      `${indent}    fresh = [r for r in self.seed_rows_${alias}() if r["ref"] not in refs]`,
     );
-    lines.push('                        if len(fresh) > 0:');
+    lines.push(`${indent}    if len(fresh) > 0:`);
     // A single add_rows call carries the whole table: bulk-create is one request per table.
-    lines.push('                            await workpeg.add_rows(found["uuid"], fresh)');
-    lines.push('                            added = added + len(fresh)');
+    lines.push(
+      `${indent}        await workpeg.add_rows(found["uuid"], self.seed_write_payloads(fresh))`,
+    );
+    lines.push(`${indent}        added = added + len(fresh)`);
+    lines.push(`${indent}        has_demo = True`);
   }
   return lines.join('\n');
 }
@@ -194,39 +237,72 @@ export function buildPython(
   for (const alias of TABLE_ALIASES) counts.set(alias, (tables.get(alias) ?? []).length);
 
   const body: string[] = [];
-  body.push('"""Demo seed rows for the Safari OS tables.');
+  body.push('"""Synthetic demo rows for the Safari OS development Peg.');
   body.push('');
   body.push('GENERATED — do not edit. `pnpm gen` rewrites this file from seed-data/data/*.json.');
   body.push('See docs/adr/002-peg-generator-seed-rows.md: data lives in methods that return');
   body.push('literal lists, never in module-level structures.');
   body.push('');
-  body.push(`${SEED_CLASS} is a development/test helper and is not mounted in the Admin UI.`);
-  body.push('Do not load these sample rows into the recruiter-facing Workpeg business.');
+  body.push('Every sample row is synthetic and marked source=seed. Load only into a disposable');
+  body.push('development business; the owner-only loader refuses to mix with non-demo records.');
   body.push('"""');
   body.push(GENERATED_HEADER);
-  body.push('from workpeg.ui import Button, Column, Component, Row, Spinner, State, Text, workpeg');
+  body.push(
+    'from workpeg.ui import Button, Column, Component, Row, Spinner, State, Text, store, workpeg',
+  );
   body.push('');
   body.push(`SEED_VERSION = ${pythonString(SEED_VERSION)}`);
   body.push('');
   body.push('');
   body.push(`class ${SEED_CLASS}(Component):`);
-  body.push('    """Development/test-only sample loader; do not mount in the live Peg."""');
+  body.push('    """Owner-only explicit loader for synthetic development records."""');
   body.push('');
   body.push('    busy = State(False)');
   body.push('    status = State("")');
   body.push('');
+  body.push('    def __init__(self, owner_allowed):');
+  body.push('        self.owner_allowed = owner_allowed');
+  body.push('');
   body.push(emitPlanMethod(counts));
+  body.push('');
+  body.push('    def table_alias(self, table):');
+  body.push('        alias = table.get("alias", "")');
+  body.push('        if alias != "":');
+  body.push('            return alias');
+  body.push('        name = table.get("name", "").lower().replace(" ", "_")');
+  body.push('        if name == "trajets_(fixed_route_prices)":');
+  body.push('            return "trajets"');
+  body.push('        elif name == "permit_types_(rdb)":');
+  body.push('            return "permit_types"');
+  body.push('        else:');
+  body.push('            return name');
   body.push('');
   body.push('    def seed_row_total(self):');
   body.push(
-    `        return 0${TABLE_ALIASES.map((alias) => ` + len(self.seed_rows_${alias}())`).join('')}`,
+    `        return 0${TABLE_ALIASES.map((alias) => ` + len(self.seed_rows_${alias}())`).join('')} + len(self.demo_review_rows())`,
   );
+  body.push('');
+  body.push('    def seed_write_payloads(self, rows):');
+  body.push('        payloads = []');
+  body.push('        position = 1000');
+  body.push('        for row in rows:');
+  body.push('            payloads.append({"data": row, "position": position})');
+  body.push('            position = position + 1000');
+  body.push('        return payloads');
   body.push('');
 
   for (const alias of TABLE_ALIASES) {
     body.push(emitTableMethod(alias, sortedRows(tables.get(alias) ?? [])));
     body.push('');
   }
+
+  body.push('    def demo_review_rows(self):');
+  body.push('        return [');
+  for (const row of DEMO_REVIEW_ROWS) {
+    body.push(`            ${pythonDict(row as unknown as Record<string, unknown>)},`);
+  }
+  body.push('        ]');
+  body.push('');
 
   body.push('    def seed_status_text(self):');
   body.push(
@@ -235,11 +311,15 @@ export function buildPython(
   body.push('');
   body.push('    def build(self):');
   body.push('        return Column(');
+  body.push(
+    '            Text("DEMO DATA — synthetic tourists, trips, suppliers and payments. Development testing only; not real business records.", tone="warning"),',
+  );
   body.push('            Row(');
   body.push('                Button(');
-  body.push('                    "Load demo data",');
+  body.push('                    "Load synthetic demo data",');
   body.push('                    variant="primary",');
   body.push('                    icon="download",');
+  body.push('                    disabled=not self.owner_allowed or self.busy,');
   body.push('                    on_click=self.load_seed_data,');
   body.push('                ),');
   body.push('                Spinner(visible=self.busy),');
@@ -247,35 +327,92 @@ export function buildPython(
   body.push('                align="center",');
   body.push('            ),');
   body.push('            Text(self.seed_status_text(), variant="muted"),');
-  body.push('            Text(self.status, tone="success", visible=self.status != ""),');
+  body.push('            Text(self.status, tone="warning", visible=self.status != ""),');
   body.push('            gap=8,');
   body.push('        )');
   body.push('');
   body.push('    async def load_seed_data(self):');
   body.push('        if self.busy:');
   body.push('            return');
+  body.push('        if not self.owner_allowed:');
+  body.push('            self.status = "Only the configured owner may load demo records."');
+  body.push('            return');
   body.push('        self.busy = True');
   body.push('        self.status = ""');
   body.push('        try:');
-  body.push('            tables = await workpeg.get_tables()');
+  body.push('            tables = await workpeg.get_tables("safari-os")');
   body.push('            added = 0');
   body.push('            missing = 0');
+  body.push('            conflicts = []');
+  body.push('            has_demo = False');
+  body.push('            cached_tables = []');
   body.push('            for plan in self.seed_table_plan():');
   body.push(
-    '                found = next((t for t in tables if t.get("alias", "") == plan["alias"]), None)',
+    '                found = next((t for t in tables if self.table_alias(t) == plan["alias"]), None)',
   );
   body.push('                if found is None:');
   body.push('                    missing = missing + 1');
   body.push('                else:');
   body.push('                    existing = await workpeg.get_rows(found["uuid"], limit=1000)');
+  body.push(
+    '                    cached_tables.append({"alias": plan["alias"], "uuid": found["uuid"], "rows": existing})',
+  );
+  body.push('                    if plan["alias"] != "settings":');
+  body.push(
+    '                        non_demo = [r for r in existing if r["data"].get("source", "") != "seed"]',
+  );
+  body.push('                        if len(non_demo) > 0:');
+  body.push('                            conflicts.append(plan["alias"])');
+  body.push(
+    '                    demo_rows = [r for r in existing if r["data"].get("source", "") == "seed"]',
+  );
+  body.push('                    if len(demo_rows) > 0:');
+  body.push('                        has_demo = True');
+  body.push('            if len(conflicts) > 0:');
+  body.push(
+    '                self.status = "Demo load blocked. Non-demo records already exist in: " + ", ".join(conflicts) + ". Nothing was changed."',
+  );
+  body.push('                self.busy = False');
+  body.push('                return');
+  body.push('            for plan in self.seed_table_plan():');
+  body.push(
+    '                cached = next((t for t in cached_tables if t["alias"] == plan["alias"]), None)',
+  );
+  body.push('                if cached is None:');
+  body.push('                    pass');
+  body.push('                else:');
+  body.push('                    existing = cached["rows"]');
   body.push('                    refs = [r["data"].get("ref", "") for r in existing]');
-  body.push(emitLoadBranches());
+  body.push('                    if plan["alias"] == "settings":');
+  body.push(
+    '                        keys = [r["data"].get("key", "") for r in existing]',
+  );
+  body.push(
+    '                        fresh = [r for r in self.seed_rows_settings() if r["ref"] not in refs and r["key"] not in keys]',
+  );
+  body.push('                        if len(fresh) > 0:');
+  body.push('                            await workpeg.add_rows(cached["uuid"], self.seed_write_payloads(fresh))');
+  body.push('                            added = added + len(fresh)');
+  body.push('                            has_demo = True');
+  body.push('                    elif plan["alias"] == "request_reviews":');
+  body.push(
+    '                        fresh = [r for r in self.demo_review_rows() if r["ref"] not in refs]',
+  );
+  body.push('                        if len(fresh) > 0:');
+  body.push('                            await workpeg.add_rows(cached["uuid"], self.seed_write_payloads(fresh))');
+  body.push('                            added = added + len(fresh)');
+  body.push('                            has_demo = True');
+  body.push('                    else:');
+  body.push('                        found = {"uuid": cached["uuid"]}');
+  body.push(emitLoadBranches('                        '));
+  body.push('            if has_demo:');
+  body.push('                store.demo_data_loaded = True');
   body.push('            if missing > 0:');
   body.push(
-    '                self.status = f"Added {added} rows. {missing} table(s) not created yet: open the Admin page and create the tables first."',
+    '                self.status = f"Added {added} synthetic demo rows; {missing} table(s) are missing. Create the tables in Admin first."',
   );
   body.push('            else:');
-  body.push('                self.status = f"Added {added} demo rows."');
+  body.push('                self.status = f"Added {added} synthetic demo rows. Existing records were preserved."');
   body.push('        except Exception as e:');
   body.push('            self.status = e.message');
   body.push('        self.busy = False');
@@ -295,6 +432,7 @@ const INIT_SOURCE = `"""Generated seed package. Created by seed-data/src/gen-peg
 /** Result of one generation run, so the CLI (and tests) can report without reading the file. */
 export interface GenerateResult {
   readonly path: string;
+  readonly pegUiPath: string;
   readonly content: string;
   readonly changed: boolean;
   readonly rowCount: number;
@@ -320,17 +458,23 @@ export function generateSeedPython(options: { readonly write: boolean }): Genera
   }
   const content = buildPython(rows);
   const existing = existsSync(GENERATED_FILE) ? readFileSync(GENERATED_FILE, 'utf8') : null;
+  const pegUiExisting = existsSync(PEG_UI_SEED_FILE)
+    ? readFileSync(PEG_UI_SEED_FILE, 'utf8')
+    : null;
 
   if (options.write) {
     mkdirSync(GENERATED_DIR, { recursive: true });
     if (!existsSync(GENERATED_INIT)) writeFileSync(GENERATED_INIT, INIT_SOURCE, 'utf8');
     writeFileSync(GENERATED_FILE, content, 'utf8');
+    mkdirSync(dirname(PEG_UI_SEED_FILE), { recursive: true });
+    writeFileSync(PEG_UI_SEED_FILE, content, 'utf8');
   }
 
   return {
     path: GENERATED_FILE,
+    pegUiPath: PEG_UI_SEED_FILE,
     content,
-    changed: existing !== content,
+    changed: existing !== content || pegUiExisting !== content,
     rowCount: report.totalRows,
   };
 }
@@ -343,7 +487,7 @@ function main(): void {
 
   if (check) {
     if (result.changed) {
-      console.error(`${shown} is stale: run \`pnpm gen\` and commit the result.`);
+      console.error(`${shown} or the Peg development loader is stale: run \`pnpm gen\`.`);
       process.exitCode = 1;
       return;
     }
@@ -352,7 +496,7 @@ function main(): void {
   }
 
   console.log(
-    `${result.changed ? 'wrote' : 'unchanged'} ${shown} (${result.rowCount} rows, ${(
+    `${result.changed ? 'wrote' : 'unchanged'} ${shown} and the Peg development loader (${result.rowCount} rows, ${(
       result.content.length / 1024
     ).toFixed(1)} KB)`,
   );

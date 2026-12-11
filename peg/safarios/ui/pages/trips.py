@@ -13,7 +13,7 @@ navigation, and a Peg page may hold only one managed socket anyway.
 from workpeg.ui import ( App, Button, Column, Container, Divider, Expanded,
     Input, Modal, Padding, Row, Select, SizedBox, Spacer, State, Tab, Table,
     TableCell, TableHeader, TableRow, Tabs, Text, TextArea, TextInput, biz_url,
-    clock, dates, navigate, on_table_change, set_title, store, toast, workpeg,
+    clock, dates, navigate, on_table_change, set_title, toast, workpeg,
 )
 
 from components import ( BudgetValue, DateText, EmptyState, ErrorNote,
@@ -90,7 +90,6 @@ class TripsPage(App):
     step_new_guide = State("")
 
     async def on_mount(self):
-        store.page_title = "Trips"
         set_title("Trips")
         await self.load()
 
@@ -105,7 +104,12 @@ class TripsPage(App):
             found = await workpeg.get_tables(NAMESPACE)
             by_alias = {}
             for table in found:
-                by_alias[table.get("alias", "")] = table["uuid"]
+                alias = table.get("name", "").lower().replace(" ", "_")
+                if alias == "trajets_(fixed_route_prices)":
+                    alias = "trajets"
+                elif alias == "permit_types_(rdb)":
+                    alias = "permit_types"
+                by_alias[alias] = table["uuid"]
             self.tables = by_alias
             for alias in [
                 "trips", "trip_steps", "customers", "trajets", "activities",

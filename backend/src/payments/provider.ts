@@ -16,17 +16,25 @@ export type ProviderName = 'simulator' | 'flutterwave' | 'saspay';
 export interface ChargeRequest {
   /** Our `pay_<ULID>`; also the `tx_ref` sent to Flutterwave. */
   readonly paymentRef: string;
-  readonly tripRef: string;
-  readonly invoiceRef: string;
-  /** Amount to charge, in US cents. */
+  /** Stable server-generated provider idempotency key when the provider supports it. */
+  readonly idempotencyKey?: string | undefined;
+  readonly tripRef?: string | undefined;
+  readonly invoiceRef?: string | undefined;
+  /** Amount in the provider currency's minor unit. */
   readonly amountCents: Cents;
   readonly method: PaymentMethod;
-  readonly currency: 'USD';
+  readonly currency: string;
   readonly customer: {
     readonly name: string;
     readonly email: string;
     readonly phone?: string | undefined;
   };
+  /** Provider-supported country hint, used for country-specific Mobile Money. */
+  readonly country?: string | undefined;
+  /** Explicitly constrain the provider-hosted options when its API supports it. */
+  readonly paymentOptions?: string | undefined;
+  /** Safe display text for a standalone pay-in or a trip invoice. */
+  readonly description?: string | undefined;
   /** Where a hosted checkout should send the browser back after success. */
   readonly redirectUrl?: string | undefined;
 }

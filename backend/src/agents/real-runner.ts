@@ -140,6 +140,7 @@ export class RealAgentRunner implements AgentRunner {
       context: this.contextFor(state),
       now: input.now === undefined ? () => nowIso() : () => new Date(input.now()).toISOString(),
       agents: this.deps.agents,
+      ...(input.signal === undefined ? {} : { signal: input.signal }),
     });
 
     const toolCalls = result.toolCalls.map(toRunnerToolCall);

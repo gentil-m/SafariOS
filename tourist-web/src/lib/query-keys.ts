@@ -17,4 +17,17 @@ export const queryKeys = {
   form: (formRef: string) => ['inquiry-form', formRef] as const,
   /** A public form by slug; cached so re-opening a shared link does not refetch instantly. */
   publicForm: (slug: string) => ['public-inquiry-form', slug] as const,
+  offers: ['economics', 'offers'] as const,
+  consent: ['auth', 'consent'] as const,
+  wallet: ['wallet', 'summary'] as const,
+  reports: (tripRef?: string) => ['traveler-reports', tripRef ?? 'all'] as const,
+  operatorTrips: ['operator', 'trips'] as const,
+  operatorTrip: (tripRef: string) => ['operator', 'trip', tripRef] as const,
+  operatorEconomics: ['operator', 'economics'] as const,
+  operatorPools: ['operator', 'wallet', 'pools'] as const,
+  operatorReports: ['operator', 'reports'] as const,
+  operatorPilotMetrics: ['operator', 'pilot-metrics'] as const,
+  operatorPartnerAggregates: ['operator', 'partner-aggregates'] as const,
+  /** Outbound partner payouts (money OUT), scoped to the signed-in account. */
+  payouts: ['payouts'] as const,
 };

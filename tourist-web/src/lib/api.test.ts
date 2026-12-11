@@ -54,7 +54,7 @@ describe('getTrip', () => {
 
     expect(result.title).toBe(view.title);
     // Money stays integer cents all the way through the client: no conversion, no formatting.
-    expect(result.quote?.depositCents).toBe(asCents(176_681));
+    expect(result.quote?.depositCents).toBe(asCents(588_938));
     const [call] = mock.callsTo(`/api/trips/${TRIP_REF}`);
     expect(call?.headers['x-trip-token']).toBe(TRIP_TOKEN);
     resetFetchMock();
@@ -103,6 +103,35 @@ describe('getTrip', () => {
 
     const error = await getTrip(TRIP_REF, TRIP_TOKEN).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(ApiError);
+    expect(isUnreachable(error)).toBe(true);
+    resetFetchMock();
+  });
+
+  it('surfaces a clear service_unavailable error when Wrangler restarts mid-request with plain text 503', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response('Your worker restarted mid-request. Please try sending the request again.', {
+            status: 503,
+            headers: { 'content-type': 'text/plain' },
+          }),
+      ),
+    );
+
+    const error = await requestTrip({
+      customer: { name: 'Sarah Miller', email: 'sarah@example.com' },
+      text: '6 days in Rwanda, gorillas and Lake Kivu, 2 people, $4,000.',
+      pax: 2,
+      budgetUsd: asCents(400_000),
+      channel: 'web',
+    }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({
+      code: 'service_unavailable',
+      status: 503,
+      message: expect.stringContaining('restarted'),
+    });
     expect(isUnreachable(error)).toBe(true);
     resetFetchMock();
   });
@@ -156,7 +185,7 @@ describe('sendTripMessage', () => {
 });
 
 describe('acceptQuote', () => {
-  it('returns the deposit in cents', async () => {
+  it('returns the full invoice total in cents', async () => {
     const response = buildAcceptQuoteResponse();
     installFetchMock([
       {
@@ -170,7 +199,7 @@ describe('acceptQuote', () => {
       quoteRef: 'quo_01M3TC5HZ80000000000000001',
     });
 
-    expect(result.depositUsd).toBe(asCents(176_681));
+    expect(result.depositUsd).toBe(asCents(588_938));
     resetFetchMock();
   });
 });

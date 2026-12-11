@@ -7,7 +7,7 @@ the page that produced the data.
 """
 from workpeg.ui import ( App, Button, Column, Expanded, Icon, Padding, Row,
     State, Text, Wrap, biz_url, dates, navigate, on_table_change, set_title,
-    store, workpeg,
+    workpeg,
 )
 
 from components import ( EmptyState, ErrorNote, HelpNote, LoadingState,
@@ -34,7 +34,6 @@ class DashboardPage(App):
     error = State("")
 
     async def on_mount(self):
-        store.page_title = "Dashboard"
         set_title("Dashboard")
         await self.load()
 
@@ -46,7 +45,12 @@ class DashboardPage(App):
             found = await workpeg.get_tables(NAMESPACE)
             by_alias = {}
             for table in found:
-                by_alias[table.get("alias", "")] = table["uuid"]
+                alias = table.get("name", "").lower().replace(" ", "_")
+                if alias == "trajets_(fixed_route_prices)":
+                    alias = "trajets"
+                elif alias == "permit_types_(rdb)":
+                    alias = "permit_types"
+                by_alias[alias] = table["uuid"]
             self.tables = by_alias
             for alias in [
                 "payments", "invoices", "trips", "vehicles", "incidents",

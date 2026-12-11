@@ -1,46 +1,35 @@
 /**
- * The 5-minute demo path, as one test (§16 of prompt.md, left half).
+ * The Premium payment path, as one test.
  *
- * request → itinerary + quote → adjust → accept → pay → MyTrip → an incident arrives live
+ * request → quote → accept → full payment → travel preparation opens
  *
  * It runs the real route table and the real providers, with `fetch` mocked by one stateful fake
- * backend and the WebSocket deliberately unavailable so the polling fallback carries the live
- * update. If this test passes, the demo half the tourist sees is wired end to end.
+ * backend and the WebSocket deliberately unavailable. Supplier reservations remain unconfirmed
+ * after payment; this flow verifies that only preparation opens.
  */
 
-import { asCents, type QuoteView, type TripIncidentView, type TripStatus } from '@safarios/shared';
-import { screen, within } from '@testing-library/react';
+import { asCents, type QuoteView, type TripStatus } from '@safarios/shared';
+import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Route, Routes } from 'react-router';
 import { describe, expect, it } from 'vitest';
 import { AppShell } from '../components/app-shell';
-import { TripPage } from '../pages/trip';
+import { DepositPage } from '../pages/deposit';
 import { HomePage } from '../pages/home';
-import { MyTripPage } from '../pages/my-trip';
-import { PayPage } from '../pages/pay';
 import { QuotePage } from '../pages/quote';
+import { TripPage } from '../pages/trip';
 import {
   buildAcceptQuoteResponse,
-  buildAgentLogsResponse,
-  buildAssistantAnswer,
   buildCreatePaymentResponse,
   buildQuoteView,
-  buildTodayProgramme,
   buildTripRequestResponse,
   buildTripView,
   installFetchMock,
+  PAYMENT_REF,
   resetFetchMock,
   TRIP_REF,
 } from '../test/fixtures';
 import { renderWithProviders } from '../test/render';
-
-const delayIncident: TripIncidentView = {
-  incidentRef: 'inc_01M3TC5HZ80000000000000001',
-  type: 'flight_delay',
-  status: 'open',
-  summary: 'Flight QR 1385 is 4 hours late. Pick-up moved to 15:20; Alice Mukamana drives instead.',
-  openedAt: '2026-11-17T09:05:00.000Z',
-};
 
 /** Where the scripted demo has got to. */
 interface DemoState {
@@ -48,8 +37,6 @@ interface DemoState {
   adjusted: boolean;
   accepted: boolean;
   paid: boolean;
-  incident: boolean;
-  polls: number;
 }
 
 /**
@@ -58,7 +45,7 @@ interface DemoState {
  */
 /** The trip status the demo backend reports at each step, in one readable mapping. */
 function statusFor(state: DemoState): TripStatus {
-  if (state.paid) return 'confirmed';
+  if (state.paid) return 'accepted';
   if (state.accepted) return 'accepted';
   if (state.adjusted || state.created) return 'quoted';
   return 'draft';
@@ -71,7 +58,7 @@ function quoteFor(state: DemoState): QuoteView | null {
   return buildQuoteView({
     version: 2,
     totalCents: asCents(512_000),
-    depositCents: asCents(153_600),
+    depositCents: asCents(512_000),
     status: state.accepted || state.paid ? 'accepted' : 'sent',
   });
 }
@@ -82,28 +69,20 @@ function createDemoBackend() {
     adjusted: true,
     accepted: false,
     paid: false,
-    incident: false,
-    polls: 0,
   };
 
   const trip = () =>
     buildTripView({
       status: statusFor(state),
+      workflowStatus: state.paid
+        ? 'awaiting_supplier_confirmation'
+        : state.accepted
+          ? 'accepted'
+          : 'awaiting_operator_review',
       quote: quoteFor(state),
-      incidents: state.incident ? [delayIncident] : [],
     });
 
   const routes = [
-    {
-      method: 'GET' as const,
-      path: '/api/agent-logs',
-      respond: () => {
-        state.polls += 1;
-        // The demo's plot twist lands on the first poll after the payment.
-        if (state.paid && state.polls >= 2) state.incident = true;
-        return { json: buildAgentLogsResponse() };
-      },
-    },
     {
       method: 'POST' as const,
       path: '/api/trips/request',
@@ -113,11 +92,6 @@ function createDemoBackend() {
       },
     },
     { method: 'GET' as const, path: `/api/trips/${TRIP_REF}`, respond: () => ({ json: trip() }) },
-    {
-      method: 'GET' as const,
-      path: `/api/trips/${TRIP_REF}/today`,
-      respond: () => ({ json: buildTodayProgramme() }),
-    },
     {
       method: 'POST' as const,
       path: `/api/trips/${TRIP_REF}/messages`,
@@ -131,22 +105,30 @@ function createDemoBackend() {
       path: `/api/trips/${TRIP_REF}/quote/accept`,
       respond: () => {
         state.accepted = true;
-        return { json: buildAcceptQuoteResponse(153_600) };
+        return { json: buildAcceptQuoteResponse(512_000) };
       },
     },
     {
       method: 'POST' as const,
       path: `/api/trips/${TRIP_REF}/payments`,
       respond: () => {
-        // The simulator confirms immediately for the test: the settled state is a data change.
+        // Full payment opens preparation; suppliers are confirmed separately.
         state.paid = true;
-        return { status: 201, json: buildCreatePaymentResponse({ amountCents: 153_600 as never }) };
+        return {
+          status: 201,
+          json: buildCreatePaymentResponse({ amountCents: 512_000 as never }),
+        };
       },
     },
     {
-      method: 'POST' as const,
-      path: `/api/trips/${TRIP_REF}/assistant`,
-      respond: () => ({ json: buildAssistantAnswer() }),
+      method: 'GET' as const,
+      path: `/api/trips/${TRIP_REF}/payments/${PAYMENT_REF}`,
+      respond: () => ({
+        json: buildCreatePaymentResponse({
+          status: state.paid ? 'succeeded' : 'pending',
+          amountCents: 512_000 as never,
+        }),
+      }),
     },
   ];
 
@@ -160,15 +142,14 @@ function DemoApp() {
         <Route index element={<HomePage />} />
         <Route path="trip" element={<TripPage />} />
         <Route path="quote" element={<QuotePage />} />
-        <Route path="pay" element={<PayPage />} />
-        <Route path="live" element={<MyTripPage />} />
+        <Route path="deposit" element={<DepositPage />} />
       </Route>
     </Routes>
   );
 }
 
-describe('the 5-minute demo path', () => {
-  it('goes quote → accept → pay → live incident', async () => {
+describe('the Premium demo path', () => {
+  it('goes quote → accept → full payment → preparation open', async () => {
     const backend = createDemoBackend();
     installFetchMock(backend.routes);
     const user = userEvent.setup();
@@ -178,40 +159,17 @@ describe('the 5-minute demo path', () => {
 
     const accept = await screen.findByRole('button', { name: 'Accept this quote' });
     await user.click(accept);
-    expect(await screen.findByText('Quote accepted')).toBeInTheDocument();
+    expect(await screen.findByText('Premium quote accepted')).toBeInTheDocument();
 
-    /* 2:00–2:45 — she pays the deposit (simulator). --------------------- */
-    await user.click(screen.getByRole('link', { name: 'Pay the deposit' }));
+    /* 2:00–2:45 — she pays the full trip total (simulator). ------------- */
+    await user.click(screen.getByRole('link', { name: 'Pay the full amount' }));
     await user.type(await screen.findByLabelText('Mobile Money number'), '+250788000000');
-    await user.click(screen.getByRole('button', { name: 'Pay $1,536.00' }));
+    await user.click(screen.getByRole('button', { name: 'Pay $5,120.00' }));
 
     expect(
-      await screen.findByText('Deposit received — your trip is confirmed'),
+      await screen.findByText('Full payment received — preparation is open'),
     ).toBeInTheDocument();
-
-    /* 2:45–3:45 — My Trip, where the plot twist must land. -------------- */
-    await user.click(screen.getByRole('button', { name: 'Open my trip' }));
-
-    // Today's programme and the driver are on screen…
-    expect(await screen.findByText('Today’s programme')).toBeInTheDocument();
-    expect(screen.getByText('Eric Habimana')).toBeInTheDocument();
-
-    // …then the delay appears without a reload, carried by the polling fallback. The fallback
-    // ticks every 2 s, so this waits longer than the default assertion timeout on purpose.
-    const alerts = await screen.findByRole('region', { name: 'Alerts' }, { timeout: 5000 });
-    expect(
-      await within(alerts).findByText('Flight delay — we are on it', undefined, {
-        timeout: 12_000,
-      }),
-    ).toBeInTheDocument();
-    expect(within(alerts).getByText(/Pick-up moved to 15:20/)).toBeInTheDocument();
-
-    /* 3:45 — she asks the assistant what it means for her. -------------- */
-    await user.type(screen.getByLabelText('Your question'), 'What time is the pick-up now?');
-    await user.click(screen.getByRole('button', { name: 'Ask' }));
-    expect(
-      await screen.findByText('Your pick-up is at 07:00 from the lodge lobby.'),
-    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Open Current Travel' })).toBeInTheDocument();
 
     resetFetchMock();
   }, 30_000);

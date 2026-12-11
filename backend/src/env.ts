@@ -26,13 +26,30 @@ export interface Env {
   VERSION?: string;
   /** `local-seed` (demo without a Peg) or `workpeg` (Tables are the source of truth). */
   DATA_MODE?: string;
-  /** `true` enables the simulator endpoints and the demo shortcuts. */
+  /** `development`, `test`, or `production`. In production DEMO_MODE never bypasses auth. */
+  ENVIRONMENT?: string;
+  /** `true` enables the simulator endpoints and the demo shortcuts in non-production envs. */
   DEMO_MODE?: string;
+  /** Comma-separated Google-authenticated operator admin allowlist. */
+  OPERATOR_ADMIN_EMAILS?: string;
   /** `simulator`, `flutterwave` or `saspay`. */
   PAYMENT_PROVIDER?: string;
+  /**
+   * `true` enables outbound partner payouts. Off by default: payouts move real money and SasPay
+   * live payouts require a whitelisted fixed egress IP.
+   */
+  PAYOUTS_ENABLED?: string;
+  /** Explicitly selects `sandbox` or `live`; unset/invalid fails closed. */
+  PAYOUTS_MODE?: string;
+  /** Fixed outbound IP provisioned for live payouts, when applicable. */
+  PAYOUTS_FIXED_EGRESS_IP?: string;
+  /** Explicit operator confirmation that SasPay has allowlisted the fixed egress IP. */
+  PAYOUTS_SASPAY_IP_WHITELISTED?: string;
   /** Comma-separated list of allowed browser origins. */
   ALLOWED_ORIGINS?: string;
   WORKPEG_INBOUND_URL?: string;
+  /** Comma-separated Workpeg business UUIDs whose request-review hooks may enqueue mail. */
+  WORKPEG_BUSINESS_IDS?: string;
   /** Signing secret for Workpeg permission webhooks (platform-provided once). */
   WORKPEG_PERMISSION_SECRET?: string;
   /** 32-byte hex key for encrypting Workpeg inbound keys before persisting in KV. */
@@ -45,12 +62,18 @@ export interface Env {
   PUBLIC_ROOT_DOMAIN?: string;
   /** Comma-separated Google-authenticated admin email allowlist for assistant review. */
   ASSISTANT_ADMIN_EMAILS?: string;
+  /** Automatically approve assistants after a valid identity document is stored. */
+  ASSISTANT_AUTO_APPROVE?: string;
   /** Private R2 bucket for sensitive assistant identity documents; no public URLs are issued. */
   IDENTITY_DOCS?: R2Bucket;
+  /** Private R2 bucket for blog images; served through a public Worker route by opaque media ref. */
+  BLOG_MEDIA?: R2Bucket;
   /** Optional Geoapify API key; kept server-side for tourist-site search only. */
   GEOAPIFY_API_KEY?: string;
   /** `test` or `production`; production must be enabled explicitly. */
   AMADEUS_ENVIRONMENT?: string;
+  /** `sandbox` or `production`; defaults to Booking.com's live Demand API. */
+  BOOKING_DEMAND_ENVIRONMENT?: string;
 
   /* Agent runner (prompt.md §4, §10.1) ------------------------------------ */
   /** `real` (the agents in `agents/`) or `stub` (the deterministic Phase-1 runner). */
@@ -87,6 +110,12 @@ export interface Env {
   FLW_WEBHOOK_HASH?: string;
   /** SasPay secret key (sk_test_... in development, sk_live_... in production). */
   SASPAY_API_KEY?: string;
+  /** SasPay webhook signing secret (X-Webhook-Signature HMAC-SHA256). */
+  SASPAY_WEBHOOK_SECRET?: string;
+  /** Optional Booking.com Demand API bearer token; never expose to the browser. */
+  BOOKING_DEMAND_API_TOKEN?: string;
+  /** Booking.com affiliate ID sent in the backend-only X-Affiliate-Id header. */
+  BOOKING_AFFILIATE_ID?: string;
 
   /* Tourist auth (D1 + JWT + SMTP) ---------------------------------------- */
   AUTH_DB: D1Database;
@@ -139,20 +168,32 @@ export type AgentRunnerName = 'real' | 'stub';
 /** Typed, defaulted view of the bindings. */
 export interface Config {
   readonly version: string;
+  readonly environment: string;
+  readonly isProduction: boolean;
   readonly dataMode: DataMode;
   readonly demoMode: boolean;
   readonly paymentProvider: PaymentProviderName;
+  /** Outbound payouts are off unless explicitly enabled; see `PayoutService.gatewayStatus()`. */
+  readonly payoutsEnabled: boolean;
+  /** An explicit provider mode is required so test keys cannot be used in a live deployment. */
+  readonly payoutsMode: 'sandbox' | 'live' | null;
+  readonly payoutsFixedEgressIp: string | null;
+  readonly payoutsSasPayIpWhitelisted: boolean;
   readonly allowedOrigins: readonly string[];
   readonly workpegInboundUrl: string;
+  readonly workpegBusinessIds: readonly string[];
   readonly publicBaseUrl: string | null;
   readonly publicRootDomain: string | null;
   readonly assistantAdminEmails: readonly string[];
+  readonly operatorAdminEmails: readonly string[];
+  readonly assistantAutoApprove: boolean;
   readonly publicAppOrigin: string | null;
   readonly geoapifyApiKey: string | null;
   readonly syncToken: string | null;
   readonly flutterwave: FlutterwaveConfig | null;
   readonly saspay: SasPayConfig | null;
   readonly amadeus: AmadeusConfig | null;
+  readonly bookingDemand: BookingDemandConfig | null;
   /* Agent runner ---------------------------------------------------------- */
   readonly agentRunner: AgentRunnerName;
   /** `null` when no Bedrock credentials or model are configured: deterministic path only. */
@@ -182,12 +223,19 @@ export interface FlutterwaveConfig {
 
 export interface SasPayConfig {
   readonly apiKey: string;
+  readonly webhookSecret?: string | null;
 }
 
 export interface AmadeusConfig {
   readonly clientId: string;
   readonly clientSecret: string;
   readonly environment: 'test' | 'production';
+}
+
+export interface BookingDemandConfig {
+  readonly apiToken: string;
+  readonly affiliateId: string;
+  readonly environment: 'sandbox' | 'production';
 }
 
 export const DEFAULT_WORKPEG_INBOUND_URL = 'https://api.workpeg.com/v1/inbound/rows/';
@@ -226,12 +274,22 @@ function parsePaymentProvider(value: string | undefined): PaymentProviderName {
   return 'simulator';
 }
 
+function parsePayoutsMode(value: string | undefined): 'sandbox' | 'live' | null {
+  const mode = value?.trim().toLowerCase();
+  return mode === 'sandbox' || mode === 'live' ? mode : null;
+}
+
 function parseOrigins(value: string | undefined): readonly string[] {
   if (value === undefined) return [];
   return value
     .split(',')
     .map((origin) => origin.trim())
     .filter((origin) => origin !== '');
+}
+
+function parseWorkpegBusinessIds(value: string | undefined): readonly string[] {
+  if (value === undefined) return [];
+  return [...new Set(value.split(',').map((id) => id.trim()).filter((id) => id !== ''))];
 }
 
 function nonEmpty(value: string | undefined): string | null {
@@ -285,6 +343,21 @@ function readLlmConfig(env: Env): { config: LlmConfig | null; issue: string | nu
   };
 }
 
+function readBookingDemandConfig(env: Env): BookingDemandConfig | null {
+  const apiToken = nonEmpty(env.BOOKING_DEMAND_API_TOKEN);
+  const affiliateIdRaw = nonEmpty(env.BOOKING_AFFILIATE_ID);
+  if (apiToken === null || affiliateIdRaw === null) return null;
+
+  const affiliateId = Number(affiliateIdRaw);
+  if (!Number.isSafeInteger(affiliateId) || affiliateId < 0) return null;
+  return {
+    apiToken,
+    affiliateId: String(affiliateId),
+    environment:
+      env.BOOKING_DEMAND_ENVIRONMENT?.trim().toLowerCase() === 'sandbox' ? 'sandbox' : 'production',
+  };
+}
+
 /** Decodes the bindings into `Config`. Never throws: a missing secret yields `null`. */
 export function readConfig(env: Env): Config {
   const llm = readLlmConfig(env);
@@ -293,19 +366,38 @@ export function readConfig(env: Env): Config {
   const saspayApiKey = nonEmpty(env.SASPAY_API_KEY);
   const amadeusClientId = nonEmpty(env.AMADEUS_CLIENT_ID);
   const amadeusClientSecret = nonEmpty(env.AMADEUS_CLIENT_SECRET);
+  // Unknown is safer than silently treating a production deployment as development. Local
+  // Wrangler configuration declares `development` explicitly.
+  const environment = nonEmpty(env.ENVIRONMENT)?.toLowerCase() ?? 'unknown';
+  const isProduction = environment === 'production' || environment === 'prod';
+  const assistantAdmins = (env.ASSISTANT_ADMIN_EMAILS ?? '')
+    .split(',')
+    .map((email) => email.trim().toLowerCase())
+    .filter((email) => email !== '');
+  const operatorAdmins = (env.OPERATOR_ADMIN_EMAILS ?? '')
+    .split(',')
+    .map((email) => email.trim().toLowerCase())
+    .filter((email) => email !== '');
+
   return {
     version: nonEmpty(env.VERSION) ?? '0.1.0',
+    environment,
+    isProduction,
     dataMode: parseDataMode(env.DATA_MODE),
-    demoMode: parseBoolean(env.DEMO_MODE, false),
+    demoMode: !isProduction && parseBoolean(env.DEMO_MODE, false),
     paymentProvider: parsePaymentProvider(env.PAYMENT_PROVIDER),
+    payoutsEnabled: parseBoolean(env.PAYOUTS_ENABLED, false),
+    payoutsMode: parsePayoutsMode(env.PAYOUTS_MODE),
+    payoutsFixedEgressIp: nonEmpty(env.PAYOUTS_FIXED_EGRESS_IP),
+    payoutsSasPayIpWhitelisted: parseBoolean(env.PAYOUTS_SASPAY_IP_WHITELISTED, false),
     allowedOrigins: parseOrigins(env.ALLOWED_ORIGINS),
     workpegInboundUrl: nonEmpty(env.WORKPEG_INBOUND_URL) ?? DEFAULT_WORKPEG_INBOUND_URL,
+    workpegBusinessIds: parseWorkpegBusinessIds(env.WORKPEG_BUSINESS_IDS),
     publicBaseUrl: nonEmpty(env.PUBLIC_BASE_URL),
     publicRootDomain: nonEmpty(env.PUBLIC_ROOT_DOMAIN)?.toLowerCase().replace(/\.$/, '') ?? null,
-    assistantAdminEmails: (env.ASSISTANT_ADMIN_EMAILS ?? '')
-      .split(',')
-      .map((email) => email.trim().toLowerCase())
-      .filter((email) => email !== ''),
+    assistantAdminEmails: assistantAdmins,
+    operatorAdminEmails: [...new Set([...operatorAdmins, ...assistantAdmins])],
+    assistantAutoApprove: parseBoolean(env.ASSISTANT_AUTO_APPROVE, true),
     publicAppOrigin: nonEmpty(env.PUBLIC_APP_ORIGIN),
     geoapifyApiKey: nonEmpty(env.GEOAPIFY_API_KEY),
     syncToken: nonEmpty(env.SYNC_TOKEN),
@@ -317,7 +409,13 @@ export function readConfig(env: Env): Config {
             webhookHash: flutterwaveHash,
           }
         : null,
-    saspay: saspayApiKey === null ? null : { apiKey: saspayApiKey },
+    saspay:
+      saspayApiKey === null
+        ? null
+        : {
+            apiKey: saspayApiKey,
+            webhookSecret: nonEmpty(env.SASPAY_WEBHOOK_SECRET),
+          },
     amadeus:
       amadeusClientId !== null && amadeusClientSecret !== null
         ? {
@@ -329,6 +427,7 @@ export function readConfig(env: Env): Config {
                 : 'test',
           }
         : null,
+    bookingDemand: readBookingDemandConfig(env),
     agentRunner: parseAgentRunner(env.AGENT_RUNNER),
     llm: llm.config,
     llmConfigurationIssue: llm.issue,

@@ -20,25 +20,23 @@ import {
 } from '@safarios/shared';
 import { Hono } from 'hono';
 import type { AppEnv } from '../app-env';
+import { ApiError } from '../lib/errors';
 import { INTERNAL_ORIGIN } from '../lib/http';
 import { nowIso } from '../lib/time';
-import { requireSimulatorAccess } from '../middleware/auth';
+import { hasSyncToken, readTripToken, requireSimulatorAccess } from '../middleware/auth';
 import { validationHook } from './validation';
 
 export const simulatorRoutes = new Hono<AppEnv>();
 
-/**
- * Ceiling on the orchestrator instances one reset opens.
- *
- * The orchestrator is keyed per trip (`idFromName(tripRef)`), so "reset everything" means one
- * Durable Object call per trip: the seed's eight are the real case, and the cap keeps a corrupt
- * replica from turning one reset request into hundreds of remote calls.
- */
 const MAX_RESET_INSTANCES = 200;
 
 simulatorRoutes.use('*', async (c, next) => {
   const { config } = c.var.services;
-  requireSimulatorAccess(c.req.raw, { syncToken: config.syncToken, demoMode: config.demoMode });
+  requireSimulatorAccess(c.req.raw, {
+    syncToken: config.syncToken,
+    demoMode: config.demoMode,
+    isProduction: config.isProduction,
+  });
   await next();
 });
 
@@ -100,7 +98,10 @@ simulatorRoutes.post(
 
 export const logRoutes = new Hono<AppEnv>();
 
-/** `GET /api/agent-logs?since=&tripRef=&runId=` — the live view reads the replica (§10.2). */
+/**
+ * `GET /api/agent-logs?since=&tripRef=&runId=` — protected operational log feed.
+ * Accepts `SYNC_TOKEN` (Workpeg), an operator JWT, or a trip-scoped `tripToken` / authenticated owner.
+ */
 logRoutes.get(
   '/agent-logs',
   zValidator('query', agentLogsQuerySchema, validationHook),
@@ -108,6 +109,30 @@ logRoutes.get(
     const services = c.var.services;
     await services.replica.ensureSeed();
     const query = c.req.valid('query');
+
+    const isSyncOrOperator =
+      hasSyncToken(c.req.raw, services.config.syncToken) ||
+      (await services.operatorAuth.tryAuthenticate(c.req.raw)) !== null;
+
+    if (!isSyncOrOperator) {
+      if (query.tripRef === undefined) {
+        throw ApiError.unauthorized(
+          'Agent logs require an operator session, SYNC_TOKEN, or a trip-scoped token.',
+        );
+      }
+      const tripToken = readTripToken(c.req.raw, new URL(c.req.url));
+      if (tripToken !== null) {
+        await services.trips.requireTrip(query.tripRef, tripToken);
+      } else {
+        const accountRef = await services.auth.authenticate(c.req.raw);
+        const account = await services.auth.me(accountRef);
+        const owned = await services.trips.listRequestsForAccount(accountRef, account.email);
+        if (!owned.some((t) => t.tripRef === query.tripRef)) {
+          throw ApiError.forbidden('You do not have access to logs for this trip.');
+        }
+      }
+    }
+
     const result = await services.agentLogs.list({
       since: query.since,
       tripRef: query.tripRef,
@@ -137,6 +162,7 @@ logRoutes.get('/agent-usage', async (c) => {
   requireSimulatorAccess(c.req.raw, {
     syncToken: services.config.syncToken,
     demoMode: services.config.demoMode,
+    isProduction: services.config.isProduction,
   });
   const tripRef = c.req.query('tripRef') ?? null;
   const stub = services.orchestrator.stubFor(tripRef);
@@ -162,6 +188,7 @@ logRoutes.post('/orchestrator-run', async (c) => {
   requireSimulatorAccess(c.req.raw, {
     syncToken: services.config.syncToken,
     demoMode: services.config.demoMode,
+    isProduction: services.config.isProduction,
   });
   const tripRef = c.req.query('tripRef') ?? null;
   const payload = (await c.req.json()) as { runId?: unknown };
@@ -183,6 +210,7 @@ logRoutes.get('/orchestrator-runs', async (c) => {
   requireSimulatorAccess(c.req.raw, {
     syncToken: services.config.syncToken,
     demoMode: services.config.demoMode,
+    isProduction: services.config.isProduction,
   });
   const tripRef = c.req.query('tripRef') ?? null;
   return c.json({ runs: await services.orchestrator.listRuns(tripRef) });
@@ -207,6 +235,7 @@ logRoutes.post('/orchestrator-reset', async (c) => {
   requireSimulatorAccess(c.req.raw, {
     syncToken: services.config.syncToken,
     demoMode: services.config.demoMode,
+    isProduction: services.config.isProduction,
   });
   const body = (await c.req.json().catch(() => ({}))) as { tripRefs?: unknown };
   const extra = Array.isArray(body.tripRefs)

@@ -8,7 +8,7 @@ generates a `cus_` ref of our own so every link keeps addressing by ref.
 from workpeg.ui import ( App, Button, Column, Divider, Expanded, Icon, Input,
     Modal, Padding, Row, Spacer, State, Tab, Table, TableCell, TableHeader,
     TableRow, Tabs, Text, TextInput, biz_url, navigate, on_table_change,
-    set_title, store, workpeg,
+    set_title, workpeg,
 )
 
 from components import ( EmptyState, ErrorNote, FieldLine, LoadingState,
@@ -47,7 +47,6 @@ class CustomersPage(App):
     adding = State(False)
 
     async def on_mount(self):
-        store.page_title = "Customers"
         set_title("Customers")
         await self.load()
 
@@ -59,7 +58,12 @@ class CustomersPage(App):
             found = await workpeg.get_tables(NAMESPACE)
             by_alias = {}
             for table in found:
-                by_alias[table.get("alias", "")] = table["uuid"]
+                alias = table.get("name", "").lower().replace(" ", "_")
+                if alias == "trajets_(fixed_route_prices)":
+                    alias = "trajets"
+                elif alias == "permit_types_(rdb)":
+                    alias = "permit_types"
+                by_alias[alias] = table["uuid"]
             self.tables = by_alias
             for alias in ["customers", "trips", "quotes", "invoices"]:
                 uuid = by_alias.get(alias, "")

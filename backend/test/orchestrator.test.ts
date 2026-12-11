@@ -191,11 +191,11 @@ describe('the step machine', () => {
     });
     await drainAlarms();
 
-    // The log is written by the DO into the replica; read it back through the public route.
-    const { apiJson } = await import('./helpers');
+    // The log is written by the DO into the replica; read it back through the protected operator log route.
+    const { apiJson, syncHeaders } = await import('./helpers');
     const logs = await apiJson<{
       logs: { runId: string; tool: string; agent: string; status: string; durationMs: number }[];
-    }>(`/api/agent-logs?runId=${runId}`);
+    }>(`/api/agent-logs?runId=${runId}`, { headers: syncHeaders() });
     expect(logs.status).toBe(200);
     expect(logs.body.logs.length).toBeGreaterThanOrEqual(1);
     expect(logs.body.logs.every((log) => log.runId === runId)).toBe(true);
@@ -207,9 +207,10 @@ describe('the step machine', () => {
     const { runId } = await startRun({ trigger: 'trip.message', eventId: 'evt-logs-2' });
     await drainAlarms();
 
-    const { apiJson } = await import('./helpers');
+    const { apiJson, syncHeaders } = await import('./helpers');
     const logs = await apiJson<{ logs: { runId: string; tripRef: string | null }[] }>(
       `/api/agent-logs?runId=${runId}`,
+      { headers: syncHeaders() },
     );
     expect(logs.body.logs.length).toBeGreaterThanOrEqual(1);
     for (const log of logs.body.logs) expect(log.tripRef).toBe(TRIP_REF);

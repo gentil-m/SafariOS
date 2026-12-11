@@ -19,14 +19,28 @@ import {
   type AcceptQuoteResponse,
   type AgentLogsQuery,
   type AgentLogsResponse,
+  type AnalyticsConsent,
   type ApiErrorCode,
+  type ApproveSimulateTripResponse,
   type AssistantAnswerResponse,
+  type AuthUser,
   acceptQuoteResponseSchema,
   agentLogsResponseSchema,
+  analyticsConsentSchema,
   apiErrorSchema,
+  approveSimulateTripResponseSchema,
   assistantAnswerResponseSchema,
+  authUserSchema,
+  type BookingAccommodationSearchRequest,
+  type BookingAccommodationSearchResponse,
+  bookingAccommodationSearchResponseSchema,
+  type CreateClarificationBody,
   type CreatePaymentBody,
+  type CreatePaymentIntentBody,
   type CreatePaymentResponse,
+  type CreatePayoutBody,
+  type CreateTravelerReportBody,
+  type CreateWalletTopUpBody,
   createPaymentResponseSchema,
   type DiscoverRequest,
   type DiscoverResponse,
@@ -35,29 +49,52 @@ import {
   markNotificationReadResponseSchema,
   type NotificationsResponse,
   notificationsResponseSchema,
+  type OffersOverviewResponse,
+  type OfferTier,
+  offersOverviewResponseSchema,
+  type PaymentIntentResponse,
+  type PayoutListResponse,
+  type PayoutStatusResponse,
+  type ProposalQuotesRequest,
+  type ProposalQuotesResponse,
+  paymentIntentResponseSchema,
+  payoutListResponseSchema,
+  payoutStatusResponseSchema,
+  proposalQuotesResponseSchema,
+  type SpendWalletCreditBody,
   type TodayProgramme,
   type TouristSitesSearchRequest,
   type TouristSitesSearchResponse,
+  type TravelerReportView,
   type TravelReadinessRequest,
   type TravelReadinessResponse,
+  type TripClarification,
   type TripMessageResponse,
   type TripRequestBody,
   type TripRequestResponse,
   type TripRequestsResponse,
   type TripView,
+  type TripWorkflowStatus,
   todayProgrammeSchema,
   touristSitesSearchResponseSchema,
+  travelerReportViewSchema,
   travelReadinessResponseSchema,
+  tripClarificationSchema,
   tripMessageResponseSchema,
   tripRequestResponseSchema,
   tripRequestsResponseSchema,
   tripViewSchema,
+  tripWorkflowStatusSchema,
+  type UpdateAnalyticsConsentBody,
   type VoiceLanguage,
   type VoiceSessionResponse,
   type VoiceStatusResponse,
   voiceSessionResponseSchema,
   voiceStatusResponseSchema,
+  type WalletSummaryResponse,
+  walletSummaryResponseSchema,
 } from '@safarios/shared';
+import { z } from 'zod';
 import { loadAuthToken } from './auth-session';
 import { API_BASE_URL } from './config';
 import { markReachable, markUnreachable } from './connection';
@@ -111,7 +148,12 @@ export function isAccessError(error: unknown): boolean {
 
 /** True when we could not reach the backend at all — the "keep the previous data" case. */
 export function isUnreachable(error: unknown): boolean {
-  return isApiError(error) && (error.code === 'network_error' || error.code === 'internal_error');
+  return (
+    isApiError(error) &&
+    (error.code === 'network_error' ||
+      error.code === 'internal_error' ||
+      error.code === 'service_unavailable')
+  );
 }
 
 /* ------------------------------------------------------------------------- */
@@ -127,6 +169,8 @@ interface RequestOptions {
   bearerToken?: string;
   body?: unknown;
   signal?: AbortSignal;
+  cache?: RequestCache;
+  idempotencyKey?: string;
 }
 
 function buildUrl(path: string): string {
@@ -138,9 +182,15 @@ function buildUrl(path: string): string {
  * envelope: an HTML page from a proxy becomes a plain message, never a parse crash.
  */
 async function toApiError(response: Response): Promise<ApiError> {
+  let rawText = '';
   let payload: unknown = null;
   try {
-    payload = await response.json();
+    if (typeof response.text === 'function') {
+      rawText = await response.text();
+      payload = rawText === '' ? null : (JSON.parse(rawText) as unknown);
+    } else {
+      payload = await response.json();
+    }
   } catch {
     payload = null;
   }
@@ -150,6 +200,16 @@ async function toApiError(response: Response): Promise<ApiError> {
       status: response.status,
       details: parsed.data.error.details,
     });
+  }
+  if (response.status === 503) {
+    const restarted = /restarted mid-request/i.test(rawText);
+    return new ApiError(
+      'service_unavailable',
+      restarted
+        ? 'The backend server restarted while processing your request (HTTP 503). Wait a moment and try again.'
+        : 'The server is temporarily unavailable (HTTP 503). Please try again.',
+      { status: response.status, details: payload ?? (rawText === '' ? null : rawText) },
+    );
   }
   return new ApiError(
     response.status >= 500 ? 'internal_error' : 'invalid_response',
@@ -169,6 +229,9 @@ export async function request<T>(
   const headers: Record<string, string> = { accept: 'application/json' };
   if (options.body !== undefined) headers['content-type'] = 'application/json';
   if (options.tripToken !== undefined) headers['x-trip-token'] = options.tripToken;
+  if (options.idempotencyKey !== undefined) {
+    headers['idempotency-key'] = options.idempotencyKey;
+  }
   const authToken = options.bearerToken ?? loadAuthToken();
   if (authToken !== null && authToken !== '') {
     headers['authorization'] = `Bearer ${authToken}`;
@@ -181,6 +244,7 @@ export async function request<T>(
       headers,
       ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
       ...(options.signal === undefined ? {} : { signal: options.signal }),
+      ...(options.cache === undefined ? {} : { cache: options.cache }),
     });
   } catch (cause) {
     // AbortError is a caller decision (unmount, new request), not a network failure.
@@ -250,6 +314,22 @@ export function searchTravelReadiness(
   );
 }
 
+/** `POST /api/trips/proposal-quotes` → AI 3-tier quotes (+10% contingency), Free/Premium totals, and highlights. */
+export function fetchProposalQuotes(
+  body: ProposalQuotesRequest,
+  signal?: AbortSignal,
+): Promise<ProposalQuotesResponse> {
+  return request(
+    {
+      method: 'POST',
+      path: '/api/trips/proposal-quotes',
+      body,
+      ...(signal === undefined ? {} : { signal }),
+    },
+    proposalQuotesResponseSchema,
+  );
+}
+
 /** `POST /api/trips/discover` → Bedrock-led place resolution and sourced Commons photos. */
 export function discoverTripPlace(
   body: DiscoverRequest,
@@ -279,6 +359,23 @@ export function searchTouristSites(
       ...(signal === undefined ? {} : { signal }),
     },
     touristSitesSearchResponseSchema,
+  );
+}
+
+/** `POST /api/accommodations/search` → fresh Booking.com rates; redirects only, no booking. */
+export function searchBookingAccommodations(
+  body: BookingAccommodationSearchRequest,
+  signal?: AbortSignal,
+): Promise<BookingAccommodationSearchResponse> {
+  return request(
+    {
+      method: 'POST',
+      path: '/api/accommodations/search',
+      body,
+      cache: 'no-store',
+      ...(signal === undefined ? {} : { signal }),
+    },
+    bookingAccommodationSearchResponseSchema,
   );
 }
 
@@ -312,6 +409,18 @@ export function getTripRequests(signal?: AbortSignal): Promise<TripRequestsRespo
   return request(
     { method: 'GET', path: '/api/trips/requests', ...(signal === undefined ? {} : { signal }) },
     tripRequestsResponseSchema,
+  );
+}
+
+/** `POST /api/trips/:ref/approve-simulate` → simulated approval of a trip request in demo/dev mode. */
+export function approveSimulateTrip(tripRef: string): Promise<ApproveSimulateTripResponse> {
+  return request(
+    {
+      method: 'POST',
+      path: `/api/trips/${encodeURIComponent(tripRef)}/approve-simulate`,
+      cache: 'no-store',
+    },
+    approveSimulateTripResponseSchema,
   );
 }
 
@@ -428,6 +537,110 @@ export function getPaymentStatus(
   );
 }
 
+/** `POST /api/payments` → account-owned standalone hosted pay-in. */
+export function createPaymentIntent(
+  body: CreatePaymentIntentBody,
+  idempotencyKey: string,
+): Promise<PaymentIntentResponse> {
+  return request(
+    { method: 'POST', path: '/api/payments', body, idempotencyKey, cache: 'no-store' },
+    paymentIntentResponseSchema,
+  );
+}
+
+/** `GET /api/payments/:ref` → server-verified standalone payment state. */
+export function getPaymentIntentStatus(
+  paymentRef: string,
+  signal?: AbortSignal,
+): Promise<PaymentIntentResponse> {
+  return request(
+    {
+      method: 'GET',
+      path: `/api/payments/${encodeURIComponent(paymentRef)}`,
+      cache: 'no-store',
+      ...(signal === undefined ? {} : { signal }),
+    },
+    paymentIntentResponseSchema,
+  );
+}
+
+/* ------------------------------------------------------------------------- */
+/* Payouts (money OUT)                                                       */
+/* ------------------------------------------------------------------------- */
+
+/** `GET /api/payouts` → this account's payouts plus whether the gateway is enabled here. */
+export function listPayouts(signal?: AbortSignal): Promise<PayoutListResponse> {
+  return request(
+    {
+      method: 'GET',
+      path: '/api/payouts',
+      cache: 'no-store',
+      ...(signal === undefined ? {} : { signal }),
+    },
+    payoutListResponseSchema,
+  );
+}
+
+/**
+ * `POST /api/payouts` → records a payout, or executes it directly against SasPay when
+ * `execute: true`.
+ */
+export function createPayout(body: CreatePayoutBody): Promise<PayoutStatusResponse> {
+  return request(
+    { method: 'POST', path: '/api/payouts', body, cache: 'no-store' },
+    payoutStatusResponseSchema,
+  );
+}
+
+export function getPayout(payoutRef: string, signal?: AbortSignal): Promise<PayoutStatusResponse> {
+  return request(
+    {
+      method: 'GET',
+      path: `/api/payouts/${encodeURIComponent(payoutRef)}`,
+      cache: 'no-store',
+      ...(signal === undefined ? {} : { signal }),
+    },
+    payoutStatusResponseSchema,
+  );
+}
+
+export function approvePayout(payoutRef: string, note?: string): Promise<PayoutStatusResponse> {
+  return request(
+    {
+      method: 'POST',
+      path: `/api/payouts/${encodeURIComponent(payoutRef)}/approve`,
+      body: note === undefined ? {} : { note },
+      cache: 'no-store',
+    },
+    payoutStatusResponseSchema,
+  );
+}
+
+/** Hands an approved payout to SasPay. The server reuses its persisted idempotency key. */
+export function sendPayout(payoutRef: string, note?: string): Promise<PayoutStatusResponse> {
+  return request(
+    {
+      method: 'POST',
+      path: `/api/payouts/${encodeURIComponent(payoutRef)}/send`,
+      body: note === undefined ? {} : { note },
+      cache: 'no-store',
+    },
+    payoutStatusResponseSchema,
+  );
+}
+
+export function cancelPayout(payoutRef: string, note?: string): Promise<PayoutStatusResponse> {
+  return request(
+    {
+      method: 'POST',
+      path: `/api/payouts/${encodeURIComponent(payoutRef)}/cancel`,
+      body: note === undefined ? {} : { note },
+      cache: 'no-store',
+    },
+    payoutStatusResponseSchema,
+  );
+}
+
 /** `GET /api/trips/:ref/today` → today's programme, alerts and contacts. */
 export function getToday(
   tripRef: string,
@@ -464,12 +677,12 @@ export function askAssistant(
 
 /**
  * `GET /api/agent-logs?since=&tripRef=` → the live agent log.
- * Public (no trip token): it is the polling fallback when the WebSocket cannot connect, so it
- * must not depend on socket-specific plumbing.
+ * Passes `x-trip-token` when polling on behalf of a trip session.
  */
 export function listAgentLogs(
   query: AgentLogsQuery,
   signal?: AbortSignal,
+  tripToken?: string,
 ): Promise<AgentLogsResponse> {
   const params = new URLSearchParams();
   if (query.since !== undefined) params.set('since', query.since);
@@ -481,8 +694,145 @@ export function listAgentLogs(
     {
       method: 'GET',
       path: `/api/agent-logs${suffix}`,
+      ...(tripToken === undefined ? {} : { tripToken }),
       ...(signal === undefined ? {} : { signal }),
     },
     agentLogsResponseSchema,
+  );
+}
+
+/* ------------------------------------------------------------------------- */
+/* Offers, Clarifications, Wallet, Reports, and Consent (Phases 1–6)         */
+/* ------------------------------------------------------------------------- */
+
+export function getOffersOverview(signal?: AbortSignal): Promise<OffersOverviewResponse> {
+  return request(
+    {
+      method: 'GET',
+      path: '/api/economics/offers',
+      ...(signal === undefined ? {} : { signal }),
+    },
+    offersOverviewResponseSchema,
+  );
+}
+
+export function updateOfferTier(offerTier: OfferTier): Promise<AuthUser> {
+  return request(
+    {
+      method: 'PUT',
+      path: '/api/auth/offer-tier',
+      body: { offerTier },
+    },
+    authUserSchema,
+  );
+}
+
+export function getDataConsent(signal?: AbortSignal): Promise<AnalyticsConsent> {
+  return request(
+    {
+      method: 'GET',
+      path: '/api/auth/consent',
+      ...(signal === undefined ? {} : { signal }),
+    },
+    analyticsConsentSchema,
+  );
+}
+
+export function updateDataConsent(body: UpdateAnalyticsConsentBody): Promise<AnalyticsConsent> {
+  return request(
+    {
+      method: 'PUT',
+      path: '/api/auth/consent',
+      body,
+    },
+    analyticsConsentSchema,
+  );
+}
+
+export function addTripClarification(
+  tripRef: string,
+  tripToken: string,
+  body: CreateClarificationBody,
+): Promise<{ clarification: TripClarification; workflowStatus: TripWorkflowStatus }> {
+  return request(
+    {
+      method: 'POST',
+      path: `/api/trips/${encodeURIComponent(tripRef)}/clarifications`,
+      tripToken,
+      body,
+    },
+    z.object({
+      clarification: tripClarificationSchema,
+      workflowStatus: tripWorkflowStatusSchema,
+    }),
+  );
+}
+
+export function getWalletSummary(signal?: AbortSignal): Promise<WalletSummaryResponse> {
+  return request(
+    {
+      method: 'GET',
+      path: '/api/wallet',
+      ...(signal === undefined ? {} : { signal }),
+    },
+    walletSummaryResponseSchema,
+  );
+}
+
+/** `POST /api/wallet/top-ups` → a hosted, account-owned USD card top-up. */
+export function createWalletTopUp(
+  body: CreateWalletTopUpBody,
+  idempotencyKey: string,
+): Promise<PaymentIntentResponse> {
+  return request(
+    {
+      method: 'POST',
+      path: '/api/wallet/top-ups',
+      body,
+      idempotencyKey,
+      cache: 'no-store',
+    },
+    paymentIntentResponseSchema,
+  );
+}
+
+export function spendWalletCredit(body: SpendWalletCreditBody) {
+  return request(
+    {
+      method: 'POST',
+      path: '/api/wallet/spend',
+      body,
+    },
+    z.object({
+      entry: z.unknown(),
+      summary: walletSummaryResponseSchema,
+    }),
+  );
+}
+
+export async function listTravelerReports(
+  tripRef?: string,
+  signal?: AbortSignal,
+): Promise<TravelerReportView[]> {
+  const query = tripRef ? `?tripRef=${encodeURIComponent(tripRef)}` : '';
+  const res = await request(
+    {
+      method: 'GET',
+      path: `/api/reports${query}`,
+      ...(signal === undefined ? {} : { signal }),
+    },
+    z.object({ reports: z.array(travelerReportViewSchema) }),
+  );
+  return res.reports;
+}
+
+export function submitTravelerReport(body: CreateTravelerReportBody): Promise<TravelerReportView> {
+  return request(
+    {
+      method: 'POST',
+      path: '/api/reports',
+      body,
+    },
+    travelerReportViewSchema,
   );
 }

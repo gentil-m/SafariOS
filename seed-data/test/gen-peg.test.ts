@@ -14,6 +14,7 @@ import {
   GENERATED_FILE,
   GENERATED_HEADER,
   GENERATED_INIT,
+  PEG_UI_SEED_FILE,
   pythonString,
   pythonValue,
   shapeRow,
@@ -107,8 +108,32 @@ describe('generated module', () => {
   it('imports only widgets from workpeg.ui — never another generated module', () => {
     const imports = source.split('\n').filter((line) => /^(from|import)\s/.test(line));
     expect(imports).toEqual([
-      'from workpeg.ui import Button, Column, Component, Row, Spinner, State, Text, workpeg',
+      'from workpeg.ui import Button, Column, Component, Row, Spinner, State, Text, store, workpeg',
     ]);
+  });
+
+  it('requires explicit owner approval and protects non-demo tables', () => {
+    expect(source).toContain('if not self.owner_allowed:');
+    expect(source).toContain('workpeg.get_tables("safari-os")');
+    expect(source).toContain('def table_alias(self, table):');
+    expect(source).toContain('name == "trajets_(fixed_route_prices)"');
+    expect(source).toContain('Non-demo records already exist');
+    expect(source).toContain('Existing records were preserved.');
+    expect(source).toContain('self.demo_review_rows()');
+  });
+
+  it('wraps seed records in Workpeg row payloads with data and position', () => {
+    expect(source).toContain(
+      'payloads.append({"data": row, "position": position})',
+    );
+    expect(source).toContain(
+      'workpeg.add_rows(found["uuid"], self.seed_write_payloads(fresh))',
+    );
+    expect(source).toContain(
+      'workpeg.add_rows(cached["uuid"], self.seed_write_payloads(fresh))',
+    );
+    expect(source).not.toContain('workpeg.add_rows(found["uuid"], fresh)');
+    expect(source).not.toContain('workpeg.add_rows(cached["uuid"], fresh)');
   });
 
   it('is byte-identical across two builds', () => {
@@ -145,6 +170,7 @@ describe('committed file', () => {
       new Map(TABLE_ALIASES.map((alias) => [alias, report.tables.get(alias)?.rows ?? []] as const)),
     );
     expect(committed).toBe(fresh);
+    expect(readFileSync(PEG_UI_SEED_FILE, 'utf8')).toBe(fresh);
   });
 
   it('passes `python -c "import ast; ast.parse(...)"`', () => {
@@ -163,6 +189,7 @@ describe('generateSeedPython', () => {
     const result = generateSeedPython({ write: true });
     expect(result.rowCount).toBe(report.totalRows);
     expect(readFileSync(GENERATED_FILE, 'utf8')).toBe(result.content);
+    expect(readFileSync(PEG_UI_SEED_FILE, 'utf8')).toBe(result.content);
     expect(
       readFileSync(GENERATED_INIT, 'utf8'),
     ).toContain('Generated seed package');

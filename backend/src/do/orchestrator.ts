@@ -229,6 +229,10 @@ export class OrchestratorDO implements DurableObject {
    * spent and so `GET /usage` can report it — the budget guard is worthless if nothing can read it.
    */
   private llm: BudgetedLlm | null;
+  private readonly persistedUsageByRun = new Map<
+    string,
+    { promptTokens: number; completionTokens: number; llmCalls: number }
+  >();
 
   constructor(ctx: DurableObjectState, env: Env, runner?: AgentRunner) {
     this.ctx = ctx;
@@ -469,15 +473,15 @@ export class OrchestratorDO implements DurableObject {
         await this.ctx.storage.setAlarm(Date.now() + STEP_DELAY_MS);
         return this.getRun(runId);
       }
-      // Every attempt of this step failed: fall back deterministically rather than failing the
-      // demo (prompt.md §10.1, "deterministic fallback").
+      // Every attempt of this step failed: fail the run honestly rather than reporting success
+      // without a verified outcome.
       this.finishRun(row, {
-        status: 'succeeded',
-        message: 'Deterministic fallback after repeated runner failures.',
-        usedFallback: true,
+        status: 'failed',
+        message: 'Step failed after repeated runner failures.',
+        usedFallback: false,
         iterations: 0,
         scratch: state.scratch,
-        stepIndex: state.stepIndex + 1,
+        stepIndex: state.stepIndex,
       });
       return this.getRun(runId);
     }
@@ -504,10 +508,17 @@ export class OrchestratorDO implements DurableObject {
   private async callRunner(state: RunState): Promise<StepOutcome | null> {
     const attempts = 1 + LLM_TIMEOUT_RETRIES;
     for (let attempt = 0; attempt < attempts; attempt += 1) {
+      const controller = new AbortController();
       try {
         const outcome = await withTimeout(
-          this.runner.nextStep({ state, now: () => Date.now() }),
+          this.runner.nextStep({
+            state,
+            now: () => Date.now(),
+            signal: controller.signal,
+          }),
           STEP_TIMEOUT_MS,
+          () =>
+            controller.abort(new DOMException('Step exceeded its time budget.', 'TimeoutError')),
         );
         if (outcome !== null) return outcome;
         this.logger.log('warn', 'a step exceeded its time budget', {
@@ -827,12 +838,28 @@ export class OrchestratorDO implements DurableObject {
     if (this.llm === null) return;
     const usage = this.llm.usageOf(runId);
     if (usage === null) return;
+    const previous = this.persistedUsageByRun.get(runId) ?? {
+      promptTokens: 0,
+      completionTokens: 0,
+      llmCalls: 0,
+    };
+    const deltaPrompt = Math.max(0, usage.promptTokens - previous.promptTokens);
+    const deltaCompletion = Math.max(0, usage.completionTokens - previous.completionTokens);
+    const deltaCalls = Math.max(0, usage.llmCalls - previous.llmCalls);
+    this.persistedUsageByRun.set(runId, {
+      promptTokens: usage.promptTokens,
+      completionTokens: usage.completionTokens,
+      llmCalls: usage.llmCalls,
+    });
+    if (deltaPrompt === 0 && deltaCompletion === 0 && deltaCalls === 0 && !usage.warned) return;
     this.sql.exec(
-      'UPDATE runs SET prompt_tokens = ?, completion_tokens = ?, llm_calls = ?, ' +
-        'budget_warning = ? WHERE run_id = ?',
-      usage.promptTokens,
-      usage.completionTokens,
-      usage.llmCalls,
+      'UPDATE runs SET prompt_tokens = prompt_tokens + ?, ' +
+        'completion_tokens = completion_tokens + ?, ' +
+        'llm_calls = llm_calls + ?, ' +
+        'budget_warning = MAX(budget_warning, ?) WHERE run_id = ?',
+      deltaPrompt,
+      deltaCompletion,
+      deltaCalls,
       usage.warned ? 1 : 0,
       runId,
     );
@@ -1092,13 +1119,20 @@ function safeStringify(value: unknown): string {
 }
 
 /** Resolves to the promise's value, or `null` when it exceeds `timeoutMs`. */
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | null> {
+async function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  onTimeout?: () => void,
+): Promise<T | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       promise,
       new Promise<null>((resolve) => {
-        timer = setTimeout(() => resolve(null), timeoutMs);
+        timer = setTimeout(() => {
+          onTimeout?.();
+          resolve(null);
+        }, timeoutMs);
       }),
     ]);
   } finally {

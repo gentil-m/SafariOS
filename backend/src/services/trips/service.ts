@@ -3,7 +3,7 @@
  *
  * Route handlers validate input and delegate here. This layer owns the writes: creating a trip
  * (plus its customer, its web `channel_messages` row and its trip token), appending a tourist
- * message, accepting a quote (which issues the deposit invoice) and building the day programme.
+ * message, accepting a verified quote (which issues the full-trip invoice) and building the day programme.
  *
  * Every table row this service **originates** is written twice, deliberately:
  *  1. first into the replica with `sync_state = "pending"`, so the agents read their own writes
@@ -18,20 +18,28 @@
 import type { Logger } from '@safarios/agents';
 import {
   addDays as addDaysShared,
+  applyPercent,
+  asCents,
   type Cents,
   type ChannelMessageRow,
   type CustomerRow,
+  computeQuote,
   type InvoiceRow,
   newCustomerRef,
   newInvoiceRef,
   newMessageRef,
   newPaymentRef,
+  newQuoteRef,
   newRawRef,
   newStepRef,
   newTripRef,
   type PaymentMethod,
   type PaymentRow,
+  PREMIUM_SERVICE_MARGIN_PCT,
+  type PricingLineInput,
+  percentSchema,
   type QuoteRow,
+  readPricingSettings,
   readRuntimeSettings,
   type TripRequestBody,
   type TripRow,
@@ -49,6 +57,7 @@ import type { OrchestratorEvent } from '../../orchestrator/port';
 import type { GoogleCalendarSyncService } from '../calendar/google-sync';
 import type { EventPublisher } from '../events';
 import type { NotificationService } from '../notifications';
+import type { OperationsService } from '../operations';
 import type { ReplicaClient } from '../replica-client';
 import {
   buildTripView,
@@ -85,6 +94,7 @@ export class TripService {
   private readonly logger: Logger;
   private readonly calendar: GoogleCalendarSyncService | null;
   private readonly notifications: NotificationService | null;
+  private readonly operations: OperationsService | null;
 
   constructor(deps: {
     replica: ReplicaClient;
@@ -95,6 +105,7 @@ export class TripService {
     writer?: WorkpegWriterAdapter | null;
     calendar?: GoogleCalendarSyncService | null;
     notifications?: NotificationService | null;
+    operations?: OperationsService | null;
     logger?: Logger;
   }) {
     this.replica = deps.replica;
@@ -105,6 +116,7 @@ export class TripService {
       deps.logger ?? new StructuredLogger({ level: logLevelFromEnv(deps.env.AGENT_LOG_LEVEL) });
     this.calendar = deps.calendar ?? null;
     this.notifications = deps.notifications ?? null;
+    this.operations = deps.operations ?? null;
     this.replicaWriter =
       deps.writer === undefined
         ? deps.config.dataMode === 'workpeg'
@@ -143,49 +155,91 @@ export class TripService {
    * Creates the customer, the trip (status `draft`), the `channel_messages` row the operator
    * Inbox shows, and the trip token — then starts the Planner run.
    */
-  async requestTrip(body: TripRequestBody): Promise<TripRequestOutcome> {
+  async requestTrip(
+    body: TripRequestBody,
+    authContext?: { accountRef: string } | null,
+  ): Promise<TripRequestOutcome> {
+    const offerTier = body.offerTier ?? 'premium';
+    const resolvedBudgetUsd =
+      body.budgetUsd ??
+      (body.selectedQuoteSummary === undefined
+        ? undefined
+        : offerTier === 'free'
+          ? body.selectedQuoteSummary.freeTotalCents
+          : body.selectedQuoteSummary.premiumTotalCents);
+    const tierNote =
+      body.quoteTier === undefined
+        ? ''
+        : `\nSelected quote tier: ${body.quoteTier} (${offerTier.toUpperCase()})`;
+    const normalizedBody: TripRequestBody = {
+      ...body,
+      ...(resolvedBudgetUsd === undefined ? {} : { budgetUsd: resolvedBudgetUsd }),
+      text: body.text.includes('Selected quote tier:')
+        ? body.text
+        : `${body.text}${tierNote}`.slice(0, 4000),
+    };
+
     const now = nowIso();
     const tripRef = newTripRef();
 
-    const customer = await this.upsertCustomer(body, now);
-    const trip = await this.createTrip(body, customer, tripRef, now);
+    const customer = await this.upsertCustomer(normalizedBody, now);
+    const trip = await this.createTrip(normalizedBody, customer, tripRef, now);
     const token = randomToken();
     await this.replica.storeTripToken(tripRef, token);
 
-    // Section 11: every web request also lands in the Inbox, so all channels look the same.
-    const message = await this.appendRow<ChannelMessageRow>('channel_messages', {
-      ref: newMessageRef(),
-      created_at: now,
-      updated_at: now,
-      source: 'tourist',
-      channel: body.channel,
-      sender: body.customer.email,
-      body: body.text,
-      received_at: now,
-      trip_ref: tripRef,
-      processed: true,
-    });
+    if (normalizedBody.plannedRoute !== undefined && this.operations !== null) {
+      await this.operations.savePlannedRoute(tripRef, normalizedBody.plannedRoute);
+    }
+
+    if (this.operations !== null) {
+      await this.operations.ensureOperationalTrip({
+        tripRef,
+        accountRef: authContext?.accountRef ?? null,
+        offerTier,
+        estimatedBudgetCents: (resolvedBudgetUsd ?? 0) as Cents,
+        workflowStatus: 'submitted',
+      });
+    }
+
+    if (offerTier === 'premium') {
+      // Section 11: Premium requests also land in the operator Inbox.
+      const message = await this.appendRow<ChannelMessageRow>('channel_messages', {
+        ref: newMessageRef(),
+        created_at: now,
+        updated_at: now,
+        source: 'tourist',
+        channel: normalizedBody.channel,
+        sender: normalizedBody.customer.email,
+        body: normalizedBody.text,
+        received_at: now,
+        trip_ref: tripRef,
+        processed: true,
+      });
+      void message;
+    }
 
     const run = await this.startRun(
       {
         eventId: newRawRef('evt'),
         trigger: 'trip.requested',
         tripRef,
-        payload: { text: body.text, pax: body.pax ?? 2 },
+        payload: { text: normalizedBody.text, pax: normalizedBody.pax ?? 2 },
       },
       tripRef,
     );
 
-    await this.events.emit({
-      type: 'notification',
-      room: 'operator',
-      data: {
-        level: 'info',
-        title: 'New trip request',
-        body: `${body.customer.name}: ${body.text.slice(0, 140)}`,
-        audience: 'operator',
-      },
-    });
+    if (offerTier === 'premium') {
+      await this.events.emit({
+        type: 'notification',
+        room: 'operator',
+        data: {
+          level: 'info',
+          title: 'New trip request',
+          body: `${normalizedBody.customer.name}: ${normalizedBody.text.slice(0, 140)}`,
+          audience: 'operator',
+        },
+      });
+    }
     await this.events.emitForTrip({
       type: 'trip_updated',
       tripRef,
@@ -194,11 +248,10 @@ export class TripService {
     await this.notifications?.notify({
       dedupeKey: `trip:request-submitted:${tripRef}`,
       eventType: 'trip_request_submitted',
-      emailTo: body.customer.email,
+      emailTo: normalizedBody.customer.email,
       emailPreference: 'trip',
-      data: { name: body.customer.name, tripTitle: trip.title, tripRef },
+      data: { name: normalizedBody.customer.name, tripTitle: trip.title, tripRef },
     });
-    void message;
     void trip;
     return { tripRef, tripToken: token, runId: run.runId };
   }
@@ -315,6 +368,13 @@ export class TripService {
     return buildTripView(await this.projectionInput(trip));
   }
 
+  async getOperatorTripView(tripRef: string) {
+    const row = await this.replica.getRow('trips', tripRef);
+    if (row === null) throw ApiError.notFound('Trip not found.');
+    const trip = parseRow('trips', row);
+    return buildTripView(await this.projectionInput(trip));
+  }
+
   /**
    * Lists only trip files attached to the authenticated account's customer record. Older
    * requests may predate account/CRM linking, so match the verified account email as well.
@@ -325,7 +385,10 @@ export class TripService {
     const emailCustomers = await this.replica.rows('customers', { filter: { email } });
     const customerRefs = new Set<string>();
 
-    for (const customer of [...emailCustomers, ...(accountCustomer === null ? [] : [accountCustomer])]) {
+    for (const customer of [
+      ...emailCustomers,
+      ...(accountCustomer === null ? [] : [accountCustomer]),
+    ]) {
       if (
         typeof customer['ref'] === 'string' &&
         typeof customer['email'] === 'string' &&
@@ -354,8 +417,288 @@ export class TripService {
       .sort((left, right) => String(right['updated_at']).localeCompare(String(left['updated_at'])))
       .slice(0, 100);
     return Promise.all(
-      newestFirst.map(async (row) => buildTripView(await this.projectionInput(parseRow('trips', row)))),
+      newestFirst.map(async (row) =>
+        buildTripView(await this.projectionInput(parseRow('trips', row))),
+      ),
     );
+  }
+
+  /**
+   * Demo/dev-only simulated approval for a tourist's own trip request.
+   * Verifies an existing quote or materializes a `computeQuote`-priced verified quote so the
+   * request transitions cleanly to `quoted` + `verified` (ready for `/quote` and `/deposit`).
+   */
+  async approveSimulated(tripRef: string, accountRef: string, email: string) {
+    if (!this.config.demoMode || this.config.isProduction) {
+      throw ApiError.forbidden('Simulated trip approval is disabled in this environment.');
+    }
+    const row = await this.replica.getRow('trips', tripRef);
+    if (row === null) throw ApiError.notFound('Trip not found.');
+    const trip = parseRow('trips', row);
+
+    await this.assertSimulationOwnership(trip, accountRef, email);
+
+    if (trip.status === 'cancelled') {
+      throw ApiError.conflict('Cancelled trips cannot be approved.', { tripRef: trip.ref });
+    }
+    if (this.operations === null) {
+      throw new ApiError('internal_error', 'Operational workflow service is unavailable.');
+    }
+
+    // Never downgrade or mutate a trip that has already moved past quote approval.
+    if (
+      trip.status === 'accepted' ||
+      trip.status === 'confirmed' ||
+      trip.status === 'in_progress' ||
+      trip.status === 'completed'
+    ) {
+      return buildTripView(await this.projectionInput(trip));
+    }
+
+    const now = nowIso();
+    const quoteRows = await this.replica.rows('quotes', { filter: { trip_ref: trip.ref } });
+    const parsedQuotes = quoteRows.map((quote) => parseRow('quotes', quote));
+    const existingQuote = selectQuote(trip, parsedQuotes);
+
+    if (existingQuote !== null && existingQuote.status !== 'superseded') {
+      return this.approveExistingQuoteSimulated(
+        this.operations,
+        trip,
+        existingQuote,
+        accountRef,
+        now,
+      );
+    }
+
+    return this.createSimulatedVerifiedQuote(this.operations, trip, parsedQuotes, accountRef, now);
+  }
+
+  private async assertSimulationOwnership(
+    trip: TripRow,
+    accountRef: string,
+    email: string,
+  ): Promise<void> {
+    const normalisedEmail = email.trim().toLowerCase();
+    const customerRow = await this.replica.getRow('customers', trip.customer_ref);
+    const customerEmail =
+      typeof customerRow?.['email'] === 'string' ? customerRow['email'].trim().toLowerCase() : null;
+    if (customerEmail === normalisedEmail) return;
+    if (
+      customerEmail === null &&
+      this.operations !== null &&
+      (await this.operations.isOwnedByAccount(trip.ref, accountRef))
+    ) {
+      return;
+    }
+    throw ApiError.forbidden('You do not have access to approve this trip.');
+  }
+
+  private async approveExistingQuoteSimulated(
+    operations: OperationsService,
+    trip: TripRow,
+    existingQuote: QuoteRow,
+    accountRef: string,
+    now: string,
+  ) {
+    if ((await operations.isQuoteVerified(existingQuote.ref)) && trip.status === 'quoted') {
+      return buildTripView(await this.projectionInput(trip));
+    }
+
+    if (existingQuote.status === 'draft') {
+      await this.replica.append(
+        'quotes',
+        { ...existingQuote, status: 'sent', updated_at: now } as unknown as Record<string, unknown>,
+        { syncState: 'pending' },
+      );
+    }
+
+    const quoteRef = existingQuote.ref as NonNullable<TripRow['current_quote_ref']>;
+    const updatedTrip: TripRow =
+      trip.status === 'quoted' && trip.current_quote_ref === quoteRef
+        ? trip
+        : {
+            ...trip,
+            status: 'quoted',
+            current_quote_ref: quoteRef,
+            start_date: trip.start_date ?? kigaliDateOf(),
+            updated_at: now,
+          };
+    if (updatedTrip !== trip) {
+      await this.replica.append('trips', updatedTrip as unknown as Record<string, unknown>, {
+        syncState: 'pending',
+      });
+    }
+
+    await operations.markQuoteVerifiedSimulated({
+      tripRef: trip.ref,
+      quoteRef: existingQuote.ref,
+      accountRef,
+      estimatedBudgetCents: asCents(trip.budget_usd ?? existingQuote.total_usd),
+      now,
+    });
+
+    await this.emitSimulatedQuoteApprovedEvents(
+      trip.ref,
+      existingQuote.ref,
+      existingQuote.version,
+      existingQuote.total_usd as Cents,
+      existingQuote.deposit_usd as Cents,
+    );
+    return buildTripView(await this.projectionInput(updatedTrip));
+  }
+
+  private async createSimulatedVerifiedQuote(
+    operations: OperationsService,
+    trip: TripRow,
+    parsedQuotes: QuoteRow[],
+    accountRef: string,
+    now: string,
+  ) {
+    const [rules, settingsRows, trajetRows, accommodationRows, activityRows] = await Promise.all([
+      operations.getEconomicRules(),
+      this.replica.rows('settings'),
+      this.replica.rows('trajets'),
+      this.replica.rows('accommodations'),
+      this.replica.rows('activities'),
+    ]);
+
+    const pricingSettings = readPricingSettings(
+      settingsRows
+        .filter(
+          (setting): setting is { key: string; value: string } =>
+            typeof setting['key'] === 'string' && typeof setting['value'] === 'string',
+        )
+        .map((setting) => ({ key: setting['key'], value: setting['value'] })),
+    );
+    const trajets = trajetRows.map((t) => parseRow('trajets', t));
+    const firstAcc = accommodationRows[0] ? parseRow('accommodations', accommodationRows[0]) : null;
+    const firstAct = activityRows[0] ? parseRow('activities', activityRows[0]) : null;
+
+    const lines = buildSimulatedPricingLines(trip, rules, firstAcc, firstAct);
+    const computed = computeQuote(
+      {
+        lines,
+        settings: pricingSettings,
+        ...(trip.budget_usd === null ? {} : { budgetCents: asCents(trip.budget_usd) }),
+        economic: {
+          premiumServiceFeeCents: rules.premiumServiceFeeCents,
+          serviceMarginPct: percentSchema.parse(PREMIUM_SERVICE_MARGIN_PCT),
+          fullPayment: true,
+          commissionBeneficiary: rules.commissionBeneficiary,
+          commissionMode: rules.commissionMode,
+          taxOnSuppliersPct: rules.taxOnSuppliersPct,
+          taxOnServiceFeePct: rules.taxOnServiceFeePct,
+          cancellationTerms:
+            'Free cancellation before supplier confirmation; partner permit and lodge terms apply once confirmed.',
+          paymentTerms: 'The full approved total is due before travel preparation begins.',
+          confirmationTerms:
+            'Simulated approval for local demo/testing; bookings still follow confirmation flow.',
+        },
+      },
+      { trajets },
+    );
+
+    if (!computed.ok) {
+      throw ApiError.conflict('Could not compute a simulated quote for this trip.', {
+        reason: computed.reason,
+      });
+    }
+
+    const nextVersion = parsedQuotes.reduce((max, q) => Math.max(max, q.version), 0) + 1;
+    for (const prev of parsedQuotes) {
+      if (prev.status !== 'superseded' && prev.status !== 'accepted') {
+        await this.replica.append(
+          'quotes',
+          { ...prev, status: 'superseded', updated_at: now } as unknown as Record<string, unknown>,
+          { syncState: 'pending' },
+        );
+      }
+    }
+
+    const quoteRef = newQuoteRef();
+    const serializedLines = JSON.stringify(
+      computed.quote.lines.map((line) => ({
+        kind: line.kind,
+        label: line.label,
+        partnerCostCents: line.partnerCostCents,
+        detail: line.detail,
+        touristNotes: [...line.touristNotes],
+        ...(line.day === undefined ? {} : { day: line.day }),
+        ...(line.supplierName === undefined ? {} : { supplierName: line.supplierName }),
+        commissionPct: line.commissionPct,
+        commissionCents: line.commissionCents,
+      })),
+    );
+    const quoteRow: QuoteRow = {
+      ref: quoteRef,
+      created_at: now,
+      updated_at: now,
+      source: 'operator',
+      trip_ref: trip.ref as QuoteRow['trip_ref'],
+      version: nextVersion,
+      status: 'sent',
+      subtotal_usd: computed.quote.subtotalCents,
+      margin_usd: computed.quote.marginCents,
+      tax_usd: computed.quote.taxCents,
+      total_usd: computed.quote.totalCents,
+      deposit_usd: computed.quote.depositCents,
+      lines_json: serializedLines,
+      tourist_notes_json: JSON.stringify(computed.quote.touristNotes),
+      explanation: 'Approved via simulation (demo mode).',
+    };
+    await this.replica.append('quotes', quoteRow as unknown as Record<string, unknown>, {
+      syncState: 'pending',
+    });
+
+    const updatedTrip: TripRow = {
+      ...trip,
+      status: 'quoted',
+      current_quote_ref: quoteRef,
+      start_date: trip.start_date ?? kigaliDateOf(),
+      updated_at: now,
+    };
+    await this.replica.append('trips', updatedTrip as unknown as Record<string, unknown>, {
+      syncState: 'pending',
+    });
+
+    await operations.persistSimulatedVerifiedQuote({
+      tripRef: trip.ref,
+      quoteRef,
+      version: nextVersion,
+      accountRef,
+      estimatedBudgetCents: asCents(trip.budget_usd ?? computed.quote.totalCents),
+      breakdown: computed.quote.breakdown,
+      linesJson: serializedLines,
+      now,
+    });
+
+    await this.emitSimulatedQuoteApprovedEvents(
+      trip.ref,
+      quoteRef,
+      nextVersion,
+      computed.quote.totalCents,
+      computed.quote.depositCents,
+    );
+    return buildTripView(await this.projectionInput(updatedTrip));
+  }
+
+  private async emitSimulatedQuoteApprovedEvents(
+    tripRef: string,
+    quoteRef: string,
+    version: number,
+    totalCents: Cents,
+    depositCents: Cents,
+  ): Promise<void> {
+    await this.events.emitForTrip({
+      type: 'quote_ready',
+      tripRef,
+      data: { tripRef, quoteRef, version, totalCents, depositCents },
+    });
+    await this.events.emitForTrip({
+      type: 'trip_updated',
+      tripRef,
+      data: { tripRef, status: 'quoted', changedFields: ['status', 'current_quote_ref'] },
+    });
   }
 
   /** Gathers every row a projection needs, with one query per table. */
@@ -373,6 +716,7 @@ export class TripService {
       parks,
       locations,
       operator,
+      plannedRoute,
     ] = await Promise.all([
       this.replica.rows('trip_steps', { filter: { trip_ref: trip.ref } }),
       this.replica.rows('quotes', { filter: { trip_ref: trip.ref } }),
@@ -386,6 +730,7 @@ export class TripService {
       this.replica.rows('parks'),
       this.replica.rows('locations'),
       this.replica.rows('settings'),
+      this.operations === null ? Promise.resolve(null) : this.operations.getPlannedRoute(trip.ref),
     ]);
 
     const settings = readRuntimeSettings(
@@ -397,11 +742,13 @@ export class TripService {
         .map((row) => ({ key: row['key'], value: row['value'] })),
     );
     void settings;
+    const parsedQuotes = quotes.map((row) => parseRow('quotes', row));
+    const selectedQuote = selectQuote(trip, parsedQuotes);
 
     return {
       trip,
       steps: steps.map((row) => parseRow('trip_steps', row)),
-      quotes: quotes.map((row) => parseRow('quotes', row)),
+      quotes: parsedQuotes,
       bookings: bookings.map((row) => parseRow('bookings', row)),
       incidents: incidents.map((row) => parseRow('incidents', row)),
       trajets: trajets.map((row) => parseRow('trajets', row)),
@@ -419,6 +766,15 @@ export class TripService {
         lng: typeof row['lng'] === 'number' ? row['lng'] : null,
       })),
       operator: operatorFromSettings(operator),
+      ...(this.operations === null
+        ? {}
+        : {
+            operational: await this.operations.getOperationalSnapshot(
+              trip.ref,
+              selectedQuote?.ref ?? null,
+            ),
+          }),
+      plannedRoute,
     };
   }
 
@@ -635,9 +991,8 @@ export class TripService {
   /* ----------------------------------------------------------------------- */
 
   /**
-   * Accepts a quote: supersedes the other versions, issues the deposit invoice and moves the
-   * trip to `accepted`. The amount is read from the quote row — never recomputed here — so the
-   * tourist pays exactly what they were shown.
+   * Accepts a verified quote: supersedes the other versions, issues the full-trip invoice and
+   * moves the trip to `accepted`. The amount comes from the quote row, never recomputed here.
    */
   async acceptQuote(
     tripRef: string,
@@ -656,21 +1011,47 @@ export class TripService {
         quoteRef,
       });
     }
+    if (this.operations === null || !(await this.operations.isQuoteVerified(quote.ref))) {
+      throw ApiError.conflict(
+        'This quote is not payable yet. SafariOS must verify supplier prices and availability first.',
+        { quoteRef, workflowStatus: 'awaiting_operator_review' },
+      );
+    }
 
     const now = nowIso();
-    const invoiceRef = newInvoiceRef();
-    const invoice: InvoiceRow = await this.appendRow<InvoiceRow>('invoices', {
-      ref: invoiceRef,
-      created_at: now,
-      updated_at: now,
-      source: 'tourist',
-      trip_ref: trip.ref,
-      quote_ref: quote.ref,
-      number: invoiceNumber(trip.ref),
-      amount_usd: quote.deposit_usd,
-      due_date: addDaysToDate(kigaliDateOf(), 7),
-      status: 'issued',
+    const existingInvoices = await this.replica.rows('invoices', {
+      filter: { quote_ref: quote.ref },
     });
+    const existingInvoice = existingInvoices
+      .map((row) => parseRow('invoices', row))
+      .find((row) => row.status !== 'draft');
+    const invoice =
+      existingInvoice ??
+      (await this.appendRow<InvoiceRow>('invoices', {
+        ref: newInvoiceRef(),
+        created_at: now,
+        updated_at: now,
+        source: 'tourist',
+        trip_ref: trip.ref,
+        quote_ref: quote.ref,
+        number: invoiceNumber(trip.ref),
+        amount_usd: quote.total_usd,
+        due_date: addDaysToDate(kigaliDateOf(), 7),
+        status: 'issued',
+      }));
+    if (invoice.amount_usd !== quote.total_usd) {
+      throw ApiError.conflict('The existing invoice does not match the verified quote total.', {
+        quoteRef,
+        invoiceRef: invoice.ref,
+      });
+    }
+    if (invoice.status === 'paid') {
+      return {
+        invoiceRef: invoice.ref,
+        depositUsd: quote.total_usd as Cents,
+        amountUsd: invoice.amount_usd as Cents,
+      };
+    }
 
     // Accept this version, supersede the others (a quote is a versioned document).
     const otherQuotes = await this.replica.rows('quotes', { filter: { trip_ref: trip.ref } });
@@ -701,6 +1082,10 @@ export class TripService {
       { syncState: 'synced' },
     );
 
+    if (this.operations !== null) {
+      await this.operations.setWorkflowStatus(trip.ref, 'accepted', quote.total_usd);
+    }
+
     await this.events.emitForTrip({
       type: 'trip_updated',
       tripRef: trip.ref,
@@ -712,7 +1097,7 @@ export class TripService {
       data: {
         level: 'info',
         title: 'Quote accepted',
-        body: `${trip.title}: deposit invoice ${invoice.number} issued.`,
+        body: `${trip.title}: full-trip invoice ${invoice.number} issued.`,
         audience: 'operator',
       },
     });
@@ -721,7 +1106,7 @@ export class TripService {
 
     return {
       invoiceRef: invoice.ref,
-      depositUsd: quote.deposit_usd as Cents,
+      depositUsd: quote.total_usd as Cents,
       amountUsd: invoice.amount_usd as Cents,
     };
   }
@@ -1069,6 +1454,91 @@ function operatorFromSettings(rows: readonly Record<string, unknown>[]): {
     phone: read('operator_phone') ?? DEFAULT_OPERATOR.phone,
     email: read('operator_email') ?? DEFAULT_OPERATOR.email,
   };
+}
+
+function buildSimulatedPricingLines(
+  trip: TripRow,
+  rules: Awaited<ReturnType<OperationsService['getEconomicRules']>>,
+  firstAcc: { ref: string; name: string; price_per_night_usd: number } | null,
+  firstAct: { ref: string; name: string; price_usd_per_person: number } | null,
+): PricingLineInput[] {
+  const accRef = firstAcc?.ref ?? 'acc_simulated_01';
+  const accName = firstAcc?.name ?? 'Partner Lodge (Simulated)';
+  const actRef = firstAct?.ref ?? 'act_simulated_01';
+  const actName = firstAct?.name ?? 'Guided Experience (Simulated)';
+
+  if (trip.budget_usd === null || trip.budget_usd <= 0) {
+    return [
+      {
+        kind: 'night',
+        label: `${accName} (2 nights · simulated)`,
+        accommodationRef: accRef,
+        nights: 2,
+        rooms: 1,
+        pricePerNightCents: asCents(firstAcc?.price_per_night_usd ?? 18_000),
+        day: 1,
+        supplierName: accName,
+      },
+      {
+        kind: 'activity',
+        label: `${actName} (simulated)`,
+        activityRef: actRef,
+        pax: trip.pax,
+        pricePerPersonCents: asCents(firstAct?.price_usd_per_person ?? 7_500),
+        day: 2,
+        supplierName: 'Local Operator (Simulated)',
+      },
+    ];
+  }
+
+  const serviceFeeTax =
+    rules.premiumServiceFeeCents > 0
+      ? applyPercent(rules.premiumServiceFeeCents, rules.taxOnServiceFeePct)
+      : 0;
+  const serviceFeeGross = rules.premiumServiceFeeCents + serviceFeeTax;
+  const remainingForSuppliersGross = Math.max(1_000, trip.budget_usd - serviceFeeGross);
+  const multiplier = (1 + PREMIUM_SERVICE_MARGIN_PCT / 100) * (1 + rules.taxOnSuppliersPct / 100);
+  const targetSupplierCents = Math.max(1_000, Math.round(remainingForSuppliersGross / multiplier));
+
+  if (targetSupplierCents < 4_000) {
+    return [
+      {
+        kind: 'night',
+        label: `${accName} (simulated package)`,
+        accommodationRef: accRef,
+        nights: 1,
+        rooms: 1,
+        pricePerNightCents: asCents(targetSupplierCents),
+        day: 1,
+        supplierName: accName,
+      },
+    ];
+  }
+
+  const activityTarget = Math.round(targetSupplierCents * 0.35);
+  const perPersonCents = Math.max(500, Math.floor(activityTarget / trip.pax));
+  const lodgeCents = Math.max(500, targetSupplierCents - perPersonCents * trip.pax);
+  return [
+    {
+      kind: 'night',
+      label: `${accName} (1 night · simulated)`,
+      accommodationRef: accRef,
+      nights: 1,
+      rooms: 1,
+      pricePerNightCents: asCents(lodgeCents),
+      day: 1,
+      supplierName: accName,
+    },
+    {
+      kind: 'activity',
+      label: `${actName} (simulated)`,
+      activityRef: actRef,
+      pax: trip.pax,
+      pricePerPersonCents: asCents(perPersonCents),
+      day: 1,
+      supplierName: 'Local Operator (Simulated)',
+    },
+  ];
 }
 
 /** Re-exported for the tests: the shared date helper trip durations rely on. */

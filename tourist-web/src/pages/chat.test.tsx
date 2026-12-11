@@ -4,7 +4,7 @@ import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it } from 'vitest';
 import { JarvisStatus } from '../components/discover/jarvis-status';
-import { CHAT_CONVERSATIONS_STORAGE_KEY } from '../lib/chat-conversations';
+import { CHAT_CONVERSATIONS_STORAGE_KEY, loadChatConversations } from '../lib/chat-conversations';
 import { installFetchMock, type MockRoute, resetFetchMock } from '../test/fixtures';
 import { renderWithProviders } from '../test/render';
 import { ChatPage } from './chat';
@@ -85,6 +85,13 @@ describe('ChatPage', () => {
 
     expect(await screen.findByText('Kigali est la capitale du Rwanda.')).toBeInTheDocument();
     expect(screen.getByRole('log')).toHaveTextContent('Bonjour Kigali');
+    expect(document.querySelector('.chat-console__voice-reply')).toBeNull();
+    expect(screen.queryByText('AUDIO SUMMARY')).not.toBeInTheDocument();
+    expect(screen.queryByText('Replay the companion’s spoken summary.')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Replay' })).not.toBeInTheDocument();
+    expect(
+      screen.queryByText('Spoken playback stopped. The reply is available as text.'),
+    ).not.toBeInTheDocument();
   });
 
   it('answers greetings and sends the stored conversation context on the next turn', async () => {
@@ -232,7 +239,7 @@ describe('ChatPage', () => {
       },
     ]);
     const user = userEvent.setup();
-    renderWithProviders(<ChatPage />, { withSession: false, route: '/chat' });
+    const view = renderWithProviders(<ChatPage />, { withSession: false, route: '/chat' });
 
     expect(
       screen.queryByRole('complementary', { name: 'Conversation history' }),
@@ -268,27 +275,83 @@ describe('ChatPage', () => {
 
     expect(screen.getByText('Answer to First topic')).toBeInTheDocument();
     expect(screen.queryByText('Answer to Second topic')).not.toBeInTheDocument();
-    const stored = JSON.parse(localStorage.getItem(CHAT_CONVERSATIONS_STORAGE_KEY) ?? 'null') as {
-      conversations: unknown[];
-    };
+    await user.type(screen.getByPlaceholderText(/Ask about a destination/i), 'Follow-up in first');
+    await user.click(screen.getByRole('button', { name: 'Send message' }));
+    expect(await screen.findByText('Answer to Follow-up in first')).toBeInTheDocument();
+    expect(screen.queryByText('Answer to Second topic')).not.toBeInTheDocument();
+
+    const stored = loadChatConversations();
     expect(stored.conversations).toHaveLength(2);
+    expect(stored.activeConversationId).toBe(
+      stored.conversations.find((conversation) => conversation.title === 'First topic')?.id,
+    );
+    expect(
+      stored.conversations
+        .find((conversation) => conversation.title === 'First topic')
+        ?.turns.map((turn) => turn.text),
+    ).toEqual([
+      'First topic',
+      'Answer to First topic',
+      'Follow-up in first',
+      'Answer to Follow-up in first',
+    ]);
+    expect(
+      stored.conversations
+        .find((conversation) => conversation.title === 'Second topic')
+        ?.turns.map((turn) => turn.text),
+    ).toEqual(['Second topic', 'Answer to Second topic']);
+
+    view.unmount();
+    renderWithProviders(<ChatPage />, { withSession: false, route: '/chat' });
+    expect(screen.getByText('Answer to Follow-up in first')).toBeInTheDocument();
+    expect(screen.queryByText('Answer to Second topic')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Show history' })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+    await user.click(screen.getByRole('button', { name: 'Show history' }));
+    expect(screen.getByRole('button', { name: /First topic/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Second topic/ })).toBeInTheDocument();
   });
 
-  it('paginates messages within the transcript', async () => {
-    installChatFetchMock([]);
+  it('renders every turn and full card details in one auto-scrolling transcript', async () => {
+    const longAnswer = `${'This complete earlier answer remains in the transcript. '.repeat(8)}The final sentence is intact.`;
+    const longSummary = `${'Kigali has rich culture, welcoming neighborhoods, and a lively local scene. '.repeat(5)}The complete summary ends here.`;
+    const facts = {
+      type: 'facts',
+      place: 'Kigali',
+      country: 'Rwanda',
+      countryCode: 'RW',
+      summary: longSummary,
+      summaryUrl: null,
+      weather: { tempC: 24, label: 'Mild', timezone: 'Africa/Kigali' },
+      languages: ['Kinyarwanda', 'English'],
+      currency: { code: 'RWF', name: 'Rwandan franc', symbol: 'RF' },
+      facts: Array.from({ length: 8 }, (_, index) => ({
+        label: `Place detail ${index + 1}`,
+        value: `Full detail ${index + 1}`,
+      })),
+    };
+    installChatFetchMock([
+      {
+        method: 'POST',
+        path: '/api/discover',
+        respond: () => ({ json: { reply: 'Follow-up answer', language: 'en', cards: [] } }),
+      },
+    ]);
     localStorage.setItem(
       CHAT_CONVERSATIONS_STORAGE_KEY,
       JSON.stringify({
-        activeConversationId: 'history-page-test',
+        activeConversationId: 'continuous-chat-test',
         conversations: [
           {
-            id: 'history-page-test',
+            id: 'continuous-chat-test',
             title: 'Kigali planning',
             createdAt: '2026-12-09T12:00:00.000Z',
             updatedAt: '2026-12-09T12:00:00.000Z',
             turns: [
               { id: 'turn-1', role: 'user', text: 'Earlier question' },
-              { id: 'turn-2', role: 'assistant', text: 'Earlier answer' },
+              { id: 'turn-2', role: 'assistant', text: longAnswer, cards: [facts] },
               { id: 'turn-3', role: 'user', text: 'Latest question' },
               { id: 'turn-4', role: 'assistant', text: 'Latest answer' },
             ],
@@ -300,13 +363,29 @@ describe('ChatPage', () => {
     renderWithProviders(<ChatPage />, { withSession: false, route: '/chat' });
 
     const transcript = screen.getByRole('log', { name: 'Conversation' });
+    Object.defineProperty(transcript, 'scrollHeight', { configurable: true, value: 900 });
+    expect(within(transcript).getByText('Earlier question')).toBeInTheDocument();
+    expect(within(transcript).getByText(longAnswer)).toBeInTheDocument();
+    expect(within(transcript).getByText('Latest question')).toBeInTheDocument();
+    expect(within(transcript).getByText('Latest answer')).toBeInTheDocument();
+    expect(within(transcript).getByText(longSummary)).toBeInTheDocument();
+    expect(within(transcript).getByText('Full detail 8')).toBeInTheDocument();
+    expect(transcript.querySelectorAll('.chat-console__turn')).toHaveLength(4);
+    expect(transcript.querySelector('.chat-console__message-pager')).toBeNull();
+    expect(transcript.querySelector('.chat-console__turn-pager')).toBeNull();
+    expect(
+      within(transcript).queryByRole('button', { name: /Newer|Older/ }),
+    ).not.toBeInTheDocument();
+    expect(within(transcript).queryByText(/\b\d+\s*\/\s*\d+\b/)).not.toBeInTheDocument();
+
+    await user.type(screen.getByPlaceholderText(/Ask about a destination/i), 'Follow-up');
+    await user.click(screen.getByRole('button', { name: 'Send message' }));
+    expect(await within(transcript).findByText('Follow-up answer')).toBeInTheDocument();
+    expect(transcript.querySelectorAll('.chat-console__turn')).toHaveLength(6);
+    expect(transcript.scrollTop).toBe(900);
     expect(transcript).toHaveTextContent('Latest question');
     expect(transcript).toHaveTextContent('Latest answer');
-    expect(transcript).not.toHaveTextContent('Earlier question');
-    await user.click(screen.getByRole('button', { name: 'Older messages' }));
     expect(transcript).toHaveTextContent('Earlier question');
-    expect(transcript).toHaveTextContent('Earlier answer');
-    expect(transcript).not.toHaveTextContent('Latest question');
   });
 
   it('shows the locating HUD while a lookup is in flight', () => {

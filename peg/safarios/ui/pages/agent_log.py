@@ -11,7 +11,7 @@ in front of a jury.
 """
 from workpeg.ui import ( App, Button, Column, Container, Expanded, Icon,
     Padding, Row, State, Table, TableCell, TableHeader, TableRow, Text,
-    biz_url, http, navigate, set_interval, set_title, store,
+    biz_url, http, navigate, set_interval, set_title,
 )
 
 from components import ( EmptyState, ErrorNote, LoadingState, LogStatusTag,
@@ -52,7 +52,6 @@ class AgentLogPage(App):
         return "Something went wrong. Try again or ask an administrator."
 
     async def on_mount(self):
-        store.page_title = "Agent log"
         set_title("Agent log")
         # The interval is registered BEFORE the first await, so a page left
         # mid-load keeps no timer alive behind the person.

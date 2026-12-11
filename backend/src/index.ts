@@ -21,19 +21,25 @@ import { constantTimeEqualsVariable } from './lib/crypto';
 import { ApiError, errorResponse } from './lib/errors';
 import { INTERNAL_ORIGIN } from './lib/http';
 import { corsHeaders, readTripToken } from './middleware/auth';
+import { accommodationRoutes } from './routes/accommodations';
 import {
   assistantAdminRoutes,
   assistantMarketplaceRoutes,
   assistantRoutes,
 } from './routes/assistants';
 import { authRoutes } from './routes/auth';
+import { blogRoutes, publicBlogMediaRoutes, publicBlogRoutes } from './routes/blogs';
+import { economicsRoutes } from './routes/economics';
 import { formRoutes, publicFormRoutes } from './routes/forms';
 import { operatorRoutes } from './routes/operator';
+import { operatorWorkspaceRoutes } from './routes/operator-workspace';
+import { reportRoutes } from './routes/reports';
 import { healthRoutes, logRoutes, simulatorRoutes } from './routes/sim';
 import { syncRoutes } from './routes/sync';
 import { telegramRoutes } from './routes/telegram';
 import { touristRoutes } from './routes/tourist';
 import { voiceRoutes } from './routes/voice';
+import { walletRoutes } from './routes/wallet';
 import { workpegRoutes } from './routes/workpeg';
 import { buildServices } from './services/index';
 
@@ -90,15 +96,23 @@ app.route('/health', healthRoutes);
 /* ------------------------------------------------------------------------- */
 
 app.route('/api/auth', authRoutes);
+app.route('/api/accommodations', accommodationRoutes);
 app.route('/api/assistant', assistantRoutes);
 app.route('/api/assistants', assistantMarketplaceRoutes);
 app.route('/api/admin/assistants', assistantAdminRoutes);
 app.route('/api/forms', formRoutes);
 app.route('/api/public/forms', publicFormRoutes);
+app.route('/api/blogs', blogRoutes);
+app.route('/api/public/blog', publicBlogRoutes);
+app.route('/api/public/blog-media', publicBlogMediaRoutes);
 app.route('/api/telegram', telegramRoutes);
+app.route('/api/economics', economicsRoutes);
+app.route('/api/wallet', walletRoutes);
+app.route('/api/reports', reportRoutes);
 app.route('/api', touristRoutes);
 app.route('/api/voice', voiceRoutes);
 app.route('/api/operator', operatorRoutes);
+app.route('/api/operator', operatorWorkspaceRoutes);
 app.route('/api/sim', simulatorRoutes);
 app.route('/api', logRoutes);
 
@@ -168,6 +182,9 @@ app.notFound((c) => c.json({ error: { code: 'not_found', message: 'Unknown route
 
 app.onError((error, c) => {
   const response = errorResponse(error);
+  if (new URL(c.req.url).pathname.startsWith('/api/accommodations/')) {
+    response.headers.set('cache-control', 'no-store');
+  }
   // Never leak a stack or a binding value; the request id is enough to correlate a report.
   if (response.status >= 500) {
     console.error(

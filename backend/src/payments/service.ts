@@ -11,11 +11,15 @@
  * amount is converted once, at the adapter boundary, and never used for arithmetic here.
  */
 import {
+  asCents,
   type BookingRow,
   type Cents,
   type EventPayloadOf,
   type InvoiceRow,
   newRawRef,
+  PAYMENT_AMOUNT_MINOR_MAX,
+  PAYMENT_AMOUNT_MINOR_MIN,
+  type PaymentIntentResponse,
   type PaymentMethod,
   type PaymentRow,
   type QuoteRow,
@@ -28,10 +32,12 @@ import { parseRow, parseRows } from '../lib/rows';
 import { addDaysToDate, kigaliDateOf, nowIso } from '../lib/time';
 import type { EventPublisher } from '../services/events';
 import type { NotificationService } from '../services/notifications';
+import type { OperationsService } from '../services/operations';
 import type { ReplicaClient } from '../services/replica-client';
+import type { WalletService } from '../services/wallet';
 import { FlutterwavePaymentProvider } from './flutterwave';
 import type { ChargeResult, PaymentProvider, ProviderName, VerificationResult } from './provider';
-import { SasPayPaymentProvider } from './saspay';
+import { SasPayPaymentProvider, verifySasPayWebhookSignature } from './saspay';
 import { SIMULATED_CONFIRM_DELAY_MS, SimulatorPaymentProvider } from './simulator';
 
 export interface CreatePaymentInput {
@@ -52,6 +58,36 @@ export interface CreatePaymentOutput {
   readonly simulated: boolean;
 }
 
+export interface CreatePaymentIntentInput {
+  readonly accountRef: string;
+  readonly idempotencyKey: string;
+  readonly purpose?: 'payin' | 'wallet_top_up' | undefined;
+  readonly amountMinor: number;
+  readonly currency: 'USD' | 'RWF';
+  readonly method: 'momo' | 'card';
+  readonly phone?: string | undefined;
+  readonly reference?: string | undefined;
+  readonly customer: { name: string; email: string };
+}
+
+interface StandalonePaymentRow {
+  payment_ref: string;
+  account_ref: string;
+  purpose: 'payin' | 'wallet_top_up';
+  idempotency_key: string;
+  request_fingerprint: string;
+  amount_minor: number;
+  currency: 'USD' | 'RWF';
+  method: 'momo' | 'card';
+  reference: string | null;
+  provider: 'flutterwave' | 'saspay';
+  provider_tx_ref: string | null;
+  checkout_url: string | null;
+  status: 'pending' | 'succeeded' | 'failed';
+  created_at: string;
+  updated_at: string;
+}
+
 export class PaymentService {
   private readonly replica: ReplicaClient;
   private readonly events: EventPublisher;
@@ -59,6 +95,9 @@ export class PaymentService {
   private readonly provider: PaymentProvider;
   private readonly orchestrator: OrchestratorClient;
   private readonly notifications: NotificationService | null;
+  private readonly operations: OperationsService | null;
+  private readonly wallet: WalletService | null;
+  private readonly authDb: D1Database | null;
   /**
    * Inbound webhook verification is a *Flutterwave* concern and is deliberately independent of
    * `provider`: `PAYMENT_PROVIDER` selects who charges the tourist, not who may call the webhook.
@@ -78,12 +117,18 @@ export class PaymentService {
     /** Verifier for the inbound webhook; defaults to the configured Flutterwave adapter. */
     webhookVerifier?: PaymentProvider | null;
     notifications?: NotificationService | null;
+    operations?: OperationsService | null;
+    wallet?: WalletService | null;
+    authDb?: D1Database | null;
   }) {
     this.replica = deps.replica;
     this.events = deps.events;
     this.config = deps.config;
     this.orchestrator = deps.orchestrator;
     this.notifications = deps.notifications ?? null;
+    this.operations = deps.operations ?? null;
+    this.wallet = deps.wallet ?? null;
+    this.authDb = deps.authDb ?? null;
     this.provider = deps.provider ?? buildProvider(deps.config);
     this.webhookVerifier =
       deps.webhookVerifier !== undefined ? deps.webhookVerifier : buildWebhookVerifier(deps.config);
@@ -104,6 +149,24 @@ export class PaymentService {
    * auditable `pending` payment instead of losing the attempt.
    */
   async createPayment(input: CreatePaymentInput): Promise<CreatePaymentOutput> {
+    const quoteRow = await this.replica.getRow('quotes', input.invoice.quote_ref);
+    if (
+      quoteRow === null ||
+      input.invoice.trip_ref !== input.trip.ref ||
+      input.invoice.amount_usd !== parseRow('quotes', quoteRow).total_usd ||
+      this.operations === null ||
+      !(await this.operations.isQuoteVerified(input.invoice.quote_ref))
+    ) {
+      throw ApiError.conflict(
+        'Payment is unavailable until the complete quote has verified supplier prices and availability.',
+      );
+    }
+    if (this.provider.simulated && (!this.config.demoMode || this.config.isProduction)) {
+      throw new ApiError(
+        'upstream_error',
+        'Simulated payments are disabled for Premium travel. Configure SasPay or another live provider.',
+      );
+    }
     const paymentRef = newRawRef('pay');
     const amountCents = input.invoice.amount_usd as Cents;
     if (amountCents <= 0) {
@@ -189,6 +252,7 @@ export class PaymentService {
     try {
       charge = await this.provider.createCharge({
         paymentRef,
+        idempotencyKey: paymentRef,
         tripRef: input.trip.ref,
         invoiceRef: input.invoice.ref,
         amountCents,
@@ -219,6 +283,198 @@ export class PaymentService {
       checkoutUrl: charge.checkoutUrl,
       simulated: charge.simulated,
     };
+  }
+
+  /** Starts an account-owned hosted pay-in or wallet top-up, independent of trips and invoices. */
+  async createPaymentIntent(input: CreatePaymentIntentInput): Promise<PaymentIntentResponse> {
+    const db = this.requireAuthDb();
+    if (this.provider.name === 'simulator' || this.provider.simulated) {
+      throw new ApiError(
+        'upstream_error',
+        'A real payment provider must be configured before starting a hosted payment.',
+      );
+    }
+    if (this.provider.name !== 'saspay' && this.provider.name !== 'flutterwave') {
+      throw new ApiError(
+        'upstream_error',
+        'The configured provider does not support hosted pay-ins.',
+      );
+    }
+    if (this.provider.name === 'saspay' && this.config.saspay === null) {
+      throw new ApiError('upstream_error', 'SASPAY_API_KEY is not configured on this deployment.');
+    }
+    if (this.provider.name === 'flutterwave' && this.config.flutterwave === null) {
+      throw new ApiError('upstream_error', 'Flutterwave credentials are not configured.');
+    }
+    if (
+      !Number.isSafeInteger(input.amountMinor) ||
+      input.amountMinor < PAYMENT_AMOUNT_MINOR_MIN ||
+      input.amountMinor > PAYMENT_AMOUNT_MINOR_MAX ||
+      (input.method === 'card' && input.currency !== 'USD') ||
+      (input.method === 'momo' && input.currency !== 'RWF') ||
+      (input.currency === 'RWF' && input.amountMinor % 100 !== 0) ||
+      (input.method === 'momo' && input.phone === undefined) ||
+      (input.purpose === 'wallet_top_up' &&
+        (input.currency !== 'USD' || input.method !== 'card' || input.phone !== undefined))
+    ) {
+      throw ApiError.badRequest('The amount, currency, method, or phone number is invalid.');
+    }
+    if (this.config.publicAppOrigin === null) {
+      throw new ApiError(
+        'upstream_error',
+        'PUBLIC_APP_ORIGIN must be configured before starting hosted checkout.',
+      );
+    }
+
+    const purpose = input.purpose ?? 'payin';
+    const reference = input.reference?.trim() || null;
+    const fingerprint = await paymentIntentFingerprint({
+      amountMinor: input.amountMinor,
+      currency: input.currency,
+      method: input.method,
+      purpose,
+      phone: input.phone ?? null,
+      reference,
+    });
+    const existing = await db
+      .prepare(
+        `SELECT * FROM standalone_payment_intents
+         WHERE account_ref = ? AND idempotency_key = ? LIMIT 1`,
+      )
+      .bind(input.accountRef, input.idempotencyKey)
+      .first<StandalonePaymentRow>();
+    if (existing !== null) {
+      if (existing.request_fingerprint !== fingerprint) {
+        throw ApiError.conflict('This idempotency key was already used for a different payment.');
+      }
+      // Reusing the same payment reference is safe because SasPay receives it as Idempotency-Key.
+      if (
+        existing.purpose === 'wallet_top_up' &&
+        existing.provider === 'saspay' &&
+        existing.status === 'pending' &&
+        existing.provider_tx_ref === null
+      ) {
+        return this.startPaymentIntentCharge(existing, input);
+      }
+      return this.paymentIntentResponse(existing);
+    }
+
+    const paymentRef = newRawRef('pay');
+    const now = nowIso();
+    await db
+      .prepare(
+        `INSERT INTO standalone_payment_intents (
+          payment_ref, account_ref, purpose, idempotency_key, request_fingerprint, amount_minor,
+          currency, method, reference, provider, provider_tx_ref, checkout_url, status,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 'pending', ?, ?)
+        ON CONFLICT(account_ref, idempotency_key) DO NOTHING`,
+      )
+      .bind(
+        paymentRef,
+        input.accountRef,
+        purpose,
+        input.idempotencyKey,
+        fingerprint,
+        input.amountMinor,
+        input.currency,
+        input.method,
+        reference,
+        this.provider.name,
+        now,
+        now,
+      )
+      .run();
+
+    const reserved = await db
+      .prepare(
+        `SELECT * FROM standalone_payment_intents
+         WHERE account_ref = ? AND idempotency_key = ? LIMIT 1`,
+      )
+      .bind(input.accountRef, input.idempotencyKey)
+      .first<StandalonePaymentRow>();
+    if (reserved === null) {
+      throw new ApiError('internal_error', 'The payment reservation could not be read.');
+    }
+    if (reserved.payment_ref !== paymentRef) {
+      if (reserved.request_fingerprint !== fingerprint) {
+        throw ApiError.conflict('This idempotency key was already used for a different payment.');
+      }
+      return this.paymentIntentResponse(reserved);
+    }
+
+    return this.startPaymentIntentCharge(reserved, input);
+  }
+
+  private async startPaymentIntentCharge(
+    row: StandalonePaymentRow,
+    input: CreatePaymentIntentInput,
+  ): Promise<PaymentIntentResponse> {
+    let charge: ChargeResult;
+    try {
+      charge = await this.providerForName(row.provider).createCharge({
+        paymentRef: row.payment_ref,
+        idempotencyKey: row.payment_ref,
+        amountCents: asCents(row.amount_minor),
+        method: row.method,
+        currency: row.currency,
+        customer: {
+          name: input.customer.name,
+          email: input.customer.email,
+          ...(input.phone === undefined ? {} : { phone: input.phone }),
+        },
+        ...(row.method === 'momo' ? { country: 'RW' } : {}),
+        paymentOptions: row.method === 'card' ? 'card' : 'mobilemoneyrwanda',
+        description:
+          row.reference === null
+            ? row.purpose === 'wallet_top_up'
+              ? 'SafariOS Wallet Top-up'
+              : 'SafariOS International Payin'
+            : `SafariOS Payin — ${row.reference}`,
+        redirectUrl: this.redirectUrl(row.payment_ref, row.purpose),
+      });
+    } catch (error) {
+      // Keep ambiguous SasPay top-up attempts pending so the same persisted provider key can
+      // safely replay the create request. Never mint a new payment reference for this attempt.
+      if (!(row.purpose === 'wallet_top_up' && row.provider === 'saspay')) {
+        await this.updatePaymentIntent(row, { status: 'failed' });
+      }
+      throw error instanceof ApiError
+        ? error
+        : new ApiError('payment_failed', 'The payment provider could not start the checkout.');
+    }
+
+    const checkoutUrl = this.validStandaloneCheckoutUrl(charge.provider, charge.checkoutUrl);
+    if (charge.simulated || checkoutUrl === null || charge.provider !== row.provider) {
+      if (!(row.purpose === 'wallet_top_up' && row.provider === 'saspay')) {
+        await this.updatePaymentIntent(row, { status: 'failed' });
+      }
+      throw new ApiError(
+        'upstream_error',
+        'The payment provider did not return a valid hosted checkout.',
+      );
+    }
+    const updated = await this.updatePaymentIntent(row, {
+      provider: charge.provider,
+      providerTxRef: charge.providerTxRef,
+      checkoutUrl,
+      status: 'pending',
+    });
+    return this.paymentIntentResponse(updated);
+  }
+
+  /** Rechecks provider state for an account-owned standalone payment. */
+  async getPaymentIntentStatus(
+    accountRef: string,
+    paymentRef: string,
+  ): Promise<PaymentIntentResponse> {
+    let row = await this.findPaymentIntent(accountRef, paymentRef);
+    if (row === null) throw ApiError.notFound('Payment not found.');
+    if (row.status === 'pending' && row.provider_tx_ref !== null) {
+      row = await this.confirmPaymentIntent(row);
+    }
+    if (row.status === 'succeeded') await this.ensureWalletTopUpCredited(row);
+    return this.paymentIntentResponse(row);
   }
 
   /**
@@ -258,7 +514,7 @@ export class PaymentService {
       providerTxRef: verification.providerTxRef ?? payment.provider_tx_ref,
     });
     await this.settleInvoice(payment);
-    await this.confirmTrip(payment.trip_ref, now);
+    await this.markAwaitingSuppliers(payment, now);
 
     await this.events.emitForTrip({
       type: 'payment_updated',
@@ -389,7 +645,27 @@ export class PaymentService {
   }): Promise<{ status: 'ok'; outcome: 'confirmed' | 'ignored' | 'unknown_payment' }> {
     const paymentRef = payload.data.tx_ref;
     const row = await this.replica.getRow('payments', paymentRef);
-    if (row === null) return { status: 'ok', outcome: 'unknown_payment' };
+    if (row === null) {
+      const intent = await this.findPaymentIntentByRef(paymentRef);
+      if (intent === null) return { status: 'ok', outcome: 'unknown_payment' };
+      if (intent.provider !== 'flutterwave') {
+        return { status: 'ok', outcome: 'ignored' };
+      }
+      if (intent.status === 'succeeded') {
+        await this.ensureWalletTopUpCredited(intent);
+        return { status: 'ok', outcome: 'confirmed' };
+      }
+      if (intent.status !== 'pending') return { status: 'ok', outcome: 'ignored' };
+      if (payload.data.status !== 'successful') {
+        await this.updatePaymentIntent(intent, { status: 'failed' });
+        return { status: 'ok', outcome: 'ignored' };
+      }
+      const confirmed = await this.confirmPaymentIntent(intent, String(payload.data.id));
+      return {
+        status: 'ok',
+        outcome: confirmed.status === 'succeeded' ? 'confirmed' : 'ignored',
+      };
+    }
     const payment = parseRow('payments', row);
 
     if (payload.data.status !== 'successful') {
@@ -418,6 +694,82 @@ export class PaymentService {
       return { ok: false, reason: 'FLW_WEBHOOK_HASH is not configured on this deployment.' };
     }
     return this.webhookVerifier.verifyWebhookSignature(presented);
+  }
+
+  async verifySasPayWebhook(input: {
+    readonly rawBody: string;
+    readonly signature: string | null;
+    readonly timestamp: string | null;
+  }): Promise<{ readonly ok: boolean; readonly reason: string | null }> {
+    return verifySasPayWebhookSignature({
+      rawBody: input.rawBody,
+      signature: input.signature,
+      timestamp: input.timestamp,
+      secret: this.config.saspay?.webhookSecret,
+    });
+  }
+
+  async handleSasPayWebhook(payload: {
+    readonly event: string;
+    readonly data: Record<string, unknown>;
+  }): Promise<{ status: 'ok'; outcome: 'confirmed' | 'ignored' | 'unknown_payment' }> {
+    if (payload.event === 'webhook.test' || payload.event === 'transaction.created') {
+      return { status: 'ok', outcome: 'ignored' };
+    }
+    if (
+      payload.event !== 'transaction.success' &&
+      payload.event !== 'transaction.failed' &&
+      payload.event !== 'transaction.cancelled'
+    ) {
+      return { status: 'ok', outcome: 'ignored' };
+    }
+
+    const data = payload.data;
+    const rawMeta = data['metadata'];
+    const metadataPaymentRef =
+      typeof rawMeta === 'object' &&
+      rawMeta !== null &&
+      !Array.isArray(rawMeta) &&
+      typeof (rawMeta as Record<string, unknown>)['safarios_payment_ref'] === 'string'
+        ? ((rawMeta as Record<string, unknown>)['safarios_payment_ref'] as string)
+        : null;
+    const checkoutSessionId =
+      typeof data['checkout_session'] === 'string' ? data['checkout_session'] : null;
+
+    if (metadataPaymentRef !== null) {
+      const row = await this.replica.getRow('payments', metadataPaymentRef);
+      if (row !== null) {
+        const payment = parseRow('payments', row);
+        if (payment.provider !== 'saspay') return { status: 'ok', outcome: 'ignored' };
+        if (payment.status === 'succeeded') return { status: 'ok', outcome: 'confirmed' };
+        if (payment.status !== 'pending') return { status: 'ok', outcome: 'ignored' };
+        const result = await this.confirmPayment({ paymentRef: payment.ref });
+        return {
+          status: 'ok',
+          outcome: result.status === 'succeeded' ? 'confirmed' : 'ignored',
+        };
+      }
+    }
+
+    let intent =
+      metadataPaymentRef !== null ? await this.findPaymentIntentByRef(metadataPaymentRef) : null;
+    if (intent === null && checkoutSessionId !== null) {
+      intent = await this.findPaymentIntentByProviderTxRef('saspay', checkoutSessionId);
+    }
+    if (intent === null) return { status: 'ok', outcome: 'unknown_payment' };
+    if (intent.provider !== 'saspay') return { status: 'ok', outcome: 'ignored' };
+    if (intent.status === 'succeeded') {
+      await this.ensureWalletTopUpCredited(intent);
+      return { status: 'ok', outcome: 'confirmed' };
+    }
+    if (intent.status !== 'pending' || intent.provider_tx_ref === null) {
+      return { status: 'ok', outcome: 'ignored' };
+    }
+    const confirmed = await this.confirmPaymentIntent(intent);
+    return {
+      status: 'ok',
+      outcome: confirmed.status === 'succeeded' ? 'confirmed' : 'ignored',
+    };
   }
 
   /* ----------------------------------------------------------------------- */
@@ -500,60 +852,292 @@ export class PaymentService {
     return total;
   }
 
-  /** Moves the trip to `confirmed` and announces it. */
-  private async confirmTrip(tripRef: string, now: string): Promise<void> {
-    const row = await this.replica.getRow('trips', tripRef);
+  /**
+   * Records the full Premium payment and places the trip in `awaiting_supplier_confirmation`.
+   * A trip NEVER jumps directly to `confirmed` on payment alone — only verified supplier
+   * agreements recorded by an operator move bookings and the trip to `confirmed`.
+   */
+  private async markAwaitingSuppliers(payment: PaymentRow, now: string): Promise<void> {
+    if (this.operations !== null) {
+      await this.operations.markFullPaymentAwaitingSuppliers(payment.trip_ref, now);
+    }
+    if (this.wallet !== null && this.authDb !== null) {
+      try {
+        const trip = await this.replica.getRow('trips', payment.trip_ref);
+        const customer =
+          trip !== null && typeof trip['customer_ref'] === 'string'
+            ? await this.replica.getRow('customers', trip['customer_ref'])
+            : null;
+        const email =
+          typeof customer?.['email'] === 'string' ? customer['email'].trim().toLowerCase() : null;
+        if (email !== null && email !== '') {
+          const acc = await this.authDb
+            .prepare('SELECT account_ref FROM tourist_accounts WHERE email_normalized = ? LIMIT 1')
+            .bind(email)
+            .first<{ account_ref: string }>();
+          if (acc !== null) {
+            await this.wallet.recordClientPaymentLedger({
+              accountRef: acc.account_ref,
+              tripRef: payment.trip_ref,
+              paymentRef: payment.ref,
+              amountCents: payment.amount_usd as Cents,
+              description: `Premium full payment (${payment.method})`,
+            });
+          }
+        }
+      } catch {
+        // Ledger enrichment must never block payment settlement.
+      }
+    }
+    const row = await this.replica.getRow('trips', payment.trip_ref);
     if (row === null) return;
     const trip = parseRow('trips', row);
-    if (trip.status === 'confirmed' || trip.status === 'in_progress') return;
-    const updated: TripRow = { ...trip, status: 'confirmed', updated_at: now };
-    await this.replica.append('trips', updated as unknown as Record<string, unknown>, {
-      syncState: 'pending',
-    });
     await this.events.emitForTrip({
       type: 'trip_updated',
-      tripRef,
-      data: { tripRef, status: 'confirmed', changedFields: ['status'] },
+      tripRef: payment.trip_ref,
+      data: { tripRef: payment.trip_ref, status: trip.status, changedFields: ['payments'] },
     });
     await this.events.notifyTourist({
-      tripRef,
+      tripRef: payment.trip_ref,
       level: 'info',
-      title: 'Trip confirmed',
-      body: 'Your deposit is in. We are now booking your hotels, permits and driver.',
+      title: 'Full payment received — preparation is open',
+      body: 'Your full Premium payment is recorded. Travel preparation is now open while an operator confirms each supplier; bookings are not marked confirmed until written supplier evidence is recorded.',
     });
+  }
+
+  private requireAuthDb(): D1Database {
+    if (this.authDb === null) {
+      throw new ApiError('internal_error', 'The payment database is not configured.');
+    }
+    return this.authDb;
+  }
+
+  private async findPaymentIntent(
+    accountRef: string,
+    paymentRef: string,
+  ): Promise<StandalonePaymentRow | null> {
+    return this.requireAuthDb()
+      .prepare(
+        `SELECT * FROM standalone_payment_intents
+         WHERE account_ref = ? AND payment_ref = ? LIMIT 1`,
+      )
+      .bind(accountRef, paymentRef)
+      .first<StandalonePaymentRow>();
+  }
+
+  private async findPaymentIntentByRef(paymentRef: string): Promise<StandalonePaymentRow | null> {
+    try {
+      return await this.requireAuthDb()
+        .prepare('SELECT * FROM standalone_payment_intents WHERE payment_ref = ? LIMIT 1')
+        .bind(paymentRef)
+        .first<StandalonePaymentRow>();
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (msg.includes('no such table:')) return null;
+      throw error;
+    }
+  }
+
+  private async findPaymentIntentByProviderTxRef(
+    provider: StandalonePaymentRow['provider'],
+    providerTxRef: string,
+  ): Promise<StandalonePaymentRow | null> {
+    try {
+      return await this.requireAuthDb()
+        .prepare(
+          `SELECT * FROM standalone_payment_intents
+           WHERE provider = ? AND provider_tx_ref = ? LIMIT 1`,
+        )
+        .bind(provider, providerTxRef)
+        .first<StandalonePaymentRow>();
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (msg.includes('no such table:')) return null;
+      throw error;
+    }
+  }
+
+  private paymentIntentResponse(row: StandalonePaymentRow): PaymentIntentResponse {
+    return {
+      paymentRef: row.payment_ref,
+      status: row.status,
+      purpose: row.purpose,
+      amountMinor: row.amount_minor,
+      currency: row.currency,
+      method: row.method,
+      provider: row.provider,
+      checkoutUrl: row.status === 'pending' ? row.checkout_url : null,
+    };
+  }
+
+  private async updatePaymentIntent(
+    row: StandalonePaymentRow,
+    patch: {
+      status: StandalonePaymentRow['status'];
+      provider?: StandalonePaymentRow['provider'];
+      providerTxRef?: string | null;
+      checkoutUrl?: string | null;
+    },
+  ): Promise<StandalonePaymentRow> {
+    const updated: StandalonePaymentRow = {
+      ...row,
+      status: patch.status,
+      ...(patch.provider === undefined ? {} : { provider: patch.provider }),
+      ...(patch.providerTxRef === undefined ? {} : { provider_tx_ref: patch.providerTxRef }),
+      ...(patch.checkoutUrl === undefined ? {} : { checkout_url: patch.checkoutUrl }),
+      updated_at: nowIso(),
+    };
+    await this.requireAuthDb()
+      .prepare(
+        `UPDATE standalone_payment_intents
+         SET provider = ?, provider_tx_ref = ?, checkout_url = ?, status = ?, updated_at = ?
+         WHERE payment_ref = ? AND status = 'pending'`,
+      )
+      .bind(
+        updated.provider,
+        updated.provider_tx_ref,
+        updated.checkout_url,
+        updated.status,
+        updated.updated_at,
+        updated.payment_ref,
+      )
+      .run();
+    const saved = await this.findPaymentIntentByRef(updated.payment_ref);
+    if (saved === null) {
+      throw new ApiError('internal_error', 'The payment status could not be read after update.');
+    }
+    return saved;
+  }
+
+  private async confirmPaymentIntent(
+    row: StandalonePaymentRow,
+    providerTxRef?: string,
+  ): Promise<StandalonePaymentRow> {
+    if (row.status === 'succeeded') {
+      await this.ensureWalletTopUpCredited(row);
+      return row;
+    }
+    if (row.status !== 'pending' || row.provider_tx_ref === null) return row;
+    const verification = await this.providerForName(row.provider).verify({
+      providerTxRef: providerTxRef ?? row.provider_tx_ref,
+      txRef: row.payment_ref,
+      expectedAmountCents: asCents(row.amount_minor),
+      expectedCurrency: row.currency,
+    });
+    if (verification.status === 'pending') return row;
+    if (!verification.ok || verification.status !== 'succeeded') {
+      return this.updatePaymentIntent(row, { status: 'failed', checkoutUrl: null });
+    }
+    if (
+      row.purpose === 'wallet_top_up' &&
+      (verification.txRef !== row.payment_ref ||
+        verification.currency?.toUpperCase() !== row.currency ||
+        verification.amountCents === null ||
+        verification.amountCents < row.amount_minor)
+    ) {
+      return this.updatePaymentIntent(row, { status: 'failed', checkoutUrl: null });
+    }
+    const confirmed = await this.updatePaymentIntent(row, {
+      status: 'succeeded',
+      providerTxRef: verification.providerTxRef ?? row.provider_tx_ref,
+      checkoutUrl: null,
+    });
+    if (confirmed.status === 'succeeded') await this.ensureWalletTopUpCredited(confirmed);
+    return confirmed;
+  }
+
+  private async ensureWalletTopUpCredited(row: StandalonePaymentRow): Promise<void> {
+    if (row.purpose !== 'wallet_top_up' || row.status !== 'succeeded') return;
+    if (this.wallet === null) {
+      throw new ApiError('internal_error', 'The wallet ledger is not configured.');
+    }
+    await this.wallet.creditClientPayment({
+      accountRef: row.account_ref,
+      paymentRef: row.payment_ref,
+      amountCents: asCents(row.amount_minor),
+      description: `Verified wallet top-up via ${row.provider}.`,
+    });
+  }
+
+  private validStandaloneCheckoutUrl(provider: ProviderName, value: string | null): string | null {
+    if (value === null) return null;
+    try {
+      const url = new URL(value);
+      if (url.protocol !== 'https:') return null;
+      if (provider === 'flutterwave') {
+        return url.hostname === 'checkout.flutterwave.com' ? url.toString() : null;
+      }
+      if (provider === 'saspay') {
+        const sandbox = this.config.saspay?.apiKey.startsWith('sk_test_') ?? false;
+        const allowedHosts = sandbox
+          ? new Set(['pay.saspay.me', 'sandbox-checkout.saspay.me', 'sandbox-pay.saspay.me'])
+          : new Set(['pay.saspay.me']);
+        return allowedHosts.has(url.hostname) ? url.toString() : null;
+      }
+      return null;
+    } catch {
+      return null;
+    }
   }
 
   private providerFor(payment: PaymentRow): PaymentProvider {
-    if (payment.provider === 'saspay') {
-      if (this.config.saspay === null) {
-        throw new ApiError(
-          'upstream_error',
-          'SASPAY_API_KEY is not configured on this deployment.',
-        );
-      }
-      return new SasPayPaymentProvider(this.config.saspay);
+    return this.providerForName(payment.provider as ProviderName);
+  }
+
+  private providerForName(provider: ProviderName): PaymentProvider {
+    const saspayConfig = this.config.saspay;
+    if (provider === 'saspay' && saspayConfig === null) {
+      throw new ApiError('upstream_error', 'SASPAY_API_KEY is not configured on this deployment.');
     }
-    if (payment.provider === 'flutterwave') {
-      if (this.config.flutterwave === null) {
+    const flutterwaveConfig = this.config.flutterwave;
+    if (provider === 'flutterwave' && flutterwaveConfig === null) {
+      throw new ApiError('upstream_error', 'Flutterwave credentials are not configured.');
+    }
+    if (provider === this.provider.name) return this.provider;
+    if (provider === 'saspay') {
+      if (saspayConfig === null) throw new ApiError('upstream_error', 'SasPay is not configured.');
+      return new SasPayPaymentProvider(saspayConfig);
+    }
+    if (provider === 'flutterwave') {
+      if (flutterwaveConfig === null) {
         throw new ApiError('upstream_error', 'Flutterwave credentials are not configured.');
       }
-      return new FlutterwavePaymentProvider(this.config.flutterwave);
+      return new FlutterwavePaymentProvider(flutterwaveConfig);
     }
-    if (payment.provider === 'simulator') return new SimulatorPaymentProvider();
+    if (provider === 'simulator') return new SimulatorPaymentProvider();
     throw ApiError.conflict('This payment method cannot be verified automatically.');
   }
 
-  private redirectUrl(paymentRef: string): string | undefined {
+  private redirectUrl(
+    paymentRef: string,
+    purpose: 'payin' | 'wallet_top_up' = 'payin',
+  ): string | undefined {
     const base = this.config.publicAppOrigin;
     if (base === null) return undefined;
     try {
-      const url = new URL('/pay', base);
+      // `/deposit` remains trip-bound; account-owned top-ups return to the wallet.
+      const url = new URL(purpose === 'wallet_top_up' ? '/wallet' : '/deposit', base);
       url.searchParams.set('paymentRef', paymentRef);
       return url.toString();
     } catch {
       return undefined;
     }
   }
+}
+
+async function paymentIntentFingerprint(input: {
+  amountMinor: number;
+  currency: 'USD' | 'RWF';
+  method: 'momo' | 'card';
+  purpose: 'payin' | 'wallet_top_up';
+  phone: string | null;
+  reference: string | null;
+}): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(JSON.stringify(input)),
+  );
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 /** Selects the provider from `PAYMENT_PROVIDER`, falling back to the simulator when unconfigured. */

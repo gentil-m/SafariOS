@@ -77,7 +77,7 @@ export function ItineraryDays({ steps }: { steps: readonly TripStepView[] }) {
           <h3 className="mb-1 text-sm font-bold uppercase tracking-wide text-ink-soft">
             Day {String(day)}
           </h3>
-          <ol className="divide-y divide-line rounded-card border border-line bg-surface px-3">
+          <ol className="panel-solid divide-y divide-line px-3">
             {daySteps.map((step) => (
               <StepItem key={step.stepRef} step={step} />
             ))}

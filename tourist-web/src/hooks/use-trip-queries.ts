@@ -8,6 +8,7 @@
 
 import type {
   AcceptQuoteResponse,
+  ApproveSimulateTripResponse,
   AssistantAnswerResponse,
   CreatePaymentResponse,
   TodayProgramme,
@@ -18,6 +19,7 @@ import type {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   acceptQuote,
+  approveSimulateTrip,
   askAssistant,
   createPayment,
   getPaymentStatus,
@@ -69,6 +71,29 @@ export function useTripRequestsQuery(enabled = true) {
     queryFn: ({ signal }) => getTripRequests(signal),
     enabled,
     refetchOnWindowFocus: true,
+  });
+}
+
+/** Approves a trip request by simulation (demo/dev mode) and refreshes request & trip views. */
+export function useApproveSimulateTrip() {
+  const queryClient = useQueryClient();
+  return useMutation<ApproveSimulateTripResponse, unknown, string>({
+    mutationFn: approveSimulateTrip,
+    onSuccess: async (data, tripRef) => {
+      queryClient.setQueryData<TripRequestsResponse>(queryKeys.tripRequests, (prev) =>
+        prev === undefined
+          ? prev
+          : {
+              ...prev,
+              requests: prev.requests.map((item) => (item.tripRef === tripRef ? data.trip : item)),
+            },
+      );
+      queryClient.setQueryData<TripView>(queryKeys.trip(tripRef), data.trip);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.tripRequests }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.trip(tripRef) }),
+      ]);
+    },
   });
 }
 

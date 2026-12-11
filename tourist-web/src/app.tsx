@@ -3,14 +3,22 @@
  */
 import { Route, Routes } from 'react-router';
 import { AppShell } from './components/app-shell';
-import { GuestRoute, OnboardingRoute, ProtectedRoute } from './components/auth-route-guards';
+import {
+  GuestRoute,
+  OnboardingRoute,
+  OperatorRoute,
+  ProtectedRoute,
+} from './components/auth-route-guards';
 import { AboutPage } from './pages/about';
 import { AssistantAdminReviewPage } from './pages/assistant-admin-review';
 import { AssistantWorkspaceApp } from './pages/assistant-workspace';
 import { AuthGoogleCallbackPage } from './pages/auth-google-callback';
+import { BlogEditPage } from './pages/blog-edit';
+import { BlogsPage } from './pages/blogs';
 import { ChatPage } from './pages/chat';
 import { CurrentTravelPage } from './pages/current-travel';
 import { DashboardPage } from './pages/dashboard';
+import { DepositPage } from './pages/deposit';
 import { FormDetailPage } from './pages/form-detail';
 import { NewFormPage } from './pages/form-new';
 import { FormsPage } from './pages/forms';
@@ -23,8 +31,12 @@ import { OnboardingGooglePage } from './pages/onboarding/google';
 import { OnboardingLegalPage } from './pages/onboarding/legal';
 import { OnboardingPaymentPage } from './pages/onboarding/payment';
 import { OnboardingProfilePage } from './pages/onboarding/profile';
-import { PayPage } from './pages/pay';
+import { OperatorLoginPage } from './pages/operator-login';
+import { OperatorWorkspacePage } from './pages/operator-workspace';
+import { PayoutsPage } from './pages/payouts';
+import { PricingPage } from './pages/pricing';
 import { PrivacyPage } from './pages/privacy';
+import { PublicBlogPage } from './pages/public-blog';
 import { PublicFormPage } from './pages/public-form';
 import { QuotePage } from './pages/quote';
 import { SettingsPage } from './pages/settings';
@@ -32,6 +44,7 @@ import { SitesPage } from './pages/sites';
 import { TermsPage } from './pages/terms';
 import { TripPage } from './pages/trip';
 import { TripRequestsPage } from './pages/trip-requests';
+import { WalletPage } from './pages/wallet';
 
 export function AppRoutes() {
   const hostname = window.location.hostname.toLowerCase();
@@ -55,6 +68,7 @@ export function AppRoutes() {
         link and must not be redirected to sign in.
       */}
       <Route path="f/:slug" element={<PublicFormPage />} />
+      <Route path="blog/:slug" element={<PublicBlogPage />} />
       <Route element={<GuestRoute />}>
         <Route path="login" element={<LoginPage />} />
       </Route>
@@ -66,6 +80,7 @@ export function AppRoutes() {
         <Route path="onboarding/legal" element={<OnboardingLegalPage />} />
       </Route>
       <Route element={<AppShell />}>
+        <Route path="pricing" element={<PricingPage />} />
         <Route element={<ProtectedRoute />}>
           <Route index element={<DashboardPage />} />
           <Route path="trip" element={<TripPage />} />
@@ -77,13 +92,22 @@ export function AppRoutes() {
           <Route path="forms" element={<FormsPage />} />
           <Route path="forms/new" element={<NewFormPage />} />
           <Route path="forms/:formRef" element={<FormDetailPage />} />
+          <Route path="blogs" element={<BlogsPage />} />
+          <Route path="blogs/new" element={<BlogEditPage />} />
+          <Route path="blogs/:blogRef" element={<BlogEditPage />} />
           <Route path="quote" element={<QuotePage />} />
-          <Route path="pay" element={<PayPage />} />
+          <Route path="deposit" element={<DepositPage />} />
+          <Route path="pay" element={<PayoutsPage />} />
+          <Route path="wallet" element={<WalletPage />} />
           <Route path="live" element={<MyTripPage />} />
           <Route path="settings" element={<SettingsPage />} />
-          <Route path="admin/assistants" element={<AssistantAdminReviewPage />} />
           <Route path="*" element={<NotFoundPage />} />
         </Route>
+      </Route>
+      <Route path="operator/login" element={<OperatorLoginPage />} />
+      <Route element={<OperatorRoute />}>
+        <Route path="operator" element={<OperatorWorkspacePage />} />
+        <Route path="admin/assistants" element={<AssistantAdminReviewPage />} />
       </Route>
     </Routes>
   );

@@ -14,26 +14,35 @@ import {
   readGoogleTokenEncryptionKey,
   readInboundKeys,
 } from '../env';
+import { PayoutService } from '../payments/payout-service';
 import { PaymentService } from '../payments/service';
 import { loadInboundKeys } from '../workpeg/inbound-keys';
 import { AgentLogService } from './agent-logs';
 import { AssistantMarketplaceService } from './assistants/marketplace';
 import { AuthService } from './auth/service';
+import { BlogService } from './blogs';
 import { GoogleCalendarSyncService } from './calendar/google-sync';
+import { ProposalQuotesService } from './discover/proposal-quotes';
 import { DiscoverService } from './discover/service';
 import { TripDiscoveryService } from './discover/trip-discovery';
+import { EconomicsService } from './economics';
 import { EventPublisher } from './events';
 import { InquiryFormsService } from './inquiry-forms';
 import { readMailConfig } from './mail';
 import { type NotificationBackground, NotificationService } from './notifications';
+import { OperationsService } from './operations';
 import { OperatorService } from './operator';
+import { OperatorAuthService } from './operator-auth';
+import { PilotAnalyticsService } from './pilot-analytics';
 import { ReplicaClient } from './replica-client';
+import { TravelerReportsService } from './reports';
 import { SimulatorService } from './simulator';
 import { SyncService } from './sync';
 import { TouristSitesService } from './tourist-sites';
 import { TravelReadinessService } from './travel-readiness';
 import { TripService } from './trips/service';
 import { VoiceSessionService } from './voice/session';
+import { WalletService } from './wallet';
 
 const DEFAULT_PUBLIC_APP_ORIGIN = 'http://localhost:5173';
 
@@ -90,6 +99,12 @@ export async function buildServices(
     replica,
     publicAppOrigin(env),
   );
+  const economics = new EconomicsService(env.AUTH_DB);
+  const operatorAuth = new OperatorAuthService(env.AUTH_DB, jwtSecret(env), config, auth);
+  const operations = new OperationsService(env.AUTH_DB, replica, events, economics, operatorAuth);
+  const wallet = new WalletService(env.AUTH_DB);
+  const analytics = new PilotAnalyticsService(env.AUTH_DB, replica);
+
   const trips = new TripService({
     replica,
     events,
@@ -98,7 +113,16 @@ export async function buildServices(
     writer,
     calendar,
     notifications,
+    operations,
   });
+  const reports = new TravelerReportsService(
+    env.AUTH_DB,
+    trips,
+    economics,
+    wallet,
+    analytics,
+    operatorAuth,
+  );
   const assistants = new AssistantMarketplaceService(
     env.AUTH_DB,
     env.IDENTITY_DOCS,
@@ -119,11 +143,28 @@ export async function buildServices(
     touristSites: new TouristSitesService(config.geoapifyApiKey),
     discover: new DiscoverService(config),
     tripDiscover: new TripDiscoveryService(config),
+    proposalQuotes: new ProposalQuotesService(config, economics, replica),
     sync: new SyncService({ replica, events, orchestrator }),
     operator: new OperatorService({ replica }),
+    operatorAuth,
+    economics,
+    operations,
+    wallet,
+    reports,
+    analytics,
     simulators: new SimulatorService({ replica, events, orchestrator }),
     agentLogs: new AgentLogService({ replica, namespace: env.REPLICA }),
-    payments: new PaymentService({ replica, events, config, orchestrator, notifications }),
+    payments: new PaymentService({
+      replica,
+      events,
+      config,
+      orchestrator,
+      notifications,
+      operations,
+      wallet,
+      authDb: env.AUTH_DB,
+    }),
+    payouts: new PayoutService({ db: env.AUTH_DB, config }),
     auth,
     assistants,
     calendar,
@@ -132,6 +173,11 @@ export async function buildServices(
     forms: new InquiryFormsService({
       db: env.AUTH_DB,
       mail,
+      publicAppOrigin: publicAppOrigin(env),
+    }),
+    blogs: new BlogService({
+      db: env.AUTH_DB,
+      ...(env.BLOG_MEDIA === undefined ? {} : { bucket: env.BLOG_MEDIA }),
       publicAppOrigin: publicAppOrigin(env),
     }),
   };

@@ -1,6 +1,7 @@
 /** `/chat` — destination companion with a scrollable text transcript. */
 import type { DiscoverIntent } from '@safarios/shared';
 import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router';
 import { ChatResultCards, stopChatSpeech } from '../components/chat/chat-result-cards';
 import { TextArea } from '../components/ui';
 import { petAssetUrl } from '../lib/ai-pet-catalog';
@@ -18,85 +19,56 @@ import { isPlaceDiscoveryRequest } from '../lib/chat-place-intent';
 import { type DiscoverTurn, newDiscoverId } from '../lib/discover-log';
 import './css/chat.css';
 
-const MESSAGE_PART_LENGTH = 220;
-
-function splitMessage(text: string): string[] {
-  const parts: string[] = [];
-  let remainder = text;
-
-  while (remainder.length > MESSAGE_PART_LENGTH) {
-    let breakAt = remainder.lastIndexOf(' ', MESSAGE_PART_LENGTH);
-    if (breakAt < MESSAGE_PART_LENGTH * 0.55) breakAt = MESSAGE_PART_LENGTH;
-    parts.push(remainder.slice(0, breakAt).trim());
-    remainder = remainder.slice(breakAt).trimStart();
-  }
-
-  if (remainder !== '' || parts.length === 0) parts.push(remainder);
-  return parts;
+function selectedTripHistory(tripContext: string): { role: 'user'; text: string }[] {
+  const summary = tripContext.trim();
+  if (summary.length === 0) return [];
+  const text = `Selected trip: ${summary}`.slice(0, 500);
+  return text.length < 2 ? [] : [{ role: 'user', text }];
 }
 
-function PaginatedMessage({ text }: { readonly text: string }) {
-  const parts = splitMessage(text);
-  const [partIndex, setPartIndex] = useState(0);
-  const currentPart = Math.min(partIndex, parts.length - 1);
+function discoverHistory(
+  tripContext: string,
+  previousTurns: readonly DiscoverTurn[],
+): { role: 'user' | 'assistant'; text: string }[] {
+  const context = selectedTripHistory(tripContext);
+  const prior = previousTurns.slice(context.length === 0 ? -6 : -5);
+  return [...context, ...prior.map((turn) => ({ role: turn.role, text: turn.text }))];
+}
 
+function SelectedTripNote({ text, french }: { text: string; french: boolean }) {
+  if (text === '') return null;
+  const label = french ? 'Voyage sélectionné' : 'Selected trip';
   return (
-    <div className="chat-console__message-copy">
-      <p className="chat-console__turn-copy">{parts[currentPart]}</p>
-      {parts.length <= 1 ? null : (
-        <nav className="chat-console__message-pager" aria-label="Message parts">
-          <button
-            type="button"
-            aria-label="Previous part"
-            disabled={currentPart === 0}
-            onClick={() => setPartIndex((index) => Math.max(0, index - 1))}
-          >
-            ‹
-          </button>
-          <span>
-            Part {currentPart + 1} of {parts.length}
-          </span>
-          <button
-            type="button"
-            aria-label="Next part"
-            disabled={currentPart === parts.length - 1}
-            onClick={() => setPartIndex((index) => Math.min(parts.length - 1, index + 1))}
-          >
-            ›
-          </button>
-        </nav>
-      )}
-    </div>
+    <aside className="chat-console__trip-context" aria-label={label}>
+      <p className="chat-console__eyebrow">{label}</p>
+      <p>{text}</p>
+    </aside>
   );
 }
 
 export function ChatPage() {
   const { user } = useAuth();
+  const [searchParams] = useSearchParams();
+  const tripContext = searchParams.get('tripContext')?.trim() ?? '';
   const companion = user?.companion ?? null;
   const companionName = companion?.displayName ?? 'Safari OS';
   const [chatState, setChatState] = useState<ChatConversationsState>(() => loadChatConversations());
   const chatStateRef = useRef(chatState);
+  const threadRef = useRef<HTMLDivElement>(null);
   const activeConversation =
     chatState.conversations.find((item) => item.id === chatState.activeConversationId) ??
     chatState.conversations[0];
   const turns = activeConversation?.turns ?? [];
+  const latestTurn = turns.at(-1);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyPage, setHistoryPage] = useState(0);
   const [historyPageSize, setHistoryPageSize] = useState(3);
-  const [turnPage, setTurnPage] = useState(0);
-  const [turnPageSize, setTurnPageSize] = useState(2);
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [requestLabel, setRequestLabel] = useState('');
   const [requestIntent, setRequestIntent] = useState<DiscoverIntent | null>(null);
   const requestInFlightRef = useRef(false);
-  const turnPageCount = Math.max(1, Math.ceil(turns.length / turnPageSize));
-  const visibleTurnPage = Math.min(turnPage, turnPageCount - 1);
-  const visibleTurns = turns.slice(
-    visibleTurnPage * turnPageSize,
-    (visibleTurnPage + 1) * turnPageSize,
-  );
   const historyPageCount = Math.max(1, Math.ceil(chatState.conversations.length / historyPageSize));
   const visibleHistoryPage = Math.min(historyPage, historyPageCount - 1);
   const visibleConversations = chatState.conversations.slice(
@@ -139,7 +111,7 @@ export function ChatPage() {
             : { companion: { displayName: companion.displayName, mood: companion.mood } }),
           origin: null,
           originText: null,
-          history: previousTurns.slice(-6).map((turn) => ({ role: turn.role, text: turn.text })),
+          history: discoverHistory(tripContext, previousTurns),
         });
         const assistantTurn: DiscoverTurn = {
           id: newDiscoverId(),
@@ -163,14 +135,13 @@ export function ChatPage() {
         setRequestLabel('');
       }
     },
-    [commitChatState, companion],
+    [commitChatState, companion, tripContext],
   );
 
   useEffect(() => {
     const shortViewport = window.matchMedia?.('(max-height: 520px)');
     if (shortViewport === undefined) return;
     const updatePageSizes = () => {
-      setTurnPageSize(shortViewport.matches ? 1 : 2);
       setHistoryPageSize(shortViewport.matches ? 2 : 3);
     };
     updatePageSizes();
@@ -181,8 +152,11 @@ export function ChatPage() {
   useEffect(() => () => stopChatSpeech(), []);
 
   useEffect(() => {
-    setTurnPage(Math.max(0, Math.ceil(turns.length / turnPageSize) - 1));
-  }, [turns.length, turnPageSize]);
+    const thread = threadRef.current;
+    if (thread !== null && (activeConversation !== undefined || latestTurn !== undefined)) {
+      thread.scrollTop = thread.scrollHeight;
+    }
+  }, [activeConversation, latestTurn]);
 
   function handleSubmit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
@@ -195,7 +169,6 @@ export function ChatPage() {
     commitChatState(newConversationState(chatStateRef.current));
     setDraft('');
     setFailure(null);
-    setTurnPage(0);
     setHistoryPage(0);
   }
 
@@ -203,7 +176,6 @@ export function ChatPage() {
     commitChatState(selectConversationState(chatStateRef.current, conversationId));
     setDraft('');
     setFailure(null);
-    setTurnPage(0);
     setHistoryPage(0);
   }
 
@@ -313,11 +285,13 @@ export function ChatPage() {
         </aside>
 
         <section className="chat-console__main-panel" aria-label="Companion conversation">
+          <SelectedTripNote text={tripContext} french={user?.preferredLanguage === 'fr'} />
           <div
             className="chat-console__thread"
             role="log"
             aria-live="polite"
             aria-label="Conversation"
+            ref={threadRef}
           >
             {turns.length === 0 ? (
               <div className="chat-console__empty">
@@ -331,47 +305,22 @@ export function ChatPage() {
                 </div>
               </div>
             ) : (
-              <>
-                <ol className="chat-console__turn-list">
-                  {visibleTurns.map((turn) => (
-                    <li
-                      key={turn.id}
-                      className={`chat-console__turn ${turn.role === 'user' ? 'is-user' : 'is-assistant'}`}
-                    >
-                      <p className="chat-console__turn-label">
-                        {turn.role === 'user' ? 'YOU' : companionName.toUpperCase()}
-                      </p>
-                      <PaginatedMessage text={turn.text} />
-                      {turn.role === 'assistant' && turn.cards !== undefined ? (
-                        <ChatResultCards cards={turn.cards} />
-                      ) : null}
-                    </li>
-                  ))}
-                </ol>
-                {turnPageCount > 1 ? (
-                  <nav className="chat-console__turn-pager" aria-label="Conversation messages">
-                    <button
-                      type="button"
-                      aria-label="Newer messages"
-                      disabled={visibleTurnPage === turnPageCount - 1}
-                      onClick={() => setTurnPage((page) => Math.min(turnPageCount - 1, page + 1))}
-                    >
-                      Newer
-                    </button>
-                    <span>
-                      {visibleTurnPage + 1} / {turnPageCount}
-                    </span>
-                    <button
-                      type="button"
-                      aria-label="Older messages"
-                      disabled={visibleTurnPage === 0}
-                      onClick={() => setTurnPage((page) => Math.max(0, page - 1))}
-                    >
-                      Older
-                    </button>
-                  </nav>
-                ) : null}
-              </>
+              <ol className="chat-console__turn-list">
+                {turns.map((turn) => (
+                  <li
+                    key={turn.id}
+                    className={`chat-console__turn ${turn.role === 'user' ? 'is-user' : 'is-assistant'}`}
+                  >
+                    <p className="chat-console__turn-label">
+                      {turn.role === 'user' ? 'YOU' : companionName.toUpperCase()}
+                    </p>
+                    <p className="chat-console__turn-copy">{turn.text}</p>
+                    {turn.role === 'assistant' && turn.cards !== undefined ? (
+                      <ChatResultCards cards={turn.cards} showSpeechSummary={false} />
+                    ) : null}
+                  </li>
+                ))}
+              </ol>
             )}
             {busy && requestIntent === 'discovery' ? (
               <div className="chat-console__search-status" role="status">
@@ -389,7 +338,7 @@ export function ChatPage() {
 
           {failure === null ? null : (
             <div className="chat-console__failure" role="alert">
-              <PaginatedMessage text={failure} />
+              <p className="chat-console__turn-copy">{failure}</p>
             </div>
           )}
 

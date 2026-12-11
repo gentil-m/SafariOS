@@ -9,16 +9,24 @@
  * here is $40.00, and rendering it by hand is the one mistake this page must never make.
  */
 
-import type { Cents, QuoteUnavailableReason, QuoteView, UnroutableRoute } from '@safarios/shared';
-import { useEffect, useState } from 'react';
+import type {
+  Cents,
+  QuoteUnavailableReason,
+  QuoteView,
+  TripClarification,
+  UnroutableRoute,
+} from '@safarios/shared';
+import { useQueryClient } from '@tanstack/react-query';
+import { type FormEvent, useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import { InvalidLink } from '../components/invalid-link';
 import { TripError, TripLoading } from '../components/trip-load-fallback';
 import { ItineraryDays } from '../components/trip-steps';
-import { Banner, Button, Card, EmptyState, Pill, SectionTitle } from '../components/ui';
+import { Banner, Button, Card, EmptyState, Pill, SectionTitle, TextArea } from '../components/ui';
 import { useAcceptQuote, useTripQuery } from '../hooks/use-trip-queries';
-import { isAccessError, isApiError } from '../lib/api';
+import { addTripClarification, isAccessError, isApiError } from '../lib/api';
 import { dateRange, money, TRIP_STATUS_LABELS } from '../lib/format';
+import { queryKeys } from '../lib/query-keys';
 import { useTripSession } from '../lib/trip-session-context';
 
 const LINE_KIND_LABEL: Record<QuoteView['lines'][number]['kind'], string> = {
@@ -34,7 +42,11 @@ export function QuotePage() {
   const { session } = useTripSession();
   const trip = useTripQuery();
   const acceptQuote = useAcceptQuote();
+  const queryClient = useQueryClient();
   const [acceptError, setAcceptError] = useState<string | null>(null);
+  const [clarificationText, setClarificationText] = useState('');
+  const [clarificationBusy, setClarificationBusy] = useState(false);
+  const [clarificationError, setClarificationError] = useState<string | null>(null);
   const [accessFailure, setAccessFailure] = useState(false);
   const accessError = trip.isError && isAccessError(trip.error);
 
@@ -75,15 +87,52 @@ export function QuotePage() {
     }
   }
 
+  async function handleClarificationSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    if (session === null || clarificationText.trim() === '') return;
+    setClarificationBusy(true);
+    setClarificationError(null);
+    try {
+      await addTripClarification(session.tripRef, session.tripToken, {
+        message: clarificationText.trim(),
+      });
+      setClarificationText('');
+      await queryClient.invalidateQueries({ queryKey: queryKeys.trip(session.tripRef) });
+    } catch (error) {
+      setClarificationError(
+        isApiError(error) ? error.message : 'Could not send clarification message.',
+      );
+    } finally {
+      setClarificationBusy(false);
+    }
+  }
+
   return (
     <div className="flex flex-col gap-5">
       <header className="flex flex-col gap-1">
-        <h1 className="text-xl font-black tracking-tight">{view.title}</h1>
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="text-xl font-black tracking-tight">{view.title}</h1>
+          {view.workflowStatus === undefined ? null : (
+            <Pill tone="neutral">{view.workflowStatus.replace(/_/g, ' ')}</Pill>
+          )}
+        </div>
         <p className="text-sm text-ink-soft">
           {dateRange(view.startDate, view.endDate)} · {String(view.pax)} traveller(s) ·{' '}
           {TRIP_STATUS_LABELS[view.status] ?? view.status}
         </p>
       </header>
+
+      {view.workflowStatus === 'needs_clarification' ? (
+        <Banner tone="warning" title="Operator requested clarification">
+          Review the operator’s note below and reply before the detailed quote is finalized.
+        </Banner>
+      ) : null}
+      {view.workflowStatus === 'awaiting_operator_review' ? (
+        <Banner tone="info" title="Supplier prices and availability are being verified">
+          The planning estimate is not a payable quote. SafariOS will show the full trip total only
+          after the operator records current supplier prices and availability.
+        </Banner>
+      ) : null}
 
       {quote === null ? (
         <NotPricedYet
@@ -94,11 +143,22 @@ export function QuotePage() {
         />
       ) : null}
 
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_20rem]">
-        <section aria-labelledby="itinerary-title" className="flex flex-col gap-3">
-          <SectionTitle id="itinerary-title">Day by day</SectionTitle>
-          <ItineraryDays steps={view.steps} />
-        </section>
+      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_22rem]">
+        <div className="flex flex-col gap-5">
+          <section aria-labelledby="itinerary-title" className="flex flex-col gap-3">
+            <SectionTitle id="itinerary-title">Day by day</SectionTitle>
+            <ItineraryDays steps={view.steps} />
+          </section>
+
+          <ClarificationCard
+            clarifications={view.clarifications}
+            draft={clarificationText}
+            busy={clarificationBusy}
+            error={clarificationError}
+            onDraftChange={setClarificationText}
+            onSubmit={(event) => void handleClarificationSubmit(event)}
+          />
+        </div>
 
         {quote === null ? null : (
           <QuotePanel
@@ -164,20 +224,80 @@ function QuotePanel({
           </ul>
 
           <dl className="flex flex-col gap-1 border-t border-line pt-3 text-sm">
-            <MoneyRow label="Services" value={quote.subtotalCents} />
-            <MoneyRow label="Agency margin" value={quote.marginCents} />
-            <MoneyRow label="Tax" value={quote.taxCents} />
+            {quote.breakdown === null ? (
+              <>
+                <MoneyRow label="Services" value={quote.subtotalCents} />
+                <MoneyRow label="Agency margin" value={quote.marginCents} />
+                <MoneyRow label="Tax" value={quote.taxCents} />
+              </>
+            ) : (
+              <>
+                <MoneyRow
+                  label="Supplier costs (lodges, transport, permits, guides)"
+                  value={quote.breakdown.supplierCostsCents}
+                />
+                <MoneyRow
+                  label="SafariOS Premium service fee"
+                  value={quote.breakdown.safariosServiceFeeCents}
+                />
+                {quote.breakdown.operatorMarginCents > 0 ? (
+                  <MoneyRow
+                    label="SafariOS Premium fee (10% of supplier costs)"
+                    value={quote.breakdown.operatorMarginCents}
+                  />
+                ) : null}
+                <MoneyRow
+                  label={`Commission (${quote.breakdown.commissionBeneficiary} · ${
+                    quote.breakdown.commissionMode === 'included_in_supplier_price'
+                      ? 'included in supplier price'
+                      : 'added to quote'
+                  })`}
+                  value={quote.breakdown.commissionTotalCents}
+                />
+                <MoneyRow
+                  label="Taxes on supplier items"
+                  value={quote.breakdown.taxOnSuppliersCents}
+                />
+                <MoneyRow
+                  label="Taxes on service fee"
+                  value={quote.breakdown.taxOnServiceFeeCents}
+                />
+              </>
+            )}
             <div className="mt-1 flex items-baseline justify-between border-t border-line pt-2">
               <dt className="font-semibold">Total</dt>
               <dd className="text-lg font-black tabular-nums">{money(quote.totalCents)}</dd>
             </div>
             <div className="flex items-baseline justify-between">
-              <dt className="font-semibold text-brand-strong">Deposit to pay now</dt>
+              <dt className="font-semibold text-brand-strong">Full amount due now</dt>
               <dd className="font-bold tabular-nums text-brand-strong">
-                {money(quote.depositCents)}
+                {money(quote.totalCents)}
               </dd>
             </div>
+            {quote.breakdown === null || quote.breakdown.balanceDueCents === 0 ? null : (
+              <MoneyRow
+                label="Balance due before departure"
+                value={quote.breakdown.balanceDueCents}
+              />
+            )}
           </dl>
+
+          {quote.breakdown === null ? null : (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-line bg-surface-muted p-3 text-xs text-ink-soft">
+              <p>
+                <span className="font-semibold text-ink">Cancellation:</span>{' '}
+                {quote.breakdown.cancellationTerms}
+              </p>
+              <p>
+                <span className="font-semibold text-ink">Payment schedule:</span>{' '}
+                {quote.breakdown.paymentTerms}
+              </p>
+              <p>
+                <span className="font-semibold text-ink">Confirmation rule:</span>{' '}
+                {quote.breakdown.confirmationTerms}
+              </p>
+            </div>
+          )}
 
           {quote.explanation === null ? null : (
             <p className="rounded-lg bg-surface-muted p-3 text-sm text-ink-soft">
@@ -237,14 +357,14 @@ function AcceptAction({
   if (status === 'accepted') {
     return (
       <div className="flex flex-col gap-2">
-        <Banner tone="success" title="Quote accepted">
-          Your deposit invoice is ready.
+        <Banner tone="success" title="Premium quote accepted">
+          Your invoice for the full trip total is ready.
         </Banner>
         <Link
-          to="/pay"
+          to="/deposit"
           className="inline-flex min-h-12 items-center justify-center rounded-xl bg-brand px-5 py-3 font-semibold text-white hover:bg-brand-strong"
         >
-          Pay the deposit
+          Pay the full amount
         </Link>
       </div>
     );
@@ -269,8 +389,8 @@ function AcceptAction({
         {accepting ? 'Accepting…' : 'Accept this quote'}
       </Button>
       <p className="text-xs text-ink-soft">
-        Accepting holds the price and prepares the deposit invoice. Nothing is charged yet, and you
-        can still ask for a change in the chat.
+        Accepting creates an invoice for the full approved total. Nothing is charged until you
+        complete payment, and you can still ask for a change in the chat.
       </p>
     </div>
   );
@@ -372,6 +492,70 @@ function NotPricedYet({
       <Link to="/chat" className="text-sm font-semibold text-brand underline">
         Back to the conversation
       </Link>
+    </Card>
+  );
+}
+
+function ClarificationCard({
+  clarifications,
+  draft,
+  busy,
+  error,
+  onDraftChange,
+  onSubmit,
+}: {
+  clarifications: readonly TripClarification[];
+  draft: string;
+  busy: boolean;
+  error: string | null;
+  onDraftChange: (value: string) => void;
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+}) {
+  return (
+    <Card className="flex flex-col gap-3">
+      <SectionTitle>Operator clarifications</SectionTitle>
+      {clarifications.length === 0 ? (
+        <p className="text-sm text-ink-soft">
+          Need to adjust preferences or answer an operator question before quoting? Send a note
+          here.
+        </p>
+      ) : (
+        <ul className="flex flex-col gap-2">
+          {clarifications.map((item) => (
+            <li
+              key={item.clarificationRef}
+              className="rounded-lg border border-line bg-surface-muted p-3 text-sm"
+            >
+              <div className="flex items-center justify-between gap-2 text-xs text-ink-soft">
+                <strong className="text-ink">
+                  {item.authorType === 'operator' ? 'Operator' : 'You'} · {item.authorName}
+                </strong>
+                <span>{new Date(item.createdAt).toLocaleString()}</span>
+              </div>
+              <p className="mt-1 text-ink">{item.message}</p>
+            </li>
+          ))}
+        </ul>
+      )}
+      {error === null ? null : (
+        <Banner tone="error" title="Could not send reply">
+          {error}
+        </Banner>
+      )}
+      <form className="flex flex-col gap-2" onSubmit={onSubmit}>
+        <TextArea
+          aria-label="Clarification message"
+          value={draft}
+          rows={2}
+          placeholder="Reply to operator questions or clarify trip details…"
+          onChange={(event) => onDraftChange(event.target.value)}
+        />
+        <div>
+          <Button type="submit" variant="secondary" busy={busy} disabled={draft.trim() === ''}>
+            Send clarification reply
+          </Button>
+        </div>
+      </form>
     </Card>
   );
 }

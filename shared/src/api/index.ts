@@ -20,10 +20,20 @@
  *  - `POST /api/discover`                   discoverRequestSchema → discoverResponseSchema
  *  - `POST /api/travel-readiness`           travelReadinessRequestSchema → travelReadinessResponseSchema
  *  - `POST /api/trips/request`              tripRequestBodySchema → tripRequestResponseSchema
+ *  - `GET  /api/trips/requests`             → tripRequestsResponseSchema
+ *  - `POST /api/trips/:ref/approve-simulate` → approveSimulateTripResponseSchema
  *  - `GET  /api/trips/:ref`                 → tripViewSchema
  *  - `POST /api/trips/:ref/messages`        tripMessageBodySchema → tripMessageResponseSchema
  *  - `POST /api/trips/:ref/quote/accept`    acceptQuoteBodySchema → acceptQuoteResponseSchema
  *  - `POST /api/trips/:ref/payments`        createPaymentBodySchema → createPaymentResponseSchema
+ *  - `POST /api/payments`                   createPaymentIntentBodySchema → paymentIntentResponseSchema
+ *  - `GET  /api/payments/:ref`              → paymentIntentResponseSchema
+ *  - `GET  /api/payouts`                    → payoutListResponseSchema
+ *  - `POST /api/payouts`                    createPayoutBodySchema → payoutStatusResponseSchema
+ *  - `GET  /api/payouts/:ref`               → payoutStatusResponseSchema
+ *  - `POST /api/payouts/:ref/approve`       payoutActionBodySchema → payoutStatusResponseSchema
+ *  - `POST /api/payouts/:ref/send`          payoutActionBodySchema → payoutStatusResponseSchema
+ *  - `POST /api/payouts/:ref/cancel`        payoutActionBodySchema → payoutStatusResponseSchema
  *  - `GET  /api/trips/:ref/today`           → todayProgrammeSchema
  *  - `POST /api/trips/:ref/assistant`       assistantQuestionBodySchema → assistantAnswerResponseSchema
  *  - `POST /api/webhooks/flutterwave`       flutterwaveWebhookSchema → webhookAckSchema
@@ -53,17 +63,32 @@
  *  - `GET    /api/public/forms/:slug`       → publicInquiryFormSchema
  *  - `POST   /api/public/forms/:slug/responses` inquirySubmissionBodySchema → inquirySubmissionResponseSchema
  *  - `POST   /api/forms/ai-generate`         inquiryFormAiGenerateBodySchema → inquiryFormAiDraftSchema
+ *
+ * Blog authoring under `/api/blogs`, public reading under `/api/public/blog`:
+ *  - `GET    /api/blogs`                     → blogPostsResponseSchema
+ *  - `POST   /api/blogs`                     blogPostDraftSchema → blogPostViewSchema
+ *  - `GET    /api/blogs/:blogRef`            → blogPostViewSchema
+ *  - `PUT    /api/blogs/:blogRef`            blogPostDraftSchema → blogPostViewSchema
+ *  - `POST   /api/blogs/ai-draft`            blogAiDraftRequestSchema → blogAiDraftSchema
+ *  - `POST   /api/blogs/media`               multipart image → blogMediaUploadResponseSchema
+ *  - `GET    /api/public/blog/:slug`         → publicBlogPostSchema
+ *  - `POST   /api/public/blog/:slug/comments` blogCommentCreateBodySchema → blogCommentCreatedSchema
  */
 
+export * from './accommodations';
 export * from './assistants';
 export * from './auth';
+export * from './blogs';
 export * from './common';
 export * from './discover';
+export * from './economics';
 export * from './forms';
 export * from './notifications';
 export * from './onboarding';
 export * from './operator';
 export * from './payment-card';
+export * from './payment-intent';
+export * from './payouts';
 export * from './settings';
 export * from './sim';
 export * from './sync';

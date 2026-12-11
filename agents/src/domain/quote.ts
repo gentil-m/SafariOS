@@ -24,9 +24,12 @@ import {
   type PricingSettings,
   type PricingTrajet,
   type Quote,
+  type QuoteEconomicOptions,
   type QuoteResult,
   type TrajetRow,
   totalForKind,
+  DEFAULT_PREMIUM_SERVICE_FEE_CENTS,
+  PREMIUM_SERVICE_MARGIN_PCT,
 } from '@safarios/shared';
 
 export interface QuoteContext {
@@ -50,12 +53,24 @@ export function linesOfItinerary(itinerary: Itinerary, context: QuoteContext): P
 export function computeItineraryQuote(
   itinerary: Itinerary,
   context: QuoteContext,
-  options: { readonly budgetCents?: Cents | undefined } = {},
+  options: {
+    readonly budgetCents?: Cents | undefined;
+    readonly economic?: QuoteEconomicOptions | undefined;
+  } = {},
 ): QuoteResult {
   const input: ComputeQuoteInput = {
     lines: linesOfItinerary(itinerary, context),
     settings: context.settings,
     ...(options.budgetCents === undefined ? {} : { budgetCents: options.budgetCents }),
+    economic: {
+      premiumServiceFeeCents: DEFAULT_PREMIUM_SERVICE_FEE_CENTS,
+      serviceMarginPct: PREMIUM_SERVICE_MARGIN_PCT as NonNullable<
+        QuoteEconomicOptions['serviceMarginPct']
+      >,
+      fullPayment: true,
+      paymentTerms: 'The full approved total is due before travel preparation begins.',
+      ...options.economic,
+    },
   };
   return computeQuote(input, { trajets: context.trajets as readonly PricingTrajet[] });
 }
@@ -129,11 +144,9 @@ export function explainQuoteDeterministically(
   if (transfers > 0) parts.push(`Transfers total ${money(transfers)}.`);
 
   parts.push(
-    `The total is ${money(quote.totalCents)} (partner costs ${money(quote.subtotalCents)}, our service margin ${money(quote.marginCents)}, VAT ${money(quote.taxCents)}).`,
+    `The Premium total is ${money(quote.totalCents)} (supplier costs ${money(quote.subtotalCents)}, fixed SafariOS fee ${money(quote.breakdown.safariosServiceFeeCents)}, 10% SafariOS fee ${money(quote.marginCents)}, taxes ${money(quote.taxCents)}).`,
   );
-  parts.push(
-    `A ${String(quote.applied.depositPct)}% deposit of ${money(quote.depositCents)} confirms the booking.`,
-  );
+  parts.push(`The full amount ${money(quote.totalCents)} is due before travel preparation begins.`);
 
   const verdict = budgetVerdict(quote);
   if (!verdict.withinBudget && verdict.overByCents !== null) {

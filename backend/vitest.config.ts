@@ -37,6 +37,8 @@ const TEST_SECRETS = {
   WORKPEG_KEY_ENCRYPTION_KEY: 'a'.repeat(64),
   TELEGRAM_BOT_TOKEN: 'test-telegram-bot-token',
   TELEGRAM_WEBHOOK_SECRET: 'test-telegram-webhook-secret',
+  BOOKING_DEMAND_API_TOKEN: '',
+  BOOKING_AFFILIATE_ID: '',
 } as const;
 
 /**
@@ -52,11 +54,15 @@ const TEST_SECRETS = {
  */
 const TEST_VARS = {
   // Keep the suite isolated from production integrations even when production defaults change.
+  ENVIRONMENT: 'test',
   DATA_MODE: 'local-seed',
   DEMO_MODE: 'true',
   PAYMENT_PROVIDER: 'simulator',
+  PAYOUTS_ENABLED: 'false',
   ORDER_APPLIER: 'local',
   ASSISTANT_ADMIN_EMAILS: 'reviewer@example.com',
+  // Keep the existing review workflow covered; the auto-approval test removes this override.
+  ASSISTANT_AUTO_APPROVE: 'false',
   AGENT_RUNNER: 'stub',
   AWS_REGION: 'us-east-1',
   BEDROCK_MODEL_ID: 'global.xai.grok-4.7',
