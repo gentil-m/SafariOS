@@ -17,6 +17,7 @@ from components import EmptyState, ErrorState, LoadingState
 from pages.dashboard import DashboardPage
 from pages.trips import TripsPage
 from pages.requests import RequestsPage
+from pages.intake import IntakePage
 from pages.inbox import InboxPage
 from pages.resources import ResourcesPage
 from pages.partners import PartnersPage
@@ -95,6 +96,7 @@ class Main(Router):
             Route("/", DashboardPage),
             Route("/trips", TripsPage),
             Route("/requests", RequestsPage),
+            Route("/intake", IntakePage),
             Route("/inbox", InboxPage),
             Route("/resources", ResourcesPage),
             Route("/partners", PartnersPage),

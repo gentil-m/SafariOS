@@ -30,7 +30,12 @@ import {
 import type { Config, Env } from '../../env';
 import { nowIso } from '../../lib/time';
 import type { ReplicaClient } from '../../services/replica-client';
-import { WorkpegWriter as InboundWriter, type WritePriority } from '../../workpeg/writer';
+import { INTAKE_SKIPPED_TABLES, INTAKE_TABLE, intakeColumns } from '../../workpeg/intake';
+import {
+  type InboundWrite,
+  WorkpegWriter as InboundWriter,
+  type WritePriority,
+} from '../../workpeg/writer';
 
 /** Tables whose write must never be delayed behind anything else. */
 const HIGH_PRIORITY_TABLES: ReadonlySet<string> = new Set(['agent_orders', 'invoices', 'payments']);
@@ -50,6 +55,11 @@ export interface AgentWriterOptions {
   readonly logger?: Logger;
   /** `false` in `local-seed` mode: the replica is authoritative, nothing leaves the Worker. */
   readonly mirrorToWorkpeg?: boolean;
+  /**
+   * `true` (the deployed setup): rows reach Workpeg as envelopes in the single `intake` table, for
+   * an operator to apply in the Peg. `false` writes each row to its own table (one key per table).
+   */
+  readonly intake?: boolean;
 }
 
 export class WorkpegWriterAdapter implements WorkpegWriter {
@@ -57,12 +67,37 @@ export class WorkpegWriterAdapter implements WorkpegWriter {
   private readonly inbound: InboundWriter;
   private readonly logger: Logger | undefined;
   private readonly mirrorToWorkpeg: boolean;
+  private readonly intake: boolean;
 
   constructor(options: AgentWriterOptions) {
     this.replica = options.replica;
     this.inbound = options.inbound;
     this.logger = options.logger;
     this.mirrorToWorkpeg = options.mirrorToWorkpeg ?? true;
+    this.intake = options.intake ?? false;
+  }
+
+  /** The wire write for one stored row: its own table, or an `intake` envelope. */
+  private inboundWrite(
+    table: TableAlias,
+    row: Readonly<Record<string, unknown>>,
+    ref: string,
+  ): InboundWrite | null {
+    if (!this.intake) {
+      return {
+        table,
+        columns: { ...row },
+        idempotencyKey: ref,
+        priority: priorityOf(table),
+      };
+    }
+    if (INTAKE_SKIPPED_TABLES.has(table)) return null;
+    return {
+      table: INTAKE_TABLE,
+      columns: intakeColumns(table, row, nowIso()),
+      idempotencyKey: `${table}:${ref}`.slice(0, 100),
+      priority: priorityOf(table),
+    };
   }
 
   async appendRecord(
@@ -80,13 +115,9 @@ export class WorkpegWriterAdapter implements WorkpegWriter {
 
     // 2. Workpeg, best effort. A rejection is logged; the optimistic row stands and the next sync
     //    brings the truth back (prompt.md §4). Never throw: a tool must not fail on a remote hiccup.
-    if (this.mirrorToWorkpeg) {
-      const result = await this.inbound.write({
-        table,
-        columns: { ...row },
-        idempotencyKey: ref,
-        priority: priorityOf(table),
-      });
+    const write = this.mirrorToWorkpeg ? this.inboundWrite(table, row, ref) : null;
+    if (write !== null) {
+      const result = await this.inbound.write(write);
       if (!result.ok) {
         this.logger?.log('warn', 'workpeg inbound write failed', {
           table,
@@ -130,12 +161,9 @@ export class WorkpegWriterAdapter implements WorkpegWriter {
     if (ref === '') throw new TypeError(`pushRow(${table}): the row has no ref.`);
     if (!this.mirrorToWorkpeg) return { status: 'local', ref, reason: null };
 
-    const result = await this.inbound.write({
-      table,
-      columns: { ...row },
-      idempotencyKey: ref,
-      priority: priorityOf(table),
-    });
+    const write = this.inboundWrite(table, row, ref);
+    if (write === null) return { status: 'local', ref, reason: null };
+    const result = await this.inbound.write(write);
     if (!result.ok) {
       this.logger?.log('warn', 'workpeg inbound write failed', {
         table,
@@ -209,5 +237,6 @@ export function createOutboundWriter(options: {
     inbound,
     ...(options.logger === undefined ? {} : { logger: options.logger }),
     mirrorToWorkpeg: options.config.dataMode === 'workpeg',
+    intake: true,
   });
 }

@@ -81,7 +81,9 @@ class DashboardPage(App):
         return out
 
     def table_alias(self, table):
-        alias = table.get("alias", "")
+        alias = table.get("declared_alias", "")
+        if alias == "":
+            alias = table.get("alias", "")
         if alias != "":
             return alias
         name = table.get("name", "").lower().replace(" ", "_")
@@ -111,9 +113,9 @@ class DashboardPage(App):
         if changed_uuid == "":
             await self.load()
         elif changed_uuid == self.tables.get("payments", ""):
-            self.payments = await self.fetch("payments")
+            self.payments = await self.fetch_all("payments")
         elif changed_uuid == self.tables.get("invoices", ""):
-            self.invoices = await self.fetch("invoices")
+            self.invoices = await self.fetch_all("invoices")
         elif changed_uuid == self.tables.get("trips", ""):
             self.trips = await self.fetch("trips")
         elif changed_uuid == self.tables.get("vehicles", ""):
@@ -139,8 +141,8 @@ class DashboardPage(App):
                 except Exception:
                     pass
                 self.tables = by_alias
-            peg_payments = await self.fetch("payments")
-            peg_invoices = await self.fetch("invoices")
+            peg_payments = await self.fetch_all("payments")
+            peg_invoices = await self.fetch_all("invoices")
             peg_trips = await self.fetch("trips")
             self.vehicles = await self.fetch("vehicles")
             peg_incidents = await self.fetch("incidents")
@@ -187,6 +189,22 @@ class DashboardPage(App):
         if self.tables.get(alias, "") == "":
             return []
         return await workpeg.get_rows(self.tables.get(alias, ""), limit=LIMIT)
+
+    async def fetch_all(self, alias):
+        # Money totals must cover every row, not only the newest window.
+        uuid = self.tables.get(alias, "")
+        if uuid == "":
+            return []
+        rows = []
+        offset = 0
+        while True:
+            page = await workpeg.get_rows(uuid, limit=LIMIT, offset=offset)
+            for row in page:
+                rows.append(row)
+            if len(page) < LIMIT:
+                break
+            offset = offset + LIMIT
+        return rows
 
     async def retry(self):
         self.loading = True

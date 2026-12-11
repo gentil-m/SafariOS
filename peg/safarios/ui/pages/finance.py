@@ -106,7 +106,9 @@ class FinancePage(App):
             pass
 
     def table_alias(self, table):
-        alias = table.get("alias", "")
+        alias = table.get("declared_alias", "")
+        if alias == "":
+            alias = table.get("alias", "")
         if alias != "":
             return alias
         name = table.get("name", "").lower().replace(" ", "_")
@@ -185,7 +187,7 @@ class FinancePage(App):
         elif changed_uuid == self.tables.get("quotes", ""):
             self.quotes = await self.fetch("quotes")
         elif changed_uuid == self.tables.get("invoices", ""):
-            self.invoices = await self.fetch("invoices")
+            self.invoices = await self.fetch_all("invoices")
         elif changed_uuid == self.tables.get("payments", ""):
             self.payments = await self.fetch_all("payments")
             self.rebuild_indexes()
@@ -213,7 +215,7 @@ class FinancePage(App):
                     pass
                 self.tables = by_alias
             peg_quotes = await self.fetch("quotes")
-            peg_invoices = await self.fetch("invoices")
+            peg_invoices = await self.fetch_all("invoices")
             peg_payments = await self.fetch_all("payments")
             peg_trips = await self.fetch("trips")
             peg_customers = await self.fetch("customers")
@@ -373,7 +375,7 @@ class FinancePage(App):
             await self.push_delta("invoices", data)
             toast("Invoice issued", kind="success")
             self.inv_open = False
-            self.invoices = await self.fetch("invoices")
+            self.invoices = await self.fetch_all("invoices")
         except Exception:
             self.inv_error = "The invoice could not be issued. Check your access and try again."
         self.inv_saving = False
@@ -547,7 +549,7 @@ class FinancePage(App):
             toast("Payment recorded", kind="success")
             self.pay_open = False
             self.payments = await self.fetch_all("payments")
-            self.invoices = await self.fetch("invoices")
+            self.invoices = await self.fetch_all("invoices")
             self.rebuild_indexes()
         except Exception:
             self.pay_error = "The payment could not be recorded. Check your access and try again."
@@ -740,7 +742,7 @@ class FinancePage(App):
     async def saved(self):
         self.editing = False
         if self.edit_kind == "invoice":
-            self.invoices = await self.fetch("invoices")
+            self.invoices = await self.fetch_all("invoices")
         else:
             self.payments = await self.fetch_all("payments")
         self.rebuild_indexes()

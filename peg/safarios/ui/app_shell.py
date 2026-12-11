@@ -73,7 +73,9 @@ class AppShell(Shell):
         return value + ".000Z"
 
     def table_alias(self, table):
-        alias = table.get("alias", "")
+        alias = table.get("declared_alias", "")
+        if alias == "":
+            alias = table.get("alias", "")
         if alias != "":
             return alias
         name = table.get("name", "").lower().replace(" ", "_")
@@ -364,6 +366,7 @@ class AppShell(Shell):
                 "Sales",
                 NavItem("Trips", biz_url("/trips"), icon="route"),
                 NavItem("Trip requests", biz_url("/requests"), icon="inbox"),
+                NavItem("Intake", biz_url("/intake"), icon="download"),
                 NavItem("Tourists", biz_url("/customers"), icon="users"),
                 NavItem("Inbox", biz_url("/inbox"), icon="mail"),
                 NavItem("Finance", biz_url("/finance"), icon="cash"),

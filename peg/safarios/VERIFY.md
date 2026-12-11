@@ -22,8 +22,8 @@ Do not treat a successful build or submit as proof that records reached Workpeg.
 ## B. Live activation prerequisites
 
 The Peg does not store a backend URL, sync token, or inbound key in editable settings.
-Tourist/customer rows are written by the backend using the `agent_writes` grant; the
-permission webhook stores a verified grant key in the Worker's KV binding. Therefore
+The backend writes only to the Peg's `intake` table, using the `agent_writes` grant (one
+table); staff apply each envelope from the Intake page. The permission webhook stores a verified grant key in the Worker's KV binding. Therefore
 the live path remains inactive until all of these are true:
 
 1. The Worker, D1 and KV bindings exist in the production account and required secrets
@@ -48,7 +48,7 @@ Do not fill it with simulated calls or demo rows.
 | B5 | `GET /sync/status` returns `{tables: [{table, lastSyncAt, rows, lastMode}], now}`. | `pages/admin.py` |
 | B9 | `POST /sync/snapshot` takes `{table, rows}` and answers `{ok, count, rejected}`. Admin pushes every table alias in definition order, each row being the Workpeg `data` dict without `sync_state`. | `pages/admin.py` `push_to_backend` |
 | B10 | `POST /sync/delta` takes `{table, op: "upsert", row}` after the operator page applies a patch. | `pages/agent_orders.py` `push_delta` |
-| B6 | Live writes use the active Workpeg grant key stored in KV; without a grant, writes fail closed. | `backend/src/workpeg/inbound-keys.ts`, `backend/src/agents/adapters/writer.ts` |
+| B6 | Live writes add envelopes to `intake` with the active Workpeg grant key stored in KV; without a grant, writes fail closed. | `backend/src/workpeg/inbound-keys.ts`, `backend/src/agents/adapters/writer.ts` |
 
 ## D. Things deliberately not built, with the reason
 

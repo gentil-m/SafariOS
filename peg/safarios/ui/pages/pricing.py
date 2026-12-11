@@ -49,7 +49,9 @@ class PricingPage(App):
     adding = State(False)
 
     def table_alias(self, table):
-        alias = table.get("alias", "")
+        alias = table.get("declared_alias", "")
+        if alias == "":
+            alias = table.get("alias", "")
         if alias != "":
             return alias
         name = table.get("name", "").lower().replace(" ", "_")

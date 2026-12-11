@@ -24,8 +24,6 @@ DEV_BACKEND_URL = "http://127.0.0.1:8787"
 DEV_SYNC_TOKEN = "dev-local"
 PROD_BACKEND_URL = ""
 PROD_SYNC_TOKEN = ""
-# Verified Workpeg owner account for schema setup; update if business ownership changes.
-ADMIN_EMAIL = "gentil.m.dev@gmail.com"
 LIMIT = 1000
 
 # The table namespace every table of this Peg is created with (the Admin page's
@@ -49,6 +47,7 @@ class AdminPage(App):
     inbound_status = State("")
     inbound_busy = State(False)
 
+    is_owner = State(False)
     cleaning_demo = State(False)
     demo_clean_note = State("")
 
@@ -91,14 +90,14 @@ class AdminPage(App):
     async def remove_demo_data(self):
         if self.cleaning_demo:
             return
-        if user.email != ADMIN_EMAIL:
-            toast("Only the configured owner account can remove demo records.", kind="danger")
+        if not self.is_owner:
+            toast("Only a business owner or admin can remove demo records.", kind="danger")
             return
         self.cleaning_demo = True
         self.demo_clean_note = ""
         removed = 0
         try:
-            for alias in self.sync_table_aliases():
+            for alias in self.demo_removable_aliases():
                 uuid = self.tables.get(alias, "")
                 if uuid != "":
                     rows = await workpeg.get_rows(uuid, limit=LIMIT)
@@ -137,7 +136,9 @@ class AdminPage(App):
         return "Something went wrong. Check your access and try again."
 
     def table_alias(self, table):
-        alias = table.get("alias", "")
+        alias = table.get("declared_alias", "")
+        if alias == "":
+            alias = table.get("alias", "")
         if alias != "":
             return alias
         name = table.get("name", "").lower().replace(" ", "_")
@@ -150,10 +151,17 @@ class AdminPage(App):
     async def on_mount(self):
         set_title("Admin & Sync")
         on_table_change(self.changed)
+        await self.check_owner()
         await self.load()
         await self.refresh_inbound_status()
         if self.api_ready():
             await self.check_sync()
+
+    async def check_owner(self):
+        # Workpeg's own word for the signed-in person's role in this business.
+        me = await workpeg.me()
+        role = me.get("role", "")
+        self.is_owner = role == "owner" or role == "admin"
 
     async def changed(self, event):
         if self.pushing or self.creating:
@@ -192,10 +200,11 @@ class AdminPage(App):
     def table_permission(self, alias):
         if alias == "settings":
             return "700"
+        # 740: only the owner changes these (money, prices, catalogue).
+        # Everything else is 760 so staff can do day-to-day work.
         if alias in (
-            "activities", "accommodations", "bookings", "guides", "invoices",
-            "payments", "permit_types", "quotes", "request_reviews",
-            "trajets", "trips",
+            "activities", "accommodations", "guides", "invoices", "parks",
+            "payments", "permit_types", "quotes", "trajets",
         ):
             return "740"
         return "760"
@@ -648,6 +657,24 @@ class AdminPage(App):
                     {"id": "reviewed_at", "name": "Reviewed at", "type": "datetime", "position": 14, "required": False},
                 ],
             },
+            {
+                "name": "Intake",
+                "alias": "intake",
+                "namespace": "safari-os",
+                "permission": self.table_permission("intake"),
+                "columns": [
+                    {"id": "ref", "name": "Ref", "type": "text", "position": 1, "required": True},
+                    {"id": "created_at", "name": "Created at", "type": "datetime", "position": 2, "required": True},
+                    {"id": "updated_at", "name": "Updated at", "type": "datetime", "position": 3, "required": True},
+                    {"id": "source", "name": "Source", "type": "text", "position": 4, "required": True},
+                    {"id": "target", "name": "Target table", "type": "text", "position": 10, "required": True},
+                    {"id": "target_ref", "name": "Target ref", "type": "text", "position": 11, "required": True},
+                    {"id": "summary", "name": "Summary", "type": "text", "position": 12, "required": True},
+                    {"id": "payload", "name": "Payload (JSON)", "type": "text", "position": 13, "required": True},
+                    {"id": "status", "name": "Status", "type": "text", "position": 14, "required": True},
+                    {"id": "applied_at", "name": "Applied at", "type": "datetime", "position": 15, "required": False},
+                ],
+            },
         ]
 
     async def ensure_tables(self):
@@ -656,11 +683,11 @@ class AdminPage(App):
         self.creating = True
         self.create_note = ""
         try:
-            # /staff/me is outside the Peg runtime's Workpeg API allowlist.
-            # Restrict setup to the verified owner profile instead; Workpeg still
-            # authorizes every table read/write on its own API.
-            if user.email != ADMIN_EMAIL:
-                toast("Only the configured owner account can create tables.",
+            # Workpeg authorizes every table write itself; this check only keeps
+            # the setup button for people who are able to use it.
+            await self.check_owner()
+            if not self.is_owner:
+                toast("Only a business owner or admin can create tables.",
                       kind="danger")
                 self.creating = False
                 return
@@ -981,6 +1008,14 @@ class AdminPage(App):
             "accommodations", "vehicles", "drivers", "guides", "settings",
         ]
 
+    def demo_removable_aliases(self):
+        # Money records are never deleted by the demo cleanup.
+        names = []
+        for alias in self.sync_table_aliases():
+            if alias != "invoices" and alias != "payments":
+                names.append(alias)
+        return names
+
     async def sync_with_backend(self):
         """Fast, non-destructive bidirectional sync between SafariOS backend and Workpeg.
 
@@ -1190,7 +1225,7 @@ class AdminPage(App):
         )
 
     def demo_seed_panel(self):
-        if user.email == ADMIN_EMAIL:
+        if self.is_owner:
             return Column(
                 SeedData(True),
                 Row(
@@ -1212,7 +1247,7 @@ class AdminPage(App):
             )
         else:
             return HelpNote(
-                "Only the configured owner can load or remove synthetic development data."
+                "Only a business owner or admin can load or remove synthetic development data."
             )
 
     def setup_button(self):
@@ -1322,9 +1357,19 @@ class AdminPage(App):
                 ),
             ),
             self.sync_table(),
-            Section(
+            self.inbound_section(),
+            gap=24,
+        )
+
+    def inbound_section(self):
+        # Hidden until a production backend exists: nothing can use the key before.
+        if PROD_BACKEND_URL == "" or not self.is_owner:
+            return Column()
+        else:
+            return Section(
                 "Inbound access for the backend",
-                "Lets the production Cloudflare Worker add rows directly to these tables.",
+                "Lets the Cloudflare Worker add rows to the Intake table only. "
+                "Staff apply each row from the Intake page.",
                 Column(
                     Text(self.inbound_status, variant="muted"),
                     Row(
@@ -1334,9 +1379,7 @@ class AdminPage(App):
                     ),
                     gap=16,
                 ),
-            ),
-            gap=24,
-        )
+            )
 
     def push_button(self):
         if self.pushing:

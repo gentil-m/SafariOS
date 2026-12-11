@@ -55,7 +55,9 @@ class InboxPage(App):
         return "Something went wrong. Try again or ask an administrator."
 
     def table_alias(self, table):
-        alias = table.get("alias", "")
+        alias = table.get("declared_alias", "")
+        if alias == "":
+            alias = table.get("alias", "")
         if alias != "":
             return alias
         name = table.get("name", "").lower().replace(" ", "_")

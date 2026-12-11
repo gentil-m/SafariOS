@@ -10,7 +10,7 @@
  */
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createOutboundWriter, WorkpegWriterAdapter } from '../src/agents/adapters/writer';
-import { readConfig, readInboundKeys } from '../src/env';
+import { readConfig } from '../src/env';
 import { EventPublisher } from '../src/services/events';
 import { ReplicaClient } from '../src/services/replica-client';
 import { TripService } from '../src/services/trips/service';
@@ -209,19 +209,19 @@ describe('a replica-only deployment pushes nothing', () => {
       env: { ...testEnv, DATA_MODE: 'workpeg' },
       config: readConfig({ ...testEnv, DATA_MODE: 'workpeg' }),
       replica: new ReplicaClient(testEnv.REPLICA),
-      inboundKeys: readInboundKeys({ ...testEnv, DATA_MODE: 'workpeg' }),
+      inboundKeys: new Map([['intake', 'wpin_intake']]),
       fetchImpl: inbound.fetchImpl,
     });
-    // The test bindings configure a `trips` inbound key, which is exactly the deployment the
-    // defect was about: a tourist's trip must reach the Peg, and here it does.
+    // A tourist's trip must reach the Peg: as an intake row the operator applies.
     const outcome = await writer.pushRow('trips', {
       ref: 'trp_01M3TC5ZZZZ000000000000000',
       title: 'A trip from the tourist app',
     });
     expect(outcome.status).toBe('sent');
     expect(inbound.sent).toHaveLength(1);
-    expect(inbound.sent[0]?.body.data['ref']).toBe('trp_01M3TC5ZZZZ000000000000000');
-    expect(inbound.sent[0]?.key).toBe('trp_01M3TC5ZZZZ000000000000000');
+    expect(inbound.sent[0]?.body.data['target']).toBe('trips');
+    expect(inbound.sent[0]?.body.data['target_ref']).toBe('trp_01M3TC5ZZZZ000000000000000');
+    expect(inbound.sent[0]?.key).toBe('trips:trp_01M3TC5ZZZZ000000000000000');
   });
 
   it('reports the reason when the table has no inbound key', async () => {
@@ -235,5 +235,42 @@ describe('a replica-only deployment pushes nothing', () => {
     const outcome = await writer.pushRow('accommodations', { ref: 'acc_x' });
     expect(outcome.status).toBe('failed');
     expect(outcome.reason).toBe('no_key');
+  });
+});
+
+describe('deployed writer: single intake table', () => {
+  function intakeWriter(inbound: ReturnType<typeof fakeInbound>) {
+    return createOutboundWriter({
+      env: { ...testEnv, DATA_MODE: 'workpeg' },
+      config: readConfig({ ...testEnv, DATA_MODE: 'workpeg' }),
+      replica: new ReplicaClient(testEnv.REPLICA),
+      inboundKeys: new Map([['intake', 'wpin_intake']]),
+      fetchImpl: inbound.fetchImpl,
+    });
+  }
+
+  it('sends every row as an intake envelope, never to its own table', async () => {
+    const inbound = fakeInbound();
+    const row = { ref: 'inv_01INTAKE', number: 'INV-1', amount_cents: 12000, status: 'open' };
+    const outcome = await intakeWriter(inbound).pushRow('invoices', row);
+
+    expect(outcome.status).toBe('sent');
+    expect(inbound.sent).toHaveLength(1);
+    const data = inbound.sent[0]?.body.data ?? {};
+    expect(data['target']).toBe('invoices');
+    expect(data['target_ref']).toBe('inv_01INTAKE');
+    expect(data['status']).toBe('new');
+    expect(data['source']).toBe('backend');
+    expect(JSON.parse(String(data['payload']))).toEqual(row);
+    // The body is exactly `{ data }`: the key is for the intake table only, no table selector.
+    expect(Object.keys(inbound.sent[0]?.body ?? {})).toEqual(['data']);
+    expect(inbound.sent[0]?.key).toBe('invoices:inv_01INTAKE');
+  });
+
+  it('does not offer agent logs to the operator', async () => {
+    const inbound = fakeInbound();
+    const outcome = await intakeWriter(inbound).pushRow('agent_logs', { ref: 'log_1' });
+    expect(outcome.status).toBe('local');
+    expect(inbound.sent).toHaveLength(0);
   });
 });
