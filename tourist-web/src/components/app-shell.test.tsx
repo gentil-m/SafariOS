@@ -65,7 +65,7 @@ describe('AppShell — connection banner', () => {
       within(onTripSection as HTMLElement)
         .getAllByRole('link')
         .map((link) => link.getAttribute('href')),
-    ).toEqual(['/live', '/emergence', '/claims', '/reports']);
+    ).toEqual(['/live', '/emergence', '/reports']);
     const commandSection = sidebarNav.firstElementChild;
     expect(commandSection).not.toBeNull();
     expect(within(commandSection as HTMLElement).queryByRole('button')).not.toBeInTheDocument();
@@ -98,7 +98,6 @@ describe('AppShell — connection banner', () => {
       '/current-travel',
       '/live',
       '/emergence',
-      '/claims',
       '/settings',
       '/pricing',
       '/translator',
@@ -111,7 +110,12 @@ describe('AppShell — connection banner', () => {
     expect(destinations).not.toContain('/terms');
     expect(destinations).not.toContain('/privacy');
     expect(destinations).not.toContain('/notifications');
+    expect(destinations).not.toContain('/claims');
     expect(destinations).not.toContain('/chat');
+    expect(screen.getByRole('link', { name: 'SOS & claims' })).toHaveAttribute(
+      'href',
+      '/emergence',
+    );
     expect(screen.getByRole('link', { name: 'Pricing' })).toHaveAttribute('href', '/pricing');
     expect(screen.getByRole('link', { name: 'Quote & itinerary' })).toHaveAttribute(
       'href',

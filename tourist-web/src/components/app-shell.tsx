@@ -130,6 +130,7 @@ function breadcrumbLabel(pathname: string): string {
   if (pathname === '/about') return 'About';
   if (pathname === '/terms') return 'Terms of use';
   if (pathname === '/privacy') return 'Privacy policy';
+  if (pathname === '/claims') return 'SOS & claims';
   const item = DASHBOARD_NAV.find((nav) => nav.to === pathname);
   return item?.label ?? 'Page';
 }
