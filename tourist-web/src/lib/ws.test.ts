@@ -189,6 +189,40 @@ describe('createTripRealtime', () => {
     expect(mock.callsTo('/api/agent-logs')).toHaveLength(2);
   });
 
+  it('stops polling and reconnecting when the trip no longer exists', async () => {
+    const mock = installFetchMock([
+      {
+        method: 'GET',
+        path: '/api/agent-logs',
+        respond: () => ({
+          status: 404,
+          json: { error: { code: 'not_found', message: 'Trip not found.' } },
+        }),
+      },
+    ]);
+    const statuses: string[] = [];
+    const client = createTripRealtime({
+      tripRef: TRIP_REF,
+      tripToken: TRIP_TOKEN,
+      onEvent: () => undefined,
+      onStatus: (status) => statuses.push(status),
+      onPolledLogs: () => undefined,
+      pollIntervalMs: 2000,
+      reconnectBaseMs: 100,
+    });
+
+    lastSocket().emit('error');
+    lastSocket().emit('close');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mock.callsTo('/api/agent-logs')).toHaveLength(1);
+    expect(statuses.at(-1)).toBe('closed');
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(mock.callsTo('/api/agent-logs')).toHaveLength(1);
+    expect(ControlledWebSocket.instances).toHaveLength(1);
+    client.close();
+  });
+
   it('stops polling once the socket comes back', async () => {
     installFetchMock([
       {

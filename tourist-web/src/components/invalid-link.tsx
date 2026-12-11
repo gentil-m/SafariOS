@@ -29,8 +29,8 @@ export function InvalidLink({ reason }: { reason?: string }) {
       </div>
       <p className="text-xs text-ink-soft">
         Safari OS ·{' '}
-        <a className="underline" href="mailto:hello@safarios.example">
-          hello@safarios.example
+        <a className="underline" href="mailto:noreply@safari-os.app">
+          noreply@safari-os.app
         </a>
       </p>
     </Card>

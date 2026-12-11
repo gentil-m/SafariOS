@@ -28,61 +28,92 @@ NAMESPACE = "safari-os"
 
 class ResourcesPage(App):
     tables = State({})
-    subscribed_tables = State([])
     vehicles = State([])
     drivers = State([])
     guides = State([])
     bookings = State([])
     steps = State([])
     trips = State([])
+    trip_titles = State({})
     loading = State(True)
+    busy = State(False)
     error = State("")
     day = State("")
 
     editing = State(False)
     edit_table = State("")
+    edit_alias = State("")
     edit_row_id = State(0)
     edit_draft = State({})
     edit_title = State("")
     edit_kind = State("")
 
+    def table_alias(self, table):
+        alias = table.get("alias", "")
+        if alias != "":
+            return alias
+        name = table.get("name", "").lower().replace(" ", "_")
+        if name == "trajets_(fixed_route_prices)":
+            return "trajets"
+        elif name == "permit_types_(rdb)":
+            return "permit_types"
+        return name
+
+    def rebuild_trip_titles(self):
+        titles = {}
+        for row in self.trips:
+            ref = row["data"].get("ref", "")
+            if ref != "":
+                titles[ref] = row["data"].get("title", ref)
+        self.trip_titles = titles
+
     async def on_mount(self):
         set_title("Resources")
         self.day = dates.today("Africa/Kigali")
+        on_table_change(self.changed)
         await self.load()
 
     async def changed(self, event):
-        await self.load()
+        if self.busy:
+            return
+        changed_uuid = event.get("table", "")
+        if changed_uuid == "":
+            await self.load()
+        elif changed_uuid == self.tables.get("vehicles", ""):
+            self.vehicles = await self.fetch("vehicles")
+        elif changed_uuid == self.tables.get("drivers", ""):
+            self.drivers = await self.fetch("drivers")
+        elif changed_uuid == self.tables.get("guides", ""):
+            self.guides = await self.fetch("guides")
+        elif changed_uuid == self.tables.get("bookings", ""):
+            self.bookings = await self.fetch("bookings")
+        elif changed_uuid == self.tables.get("trip_steps", ""):
+            self.steps = await self.fetch("trip_steps")
+        elif changed_uuid == self.tables.get("trips", ""):
+            self.trips = await self.fetch("trips")
+            self.rebuild_trip_titles()
 
     async def load(self):
+        if self.busy:
+            return
+        self.busy = True
         try:
             found = await workpeg.get_tables(NAMESPACE)
             by_alias = {}
             for table in found:
-                alias = table.get("name", "").lower().replace(" ", "_")
-                if alias == "trajets_(fixed_route_prices)":
-                    alias = "trajets"
-                elif alias == "permit_types_(rdb)":
-                    alias = "permit_types"
-                by_alias[alias] = table["uuid"]
+                by_alias[self.table_alias(table)] = table["uuid"]
             self.tables = by_alias
-            for alias in [
-                "vehicles", "drivers", "guides", "bookings", "trip_steps",
-                "trips",
-            ]:
-                uuid = by_alias.get(alias, "")
-                if uuid != "" and uuid not in self.subscribed_tables:
-                    on_table_change(self.changed, table=uuid)
-                    self.subscribed_tables = self.subscribed_tables + [uuid]
             self.vehicles = await self.fetch("vehicles")
             self.drivers = await self.fetch("drivers")
             self.guides = await self.fetch("guides")
             self.bookings = await self.fetch("bookings")
             self.steps = await self.fetch("trip_steps")
             self.trips = await self.fetch("trips")
+            self.rebuild_trip_titles()
             self.error = ""
         except Exception:
             self.error = "Could not load operations records. Check your access and try again."
+        self.busy = False
         self.loading = False
 
     async def fetch(self, alias):
@@ -144,11 +175,7 @@ class ResourcesPage(App):
         return found
 
     def trip_title(self, ref):
-        found = next((t for t in self.trips
-                      if t["data"].get("ref", "") == ref), None)
-        if found is None:
-            return ref
-        return found["data"].get("title", ref)
+        return self.trip_titles.get(ref, ref)
 
     def conflict_line(self, resource_ref, label):
         if self.is_conflicted(resource_ref):
@@ -215,6 +242,7 @@ class ResourcesPage(App):
         self.edit_draft = draft
         self.edit_row_id = row_id
         self.edit_kind = kind
+        self.edit_alias = kind + "s"
         self.edit_table = self.tables.get(kind + "s", "")
         self.edit_title = self.row_label(kind, row)
         self.editing = True
@@ -227,7 +255,12 @@ class ResourcesPage(App):
 
     async def saved(self):
         self.editing = False
-        await self.load()
+        if self.edit_kind == "vehicle":
+            self.vehicles = await self.fetch("vehicles")
+        elif self.edit_kind == "driver":
+            self.drivers = await self.fetch("drivers")
+        else:
+            self.guides = await self.fetch("guides")
 
     def close_edit(self):
         self.editing = False
@@ -503,6 +536,7 @@ class ResourcesPage(App):
                     draft=self.edit_draft,
                     fields=self.edit_fields(),
                     on_done=self.saved,
+                    alias=self.edit_alias,
                 ),
                 Row(Spacer(),
                     Button("Cancel", variant="outline-gray",

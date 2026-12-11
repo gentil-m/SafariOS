@@ -1,7 +1,7 @@
 /**
  * Route table: public pages, Google onboarding wizard, then the trip shell.
  */
-import { Route, Routes } from 'react-router';
+import { Navigate, Route, Routes } from 'react-router';
 import { AppShell } from './components/app-shell';
 import {
   GuestRoute,
@@ -16,9 +16,11 @@ import { AuthGoogleCallbackPage } from './pages/auth-google-callback';
 import { BlogEditPage } from './pages/blog-edit';
 import { BlogsPage } from './pages/blogs';
 import { ChatPage } from './pages/chat';
+import { ClaimsPage } from './pages/claims';
 import { CurrentTravelPage } from './pages/current-travel';
 import { DashboardPage } from './pages/dashboard';
 import { DepositPage } from './pages/deposit';
+import { EmergencePage } from './pages/emergence';
 import { FormDetailPage } from './pages/form-detail';
 import { NewFormPage } from './pages/form-new';
 import { FormsPage } from './pages/forms';
@@ -43,6 +45,7 @@ import { QuotePage } from './pages/quote';
 import { SettingsPage } from './pages/settings';
 import { SitesPage } from './pages/sites';
 import { TermsPage } from './pages/terms';
+import { TourismReportsPage } from './pages/tourism-reports';
 import { TranslatorPage } from './pages/translator';
 import { TripPage } from './pages/trip';
 import { TripRequestsPage } from './pages/trip-requests';
@@ -99,11 +102,15 @@ export function AppRoutes() {
           <Route path="blogs/:blogRef" element={<BlogEditPage />} />
           <Route path="translator" element={<TranslatorPage />} />
           <Route path="notebook" element={<NotebookPage />} />
+          <Route path="reports" element={<TourismReportsPage />} />
           <Route path="quote" element={<QuotePage />} />
           <Route path="deposit" element={<DepositPage />} />
           <Route path="pay" element={<PayoutsPage />} />
           <Route path="wallet" element={<WalletPage />} />
           <Route path="live" element={<MyTripPage />} />
+          <Route path="emergence" element={<EmergencePage />} />
+          <Route path="emergency" element={<Navigate to="/emergence" replace />} />
+          <Route path="claims" element={<ClaimsPage />} />
           <Route path="settings" element={<SettingsPage />} />
           <Route path="*" element={<NotFoundPage />} />
         </Route>

@@ -6,13 +6,17 @@ read of the tables the other pages own, so the Dashboard can never disagree with
 the page that produced the data.
 """
 from workpeg.ui import ( App, Button, Column, Expanded, Icon, Padding, Row,
-    State, Text, Wrap, biz_url, dates, navigate, on_table_change, set_title,
-    workpeg,
+    State, Text, Wrap, biz_url, dates, http, location, navigate,
+    on_table_change, set_interval, set_title, store, workpeg,
 )
 
 from components import ( EmptyState, ErrorNote, HelpNote, LoadingState,
     MoneyStat, PageHeader, Section, Stat, StatusTag,
 )
+DEV_BACKEND_URL = "http://127.0.0.1:8787"
+DEV_SYNC_TOKEN = "dev-local"
+PROD_BACKEND_URL = ""
+PROD_SYNC_TOKEN = ""
 LIMIT = 500
 
 # The table namespace every table of this Peg is created with (Admin page).
@@ -22,7 +26,6 @@ NAMESPACE = "safari-os"
 
 class DashboardPage(App):
     tables = State({})
-    subscribed_tables = State([])
     payments = State([])
     invoices = State([])
     trips = State([])
@@ -31,45 +34,151 @@ class DashboardPage(App):
     orders = State([])
     messages = State([])
     loading = State(True)
+    busy = State(False)
     error = State("")
+    seen_sync_version = State(0)
+    db_summary = State({})
+    db_connected = State(False)
+
+    def is_dev_host(self):
+        host = location.hostname
+        return "dev.workpeg.com" in host or host == "localhost" or host == "127.0.0.1"
+
+    def api_base(self):
+        if self.is_dev_host():
+            return DEV_BACKEND_URL.rstrip("/")
+        return PROD_BACKEND_URL.rstrip("/")
+
+    def api_token(self):
+        if self.is_dev_host():
+            return DEV_SYNC_TOKEN
+        return PROD_SYNC_TOKEN
+
+    def api_ready(self):
+        return self.api_base() != "" and self.api_token() != ""
+
+    def merge_backend_rows(self, peg_rows, backend_rows):
+        by_ref = {}
+        for row in peg_rows:
+            if row["data"].get("source", "") != "seed":
+                rref = row["data"].get("ref", "")
+                if rref != "":
+                    by_ref[rref] = row
+        for brow in backend_rows:
+            bref = brow.get("ref", "")
+            if bref != "":
+                existing = by_ref.get(bref, None)
+                if existing is None:
+                    by_ref[bref] = {"id": 0, "data": brow}
+                else:
+                    b_upd = brow.get("updated_at", "") or ""
+                    p_upd = existing["data"].get("updated_at", "") or ""
+                    if b_upd >= p_upd:
+                        by_ref[bref] = {"id": existing["id"], "data": brow}
+        out = []
+        for key in by_ref:
+            out.append(by_ref[key])
+        return out
+
+    def table_alias(self, table):
+        alias = table.get("alias", "")
+        if alias != "":
+            return alias
+        name = table.get("name", "").lower().replace(" ", "_")
+        if name == "trajets_(fixed_route_prices)":
+            return "trajets"
+        elif name == "permit_types_(rdb)":
+            return "permit_types"
+        return name
 
     async def on_mount(self):
         set_title("Dashboard")
+        self.seen_sync_version = store.sync_version
+        set_interval(self.watch_sync, 2000)
+        on_table_change(self.changed)
         await self.load()
+
+    async def watch_sync(self):
+        if store.sync_version != self.seen_sync_version:
+            self.seen_sync_version = store.sync_version
+            if not self.busy:
+                await self.load()
 
     async def changed(self, event):
-        await self.load()
+        if self.busy:
+            return
+        changed_uuid = event.get("table", "")
+        if changed_uuid == "":
+            await self.load()
+        elif changed_uuid == self.tables.get("payments", ""):
+            self.payments = await self.fetch("payments")
+        elif changed_uuid == self.tables.get("invoices", ""):
+            self.invoices = await self.fetch("invoices")
+        elif changed_uuid == self.tables.get("trips", ""):
+            self.trips = await self.fetch("trips")
+        elif changed_uuid == self.tables.get("vehicles", ""):
+            self.vehicles = await self.fetch("vehicles")
+        elif changed_uuid == self.tables.get("incidents", ""):
+            self.incidents = await self.fetch("incidents")
+        elif changed_uuid == self.tables.get("agent_orders", ""):
+            self.orders = await self.fetch("agent_orders")
+        elif changed_uuid == self.tables.get("channel_messages", ""):
+            self.messages = await self.fetch("channel_messages")
 
     async def load(self):
+        if self.busy:
+            return
+        self.busy = True
         try:
-            found = await workpeg.get_tables(NAMESPACE)
             by_alias = {}
-            for table in found:
-                alias = table.get("name", "").lower().replace(" ", "_")
-                if alias == "trajets_(fixed_route_prices)":
-                    alias = "trajets"
-                elif alias == "permit_types_(rdb)":
-                    alias = "permit_types"
-                by_alias[alias] = table["uuid"]
+            try:
+                found = await workpeg.get_tables(NAMESPACE)
+                for table in found:
+                    by_alias[self.table_alias(table)] = table["uuid"]
+            except Exception:
+                pass
             self.tables = by_alias
-            for alias in [
-                "payments", "invoices", "trips", "vehicles", "incidents",
-                "agent_orders", "channel_messages",
-            ]:
-                uuid = by_alias.get(alias, "")
-                if uuid != "" and uuid not in self.subscribed_tables:
-                    on_table_change(self.changed, table=uuid)
-                    self.subscribed_tables = self.subscribed_tables + [uuid]
-            self.payments = await self.fetch("payments")
-            self.invoices = await self.fetch("invoices")
-            self.trips = await self.fetch("trips")
+            peg_payments = await self.fetch("payments")
+            peg_invoices = await self.fetch("invoices")
+            peg_trips = await self.fetch("trips")
             self.vehicles = await self.fetch("vehicles")
-            self.incidents = await self.fetch("incidents")
-            self.orders = await self.fetch("agent_orders")
-            self.messages = await self.fetch("channel_messages")
+            peg_incidents = await self.fetch("incidents")
+            peg_orders = await self.fetch("agent_orders")
+            peg_messages = await self.fetch("channel_messages")
+
+            if self.api_ready():
+                try:
+                    overview = await http.get(
+                        self.api_base() + "/sync/db-overview",
+                        auth=self.api_token(),
+                    )
+                    rep = overview.get("replica", {})
+                    self.db_summary = overview.get("summary", {})
+                    self.db_connected = True
+                    self.payments = self.merge_backend_rows(peg_payments, rep.get("payments", []))
+                    self.invoices = self.merge_backend_rows(peg_invoices, rep.get("invoices", []))
+                    self.trips = self.merge_backend_rows(peg_trips, rep.get("trips", []))
+                    self.incidents = self.merge_backend_rows(peg_incidents, rep.get("incidents", []))
+                    self.orders = self.merge_backend_rows(peg_orders, rep.get("agent_orders", []))
+                    self.messages = self.merge_backend_rows(peg_messages, rep.get("channel_messages", []))
+                except Exception:
+                    self.payments = peg_payments
+                    self.invoices = peg_invoices
+                    self.trips = peg_trips
+                    self.incidents = peg_incidents
+                    self.orders = peg_orders
+                    self.messages = peg_messages
+            else:
+                self.payments = peg_payments
+                self.invoices = peg_invoices
+                self.trips = peg_trips
+                self.incidents = peg_incidents
+                self.orders = peg_orders
+                self.messages = peg_messages
             self.error = ""
         except Exception:
             self.error = "Could not load the dashboard. Check your access and try again."
+        self.busy = False
         self.loading = False
 
     async def fetch(self, alias):
@@ -159,7 +268,10 @@ class DashboardPage(App):
         return found["data"].get("title", ref)
 
     def has_tables(self):
-        return self.tables.get("trips", "") != ""
+        return self.tables.get("trips", "") != "" or self.db_connected
+
+    def go_live_db(self):
+        navigate(biz_url("/live-db"))
 
     # --- navigation --------------------------------------------------------
 
@@ -217,13 +329,13 @@ class DashboardPage(App):
     def figures(self):
         return Wrap(
             MoneyStat("Revenue collected", self.revenue(),
-                      f"{len(self.payments)} payments recorded", "cash"),
-            Stat("Trips live", f"{self.in_progress()}",
-                 f"{len(self.trips)} trip files in total", "route"),
+                      f"{len(self.payments)} payment(s) · {self.db_summary.get('standalonePayments', 0)} deposit(s)", "cash"),
+            Stat("Real trips (DB)", f"{len(self.trips)}",
+                 f"{self.in_progress()} live · {self.db_summary.get('quotes', 0)} quote(s)", "route"),
             MoneyStat("Unpaid", self.unpaid_total(),
-                      f"{self.unpaid_count()} invoices open", "receipt"),
-            Stat("Vehicles unavailable", f"{self.vehicles_down()}",
-                 f"of {self.fleet_size()} in the fleet", "car"),
+                      f"{self.unpaid_count()} invoice(s) open · {self.db_summary.get('partnerPayouts', 0)} payout(s)", "receipt"),
+            Stat("Database records", f"{self.db_summary.get('assistants', 0)} assistants",
+                 f"{self.db_summary.get('inquiryResponses', 0)} form responses · {self.db_summary.get('travelDocuments', 0)} docs", "database"),
             spacing=16, run_spacing=16,
         )
 

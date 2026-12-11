@@ -5,13 +5,18 @@ RowEditor.
 """
 from workpeg.ui import ( App, Button, Column, Expanded, Input, Modal, Padding,
     Row, Spacer, State, Table, TableCell, TableHeader, TableRow, Text,
-    TextInput, biz_url, navigate, on_table_change, set_title, workpeg,
+    TextInput, biz_url, http, location, navigate, on_table_change,
+    set_interval, set_title, store, workpeg,
 )
 
 from components import ( EmptyState, ErrorNote, LoadingState, PageHeader,
     RowEditor, StatusTag, WhenText,
 )
 
+DEV_BACKEND_URL = "http://127.0.0.1:8787"
+DEV_SYNC_TOKEN = "dev-local"
+PROD_BACKEND_URL = ""
+PROD_SYNC_TOKEN = ""
 LIMIT = 500
 
 # The table namespace every table of this Peg is created with (Admin page).
@@ -21,11 +26,12 @@ NAMESPACE = "safari-os"
 
 class InboxPage(App):
     tables = State({})
-    subscribed_tables = State([])
     messages = State([])
     trips = State([])
+    trip_titles = State({})
     loading = State(True)
     error = State("")
+    seen_sync_version = State(0)
 
     editing = State(False)
     edit_table = State("")
@@ -48,34 +54,94 @@ class InboxPage(App):
             return "The server could not complete the request. Try again later."
         return "Something went wrong. Try again or ask an administrator."
 
+    def table_alias(self, table):
+        alias = table.get("alias", "")
+        if alias != "":
+            return alias
+        name = table.get("name", "").lower().replace(" ", "_")
+        if name == "trajets_(fixed_route_prices)":
+            return "trajets"
+        elif name == "permit_types_(rdb)":
+            return "permit_types"
+        return name
+
+    def rebuild_trip_titles(self):
+        titles = {}
+        for row in self.trips:
+            ref = row["data"].get("ref", "")
+            if ref != "":
+                titles[ref] = row["data"].get("title", "")
+        self.trip_titles = titles
+
+    def is_dev_host(self):
+        host = location.hostname
+        return "dev.workpeg.com" in host or host == "localhost" or host == "127.0.0.1"
+
+    def api_base(self):
+        if self.is_dev_host():
+            return DEV_BACKEND_URL.rstrip("/")
+        return PROD_BACKEND_URL.rstrip("/")
+
+    def api_token(self):
+        if self.is_dev_host():
+            return DEV_SYNC_TOKEN
+        return PROD_SYNC_TOKEN
+
+    def api_ready(self):
+        return self.api_base() != "" and self.api_token() != ""
+
+    def merge_backend_rows(self, peg_rows, backend_rows):
+        by_ref = {}
+        for row in peg_rows:
+            if row["data"].get("source", "") != "seed":
+                rref = row["data"].get("ref", "")
+                if rref != "":
+                    by_ref[rref] = row
+        for brow in backend_rows:
+            bref = brow.get("ref", "")
+            if bref != "":
+                existing = by_ref.get(bref, None)
+                if existing is None:
+                    by_ref[bref] = {"id": 0, "data": brow}
+                else:
+                    b_upd = brow.get("updated_at", "") or ""
+                    p_upd = existing["data"].get("updated_at", "") or ""
+                    if b_upd >= p_upd:
+                        by_ref[bref] = {"id": existing["id"], "data": brow}
+        out = []
+        for key in by_ref:
+            out.append(by_ref[key])
+        return out
+
     async def on_mount(self):
         set_title("Inbox")
+        self.seen_sync_version = store.sync_version
+        set_interval(self.watch_sync, 2000)
+        on_table_change(self.changed)
         await self.load()
 
+    async def watch_sync(self):
+        if store.sync_version != self.seen_sync_version:
+            self.seen_sync_version = store.sync_version
+            await self.refresh_messages()
+
     async def changed(self, event):
-        alias = event.get("alias", "")
-        if alias == "channel_messages" or alias == "":
+        changed_uuid = event.get("table", "")
+        msg_uuid = self.tables.get("channel_messages", "")
+        if changed_uuid == "" or (msg_uuid != "" and changed_uuid == msg_uuid):
             await self.refresh_messages()
 
     async def load(self):
         try:
-            found = await workpeg.get_tables(NAMESPACE)
             by_alias = {}
-            for table in found:
-                alias = table.get("name", "").lower().replace(" ", "_")
-                if alias == "trajets_(fixed_route_prices)":
-                    alias = "trajets"
-                elif alias == "permit_types_(rdb)":
-                    alias = "permit_types"
-                by_alias[alias] = table["uuid"]
+            try:
+                found = await workpeg.get_tables(NAMESPACE)
+                for table in found:
+                    by_alias[self.table_alias(table)] = table["uuid"]
+            except Exception:
+                pass
             self.tables = by_alias
-            msg_uuid = by_alias.get("channel_messages", "")
-            if msg_uuid != "" and msg_uuid not in self.subscribed_tables:
-                on_table_change(self.changed, table=msg_uuid)
-                self.subscribed_tables = self.subscribed_tables + [msg_uuid]
-            self.messages = await self.fetch("channel_messages")
-            self.trips = await self.fetch("trips")
-            self.error = ""
+            await self.refresh_messages()
         except Exception as e:
             self.error = self.friendly_error(e.message)
         self.loading = False
@@ -91,8 +157,67 @@ class InboxPage(App):
 
     async def refresh_messages(self):
         try:
-            self.messages = await self.fetch("channel_messages")
-            self.trips = await self.fetch("trips")
+            peg_msgs = await self.fetch("channel_messages")
+            peg_trips = await self.fetch("trips")
+            if self.api_ready():
+                try:
+                    overview = await http.get(
+                        self.api_base() + "/sync/db-overview",
+                        auth=self.api_token(),
+                    )
+                    rep = overview.get("replica", {})
+                    db = overview.get("db", {})
+                    combined = []
+                    for row in rep.get("channel_messages", []):
+                        combined.append(row)
+                    for r in db.get("inquiry_responses", []):
+                        combined.append({
+                            "ref": r.get("response_ref", ""),
+                            "channel": "form",
+                            "sender": r.get("respondent_name", "") or r.get("respondent_email", "") or "Form",
+                            "body": "[" + (r.get("form_title", "") or "Inquiry Form") + "] " + (r.get("answers_json", "") or ""),
+                            "received_at": r.get("submitted_at", "") or "",
+                            "created_at": r.get("submitted_at", "") or "",
+                            "updated_at": r.get("submitted_at", "") or "",
+                            "trip_ref": "",
+                            "processed": False,
+                            "source": "tourist",
+                        })
+                    for cm in db.get("community_messages", []):
+                        combined.append({
+                            "ref": cm.get("message_ref", ""),
+                            "channel": "community",
+                            "sender": cm.get("author_name", "") or "Traveler",
+                            "body": cm.get("body", "") or "",
+                            "received_at": cm.get("created_at", "") or "",
+                            "created_at": cm.get("created_at", "") or "",
+                            "updated_at": cm.get("created_at", "") or "",
+                            "trip_ref": "",
+                            "processed": True,
+                            "source": "tourist",
+                        })
+                    merged_msgs = self.merge_backend_rows(peg_msgs, combined)
+                    self.messages = sorted(
+                        merged_msgs,
+                        key=lambda row: row["data"].get("received_at", "") or row["data"].get("created_at", ""),
+                        reverse=True,
+                    )
+                    self.trips = self.merge_backend_rows(peg_trips, rep.get("trips", []))
+                except Exception:
+                    self.messages = sorted(
+                        peg_msgs,
+                        key=lambda row: row["data"].get("received_at", "") or row["data"].get("created_at", ""),
+                        reverse=True,
+                    )
+                    self.trips = peg_trips
+            else:
+                self.messages = sorted(
+                    peg_msgs,
+                    key=lambda row: row["data"].get("received_at", "") or row["data"].get("created_at", ""),
+                    reverse=True,
+                )
+                self.trips = peg_trips
+            self.rebuild_trip_titles()
             self.error = ""
         except Exception as e:
             self.error = self.friendly_error(e.message)
@@ -103,11 +228,7 @@ class InboxPage(App):
     # --- naming ------------------------------------------------------------
 
     def trip_title(self, ref):
-        found = next((t for t in self.trips
-                      if t["data"].get("ref", "") == ref), None)
-        if found is None:
-            return ""
-        return found["data"].get("title", "")
+        return self.trip_titles.get(ref, "")
 
     def new_messages(self):
         return [m for m in self.messages
@@ -245,6 +366,7 @@ class InboxPage(App):
                     draft=self.edit_draft,
                     fields=self.message_fields(),
                     on_done=self.saved,
+                    alias="channel_messages",
                 ),
                 Row(Spacer(),
                     Button("Cancel", variant="outline-gray",

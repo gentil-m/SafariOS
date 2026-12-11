@@ -23,7 +23,12 @@ import type { AppEnv } from '../app-env';
 import { ApiError } from '../lib/errors';
 import { INTERNAL_ORIGIN } from '../lib/http';
 import { nowIso } from '../lib/time';
-import { hasSyncToken, readTripToken, requireSimulatorAccess } from '../middleware/auth';
+import {
+  hasSyncToken,
+  isLocalDevSync,
+  readTripToken,
+  requireSimulatorAccess,
+} from '../middleware/auth';
 import { validationHook } from './validation';
 
 export const simulatorRoutes = new Hono<AppEnv>();
@@ -111,8 +116,9 @@ logRoutes.get(
     const query = c.req.valid('query');
 
     const isSyncOrOperator =
-      hasSyncToken(c.req.raw, services.config.syncToken) ||
-      (await services.operatorAuth.tryAuthenticate(c.req.raw)) !== null;
+      hasSyncToken(c.req.raw, services.config.syncToken, {
+        allowLocalDev: isLocalDevSync(services.config),
+      }) || (await services.operatorAuth.tryAuthenticate(c.req.raw)) !== null;
 
     if (!isSyncOrOperator) {
       if (query.tripRef === undefined) {

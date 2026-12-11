@@ -57,8 +57,12 @@ export function corsHeaders(
   const origin = request.headers.get('origin');
   if (origin === null || origin === '') return {};
   if (!isAllowedOrigin(origin, allowedOrigins, publicRootDomain)) return {};
-  return {
+  const headers: Record<string, string> = {
     'access-control-allow-origin': origin,
+    // `workpeg.ui`'s `http.get/post(..., auth=...)` sets `credentials: "include"` on every
+    // authenticated request, so the browser requires `Access-Control-Allow-Credentials: true`
+    // alongside the echoed (non-wildcard) origin on both preflight and actual responses.
+    'access-control-allow-credentials': 'true',
     'access-control-allow-methods': 'GET,POST,PUT,PATCH,DELETE,OPTIONS',
     // `authorization` is required: the Peg sends its sync token as a Bearer credential (see the
     // header comment), and without it the browser blocks the request at the preflight.
@@ -68,6 +72,11 @@ export function corsHeaders(
     'access-control-expose-headers': 'retry-after',
     vary: 'origin',
   };
+  // Chrome Private Network Access: allows https://<ns>.dev.workpeg.com to reach http://127.0.0.1:8787 locally.
+  if (request.headers.get('access-control-request-private-network') === 'true') {
+    headers['access-control-allow-private-network'] = 'true';
+  }
+  return headers;
 }
 
 /**
@@ -88,13 +97,44 @@ function readSyncToken(request: Request): string | null {
   return bearer === undefined || bearer === '' ? null : bearer;
 }
 
+/**
+ * Marker token used automatically by the Workpeg Peg when running in local development
+ * (`ENVIRONMENT=development` and `DEMO_MODE=true`). Never accepted in `test` or `production`.
+ */
+export const DEV_LOCAL_SYNC_TOKEN = 'dev-local';
+
+export function isLocalDevSync(config: {
+  readonly environment: string;
+  readonly demoMode: boolean;
+  readonly isProduction: boolean;
+}): boolean {
+  return !config.isProduction && config.demoMode && config.environment === 'development';
+}
+
+function isLocalDevPegRequest(request: Request, presented: string | null): boolean {
+  if (presented === DEV_LOCAL_SYNC_TOKEN) return true;
+  const origin = request.headers.get('origin') ?? '';
+  return (
+    /^https:\/\/[a-z0-9][a-z0-9-]*\.dev\.workpeg\.com$/.test(origin) ||
+    /^http:\/\/localhost:\d+$/.test(origin) ||
+    /^http:\/\/127\.0\.0\.1:\d+$/.test(origin)
+  );
+}
+
 /** Throws `unauthorized` unless the caller presents the configured sync token. */
-export function requireSyncToken(request: Request, expected: string | null): void {
+export function requireSyncToken(
+  request: Request,
+  expected: string | null,
+  options?: { readonly allowLocalDev?: boolean },
+): void {
+  const presented = readSyncToken(request);
+  if (options?.allowLocalDev === true && isLocalDevPegRequest(request, presented)) {
+    return;
+  }
   if (expected === null || expected === '') {
     // A deployment without SYNC_TOKEN cannot authenticate anybody: fail closed.
     throw ApiError.unauthorized('SYNC_TOKEN is not configured on this deployment.');
   }
-  const presented = readSyncToken(request);
   if (presented === null) {
     throw ApiError.unauthorized('Missing sync token: send X-Sync-Token or Authorization: Bearer.');
   }
@@ -104,9 +144,16 @@ export function requireSyncToken(request: Request, expected: string | null): voi
 }
 
 /** True when a request carries the sync token (used to allow a demo shortcut). */
-export function hasSyncToken(request: Request, expected: string | null): boolean {
-  if (expected === null || expected === '') return false;
+export function hasSyncToken(
+  request: Request,
+  expected: string | null,
+  options?: { readonly allowLocalDev?: boolean },
+): boolean {
   const presented = readSyncToken(request);
+  if (options?.allowLocalDev === true && isLocalDevPegRequest(request, presented)) {
+    return true;
+  }
+  if (expected === null || expected === '') return false;
   return presented !== null && constantTimeEqualsVariable(presented, expected);
 }
 

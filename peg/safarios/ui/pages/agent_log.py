@@ -11,14 +11,16 @@ in front of a jury.
 """
 from workpeg.ui import ( App, Button, Column, Container, Expanded, Icon,
     Padding, Row, State, Table, TableCell, TableHeader, TableRow, Text,
-    biz_url, http, navigate, set_interval, set_title,
+    biz_url, http, location, navigate, set_interval, set_title,
 )
 
 from components import ( EmptyState, ErrorNote, LoadingState, LogStatusTag,
     PageHeader, StatusTag, WhenText,
 )
-BACKEND_URL = ""
-SYNC_TOKEN = ""
+DEV_BACKEND_URL = "http://127.0.0.1:8787"
+DEV_SYNC_TOKEN = "dev-local"
+PROD_BACKEND_URL = ""
+PROD_SYNC_TOKEN = ""
 POLL_MS = 20000
 
 
@@ -30,11 +32,19 @@ class AgentLogPage(App):
     status = State("idle")
     polls = State(0)
 
+    def is_dev_host(self):
+        host = location.hostname
+        return "dev.workpeg.com" in host or host == "localhost" or host == "127.0.0.1"
+
     def api_base(self):
-        return BACKEND_URL
+        if self.is_dev_host():
+            return DEV_BACKEND_URL.rstrip("/")
+        return PROD_BACKEND_URL.rstrip("/")
 
     def api_token(self):
-        return SYNC_TOKEN
+        if self.is_dev_host():
+            return DEV_SYNC_TOKEN
+        return PROD_SYNC_TOKEN
 
     def friendly_error(self, message):
         text = message if message != "" else ""

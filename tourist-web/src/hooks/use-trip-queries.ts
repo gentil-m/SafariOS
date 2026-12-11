@@ -26,11 +26,17 @@ import {
   getToday,
   getTrip,
   getTripRequests,
+  isAccessError,
   requestTrip,
   sendTripMessage,
 } from '../lib/api';
 import { queryKeys } from '../lib/query-keys';
 import { useTripSession } from '../lib/trip-session-context';
+
+/** A missing or rejected trip will not appear on a later poll. */
+function tripRefreshInterval(query: { state: { error: unknown } }): number | false {
+  return isAccessError(query.state.error) ? false : 30_000;
+}
 
 /** The trip view. `enabled` only when both ref and token are known. */
 export function useTripQuery(enabled = true) {
@@ -41,7 +47,7 @@ export function useTripQuery(enabled = true) {
     enabled: session !== null && enabled,
     // The realtime layer invalidates on events; a slow background refresh covers a dead socket
     // and a lost event, without ever flashing an empty screen (previous data is kept).
-    refetchInterval: 30_000,
+    refetchInterval: tripRefreshInterval,
     refetchOnWindowFocus: true,
   });
 }
@@ -53,7 +59,7 @@ export function useTodayQuery() {
     queryKey: queryKeys.today(session?.tripRef ?? 'none'),
     queryFn: ({ signal }) => getToday(session?.tripRef ?? '', session?.tripToken ?? '', signal),
     enabled: session !== null,
-    refetchInterval: 30_000,
+    refetchInterval: tripRefreshInterval,
   });
 }
 

@@ -57,16 +57,15 @@ describe('AppShell — connection banner', () => {
       within(otherSection as HTMLElement)
         .getAllByRole('link', { hidden: true })
         .map((link) => link.getAttribute('href')),
-    ).toEqual([
-      '/about',
-      '/pricing',
-      '/terms',
-      '/privacy',
-      '/forms',
-      '/blogs',
-      '/translator',
-      '/notebook',
-    ]);
+    ).toEqual(['/pricing', '/forms', '/blogs', '/translator', '/notebook']);
+    const onTripSection = sidebarNav.children[3];
+    expect(onTripSection).not.toBeNull();
+    expect(onTripSection?.firstElementChild?.textContent?.trim()).toBe('On trip');
+    expect(
+      within(onTripSection as HTMLElement)
+        .getAllByRole('link')
+        .map((link) => link.getAttribute('href')),
+    ).toEqual(['/live', '/emergence', '/claims', '/reports']);
     const commandSection = sidebarNav.firstElementChild;
     expect(commandSection).not.toBeNull();
     expect(within(commandSection as HTMLElement).queryByRole('button')).not.toBeInTheDocument();
@@ -89,30 +88,31 @@ describe('AppShell — connection banner', () => {
     ).toHaveAttribute('href', '/deposit');
     for (const destination of [
       '/',
-      '/about',
       '/trip',
       '/requests',
       '/sites',
       '/forms',
-      '/chat',
       '/quote',
       '/deposit',
       '/pay',
       '/current-travel',
       '/live',
-      '/notifications',
+      '/emergence',
+      '/claims',
       '/settings',
-      '/terms',
-      '/privacy',
       '/pricing',
       '/translator',
       '/notebook',
+      '/reports',
     ]) {
       expect(destinations).toContain(destination);
     }
-    expect(screen.getByRole('link', { name: 'Terms' })).toHaveAttribute('href', '/terms');
+    expect(destinations).not.toContain('/about');
+    expect(destinations).not.toContain('/terms');
+    expect(destinations).not.toContain('/privacy');
+    expect(destinations).not.toContain('/notifications');
+    expect(destinations).not.toContain('/chat');
     expect(screen.getByRole('link', { name: 'Pricing' })).toHaveAttribute('href', '/pricing');
-    expect(screen.getByRole('link', { name: 'Privacy' })).toHaveAttribute('href', '/privacy');
     expect(screen.getByRole('link', { name: 'Quote & itinerary' })).toHaveAttribute(
       'href',
       '/quote',
@@ -187,12 +187,15 @@ describe('AppShell — connection banner', () => {
 
     expect(other).toHaveAttribute('aria-controls', 'sidebar-other-links');
     expect(other).toHaveAttribute('aria-expanded', 'false');
-    expect(sidebarContent.queryByRole('link', { name: 'About' })).not.toBeInTheDocument();
     expect(sidebarContent.queryByRole('link', { name: 'Pricing' })).not.toBeInTheDocument();
     expect(sidebarContent.queryByRole('link', { name: 'Inquiry forms' })).not.toBeInTheDocument();
     await user.click(other);
     expect(other).toHaveAttribute('aria-expanded', 'true');
-    expect(sidebarContent.getByRole('link', { name: 'About' })).toBeInTheDocument();
+    expect(sidebarContent.queryByRole('link', { name: 'About' })).not.toBeInTheDocument();
+    expect(sidebarContent.queryByRole('link', { name: 'Terms of use' })).not.toBeInTheDocument();
+    expect(sidebarContent.queryByRole('link', { name: 'Privacy policy' })).not.toBeInTheDocument();
+    expect(sidebarContent.queryByRole('link', { name: 'Notifications' })).not.toBeInTheDocument();
+    expect(sidebarContent.queryByRole('link', { name: 'AI chat' })).not.toBeInTheDocument();
     expect(sidebarContent.getByRole('link', { name: 'Pricing' })).toHaveAttribute(
       'href',
       '/pricing',
@@ -237,7 +240,7 @@ describe('AppShell — connection banner', () => {
     expect(screen.getByRole('link', { name: 'Requests' })).toHaveAttribute('href', '/requests');
   });
 
-  it('pins the signed-in companion at the bottom of the sidebar', async () => {
+  it('places the signed-in companion in the right panel', async () => {
     installFetchMock([
       {
         method: 'GET',
@@ -249,10 +252,18 @@ describe('AppShell — connection banner', () => {
     ]);
     renderWithProviders(<ShellWithStub />, { withSession: false, withAuth: true, route: '/' });
 
-    const chat = await screen.findByRole('link', { name: /chat with ai/i });
-    expect(chat).toHaveAttribute('href', '/chat');
-    expect(chat).toHaveTextContent('Capo');
+    const sidebarNav = screen.getByRole('navigation', { name: 'Dashboard sidebar' });
+    expect(
+      within(sidebarNav).queryByRole('link', { name: /chat with ai/i }),
+    ).not.toBeInTheDocument();
+    expect(within(sidebarNav).queryByRole('link', { name: 'AI chat' })).not.toBeInTheDocument();
+
+    const panel = await screen.findByRole('complementary', { name: 'Context panel' });
+    const chat = within(panel).getByRole('region', { name: 'AI chat' });
+    expect(within(chat).getByText('Capo')).toBeInTheDocument();
+    expect(within(chat).getByText(/chat with ai/i)).toBeInTheDocument();
     expect(chat.querySelector('img')).toHaveAttribute('src', '/ai-pets/001/face.png');
+    expect(screen.getByRole('link', { name: 'AI chat' })).toHaveAttribute('href', '/chat');
     expect(await screen.findByRole('link', { name: 'Notifications, 3 unread' })).toHaveAttribute(
       'href',
       '/notifications',

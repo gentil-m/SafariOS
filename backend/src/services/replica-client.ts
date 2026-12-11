@@ -13,6 +13,7 @@ import {
 } from '@safarios/shared';
 import {
   type ListOptions,
+  type MergeResult,
   REPLICA_ROUTES,
   type ReplicaRow,
   type SnapshotResult,
@@ -38,6 +39,14 @@ export class ReplicaClient {
 
   async snapshot(table: TableAlias, rows: readonly unknown[]): Promise<SnapshotResult> {
     return callDo<SnapshotResult>(this.stub, REPLICA_ROUTES.snapshot, { table, rows });
+  }
+
+  async merge(table: TableAlias, rows: readonly unknown[]): Promise<MergeResult> {
+    return callDo<MergeResult>(this.stub, REPLICA_ROUTES.merge, { table, rows });
+  }
+
+  async ack(tables: Record<string, readonly string[]>): Promise<{ ok: true; acked: number }> {
+    return callDo<{ ok: true; acked: number }>(this.stub, REPLICA_ROUTES.ack, { tables });
   }
 
   async delta(table: TableAlias, op: 'upsert' | 'delete', row: unknown): Promise<{ ok: true }> {

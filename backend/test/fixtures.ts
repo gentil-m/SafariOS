@@ -238,7 +238,7 @@ export function buildCatalogue(): Catalogue {
     ['early_trek_before', '08:00'],
     ['operator_name', 'Safari OS'],
     ['operator_phone', '+250788999999'],
-    ['operator_email', 'hello@safarios.example'],
+    ['operator_email', 'noreply@safari-os.app'],
   ].map(([key, value]) => common('set', { key, value }));
 
   return {

@@ -196,13 +196,30 @@ describe('CORS', () => {
     expect(response.headers.get('access-control-allow-headers')).toContain('x-sync-token');
   });
 
-  it('allows the Peg development origin', async () => {
+  it('allows the Peg development origin with credentials and private network access', async () => {
+    const preflight = await api('/sync/db-overview', {
+      method: 'OPTIONS',
+      headers: {
+        origin: 'https://safarios.dev.workpeg.com',
+        'access-control-request-method': 'GET',
+        'access-control-request-headers': 'authorization',
+        'access-control-request-private-network': 'true',
+      },
+    });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get('access-control-allow-origin')).toBe(
+      'https://safarios.dev.workpeg.com',
+    );
+    expect(preflight.headers.get('access-control-allow-credentials')).toBe('true');
+    expect(preflight.headers.get('access-control-allow-private-network')).toBe('true');
+
     const response = await api('/health', {
       headers: { origin: 'https://safarios.dev.workpeg.com' },
     });
     expect(response.headers.get('access-control-allow-origin')).toBe(
       'https://safarios.dev.workpeg.com',
     );
+    expect(response.headers.get('access-control-allow-credentials')).toBe('true');
   });
 
   it('allows the Peg production origin', async () => {

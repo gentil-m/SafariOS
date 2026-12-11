@@ -660,6 +660,11 @@ touristRoutes.post(
       ...(body.reference === undefined ? {} : { reference: body.reference }),
       customer: { name: account.fullName, email: account.email },
     });
+    await services.events.notifyOperator({
+      level: 'info',
+      title: 'New deposit payment',
+      body: `${account.fullName} initiated ${body.currency} payment (${body.method})`,
+    });
     c.header('cache-control', 'no-store');
     return c.json(paymentIntentResponseSchema.parse(response), 201);
   },
@@ -707,6 +712,11 @@ touristRoutes.post(
         actorRef: accountRef,
         body,
       });
+      await c.var.services.events.notifyOperator({
+        level: 'info',
+        title: 'Partner payout created',
+        body: `${result.payout.recipientName} (${result.payout.currency})`,
+      });
       c.header('cache-control', 'no-store');
       return c.json(
         payoutStatusResponseSchema.parse({
@@ -722,6 +732,11 @@ touristRoutes.post(
       accountRef,
       actorRef: accountRef,
       body,
+    });
+    await c.var.services.events.notifyOperator({
+      level: 'info',
+      title: 'Partner payout created',
+      body: `${payout.recipientName} (${payout.currency})`,
     });
     c.header('cache-control', 'no-store');
     return c.json(

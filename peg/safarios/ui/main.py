@@ -25,6 +25,7 @@ from pages.finance import FinancePage
 from pages.customers import CustomersPage
 from pages.agent_log import AgentLogPage
 from pages.agent_orders import AgentOrdersPage
+from pages.live_db import LiveDbPage
 from pages.admin import AdminPage
 from pages.not_found import NotFoundPage
 
@@ -80,7 +81,13 @@ class Main(Router):
     """The brand: one green, from the Rwanda hills. A Theme value serves light
     and dark alike, so primary_fg is checked against primary in both schemes.
     """
-    store = Store(business="", demo_data_loaded=False)
+    store = Store(
+        business="",
+        demo_data_loaded=False,
+        sync_version=0,
+        sync_status="connecting",
+        last_sync_at="",
+    )
     theme = Theme(primary="#0a7a4f", primary_fg="#ffffff", radius="10px")
     routes = [
         Route("/", Landing),
@@ -96,6 +103,7 @@ class Main(Router):
             Route("/customers", CustomersPage),
             Route("/agent-log", AgentLogPage),
             Route("/agent-orders", AgentOrdersPage),
+            Route("/live-db", LiveDbPage),
             Route("/admin", AdminPage),
         ]),
     ]

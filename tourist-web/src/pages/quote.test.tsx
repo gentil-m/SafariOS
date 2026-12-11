@@ -205,9 +205,9 @@ describe('QuotePage', () => {
     expect(screen.getByText(/Kigali → Goma/)).toBeInTheDocument();
     expect(screen.getByText(/Day 3/)).toBeInTheDocument();
     // The operator contact must be reachable from here, not buried elsewhere.
-    expect(screen.getByRole('link', { name: 'hello@safarios.example' })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: 'noreply@safari-os.app' })).toHaveAttribute(
       'href',
-      'mailto:hello@safarios.example',
+      'mailto:noreply@safari-os.app',
     );
     resetFetchMock();
   });

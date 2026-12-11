@@ -84,6 +84,13 @@
  *  - `PATCH  /api/notebook/:noteRef`          notebookUpdateBodySchema → touristNoteSchema
  *  - `DELETE /api/notebook/:noteRef`          → okSchema
  *  - `POST   /api/notebook/transcribe`        notebookTranscribeRequestSchema → notebookTranscribeResponseSchema
+ *
+ * Tourism reports under `/api/tourism-reports`:
+ *  - `GET    /api/tourism-reports`            → tourismReportsListResponseSchema
+ *  - `POST   /api/tourism-reports`            tourismReportCreateBodySchema → tourismReportSchema
+ *  - `PATCH  /api/tourism-reports/:reportRef` tourismReportUpdateBodySchema → tourismReportSchema
+ *  - `DELETE /api/tourism-reports/:reportRef` → okSchema
+ *  - `POST   /api/tourism-reports/ai-draft`   tourismReportAiDraftRequestSchema → tourismReportAiDraftResponseSchema
  */
 
 export * from './accommodations';
@@ -94,6 +101,7 @@ export * from './common';
 export * from './community';
 export * from './discover';
 export * from './economics';
+export * from './emergencies-claims';
 export * from './forms';
 export * from './notebook';
 export * from './notifications';
@@ -105,6 +113,7 @@ export * from './payouts';
 export * from './settings';
 export * from './sim';
 export * from './sync';
+export * from './tourism-report';
 export * from './tourist';
 export * from './tourist-sites';
 export * from './translator';

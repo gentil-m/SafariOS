@@ -15,8 +15,12 @@ and `NewRecord` are the only places that multiply back.
 from workpeg.ui import (
     Component, State, Center, Column, Row, Container, Divider, Expanded,
     Icon, Input, Spacer, Spinner, Tag, Text, TextInput, TextArea, Select,
-    Switch, Button, SizedBox, clock, toast, workpeg, dates,
+    Switch, Button, SizedBox, clock, toast, workpeg, dates, http, location,
 )
+DEV_BACKEND_URL = "http://127.0.0.1:8787"
+DEV_SYNC_TOKEN = "dev-local"
+PROD_BACKEND_URL = ""
+PROD_SYNC_TOKEN = ""
 
 
 class PageHeader(Component):
@@ -490,12 +494,47 @@ class RowEditor(Component):
     saving = State(False)
     error = State("")
 
-    def __init__(self, table, row_id, draft, fields, on_done):
+    def __init__(self, table, row_id, draft, fields, on_done, alias=""):
         self.table = table
         self.row_id = row_id
         self.draft = draft
         self.fields = fields
         self.on_done = on_done
+        self.alias = alias
+
+    def is_dev_host(self):
+        host = location.hostname
+        return "dev.workpeg.com" in host or host == "localhost" or host == "127.0.0.1"
+
+    def resolved_backend(self):
+        if self.is_dev_host():
+            return DEV_BACKEND_URL.rstrip("/")
+        return PROD_BACKEND_URL.rstrip("/")
+
+    def resolved_token(self):
+        if self.is_dev_host():
+            return DEV_SYNC_TOKEN
+        return PROD_SYNC_TOKEN
+
+    def stamp_now(self):
+        value = dates.from_epoch(clock.now(), "UTC")
+        if value is None:
+            return ""
+        return value + ".000Z"
+
+    async def push_delta_if_ready(self, data):
+        base = self.resolved_backend()
+        token = self.resolved_token()
+        if self.alias == "" or base == "" or token == "":
+            return
+        try:
+            await http.post(
+                base + "/sync/delta",
+                {"table": self.alias, "op": "upsert", "row": data},
+                auth=token,
+            )
+        except Exception:
+            pass
 
     def set_value(self, name, value):
         self.draft[name] = value
@@ -530,8 +569,12 @@ class RowEditor(Component):
         data = {}
         for key in self.draft:
             data[key] = self.draft[key]
+        now = self.stamp_now()
+        if now != "":
+            data["updated_at"] = now
         try:
             await workpeg.update_row(self.table, self.row_id, {"data": data})
+            await self.push_delta_if_ready(data)
             toast("Saved", kind="success")
             self.on_done()
         except Exception:
@@ -635,12 +678,41 @@ class NewRecord(Component):
     error = State("")
     counter = State(0)
 
-    def __init__(self, table, prefix, fields, on_done):
+    def __init__(self, table, prefix, fields, on_done, alias=""):
         self.table = table
         self.prefix = prefix
         self.fields = fields
         self.on_done = on_done
+        self.alias = alias
         self.draft = {}
+
+    def is_dev_host(self):
+        host = location.hostname
+        return "dev.workpeg.com" in host or host == "localhost" or host == "127.0.0.1"
+
+    def resolved_backend(self):
+        if self.is_dev_host():
+            return DEV_BACKEND_URL.rstrip("/")
+        return PROD_BACKEND_URL.rstrip("/")
+
+    def resolved_token(self):
+        if self.is_dev_host():
+            return DEV_SYNC_TOKEN
+        return PROD_SYNC_TOKEN
+
+    async def push_delta_if_ready(self, data):
+        base = self.resolved_backend()
+        token = self.resolved_token()
+        if self.alias == "" or base == "" or token == "":
+            return
+        try:
+            await http.post(
+                base + "/sync/delta",
+                {"table": self.alias, "op": "upsert", "row": data},
+                auth=token,
+            )
+        except Exception:
+            pass
 
     def default_of(self, field):
         """The value a required column gets when the operator leaves it alone.
@@ -735,6 +807,7 @@ class NewRecord(Component):
                 "data": data,
                 "position": clock.now(),
             })
+            await self.push_delta_if_ready(data)
             toast("Created", kind="success")
             self.draft = {}
             self.on_done()

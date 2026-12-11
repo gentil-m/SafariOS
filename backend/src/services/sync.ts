@@ -10,13 +10,15 @@
  * never apply the same order: the first claim wins, the second gets **409** (R4).
  */
 
-import type { SyncOrder } from '@safarios/shared';
+import type { CustomerRow, SyncOrder } from '@safarios/shared';
 import {
   type AgentOrderRow,
   isTerminalOrderStatus,
   parseOrderPatch,
+  TABLE_ALIASES,
   TABLES,
   type TableAlias,
+  tableAliasSchema,
   type TripRow,
   toPendingOrder,
 } from '@safarios/shared';
@@ -30,19 +32,505 @@ import type { ReplicaClient } from '../services/replica-client';
 
 const ORDER_TABLE: TableAlias = 'agent_orders';
 
+/** Default tables exported to Workpeg during bidirectional sync (excludes high-volume agent_logs). */
+export const DEFAULT_EXPORT_TABLES: readonly TableAlias[] = [
+  'customers',
+  'trips',
+  'trip_steps',
+  'quotes',
+  'bookings',
+  'invoices',
+  'payments',
+  'channel_messages',
+  'incidents',
+  'agent_orders',
+  'locations',
+  'trajets',
+  'parks',
+  'permit_types',
+  'permit_inventory',
+  'activities',
+  'accommodations',
+  'vehicles',
+  'drivers',
+  'guides',
+  'settings',
+];
+
+interface TouristAccountSyncRow {
+  account_ref: string;
+  email: string;
+  full_name: string;
+  country_code: string;
+  city: string | null;
+  phone: string | null;
+  onboarding_completed_at: string | null;
+  offer_tier: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export class SyncService {
   private readonly replica: ReplicaClient;
   private readonly events: EventPublisher;
   private readonly orchestrator: OrchestratorClient;
+  private readonly db: D1Database | null;
 
   constructor(deps: {
     replica: ReplicaClient;
     events: EventPublisher;
     orchestrator?: OrchestratorClient;
+    db?: D1Database | null;
   }) {
     this.replica = deps.replica;
     this.events = deps.events;
     this.orchestrator = deps.orchestrator ?? new OrchClient(undefined);
+    this.db = deps.db ?? null;
+  }
+
+  /**
+   * Ensures every registered tourist account in D1 (`tourist_accounts`) is represented in the
+   * replica's `customers` table so both Web Admin and Workpeg always display all tourists.
+   */
+  async reconcileD1Tourists(): Promise<number> {
+    if (this.db === null) return 0;
+    let accounts: TouristAccountSyncRow[];
+    try {
+      const res = await this.db
+        .prepare(
+          `SELECT account_ref, email, full_name, country_code, city, phone,
+                  onboarding_completed_at, offer_tier, created_at, updated_at
+           FROM tourist_accounts`,
+        )
+        .all<TouristAccountSyncRow>();
+      accounts = res.results;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (/no such table:/i.test(msg)) return 0;
+      throw error;
+    }
+    if (accounts.length === 0) return 0;
+
+    const existingCustomers = await this.replica.rows('customers');
+    const byRef = new Set<string>();
+    const byEmail = new Set<string>();
+    for (const row of existingCustomers) {
+      if (typeof row['ref'] === 'string') byRef.add(row['ref']);
+      if (typeof row['email'] === 'string' && row['email'].trim() !== '') {
+        byEmail.add(row['email'].trim().toLowerCase());
+      }
+    }
+
+    let added = 0;
+    for (const acc of accounts) {
+      const normEmail = acc.email.trim().toLowerCase();
+      if (byRef.has(acc.account_ref) || (normEmail !== '' && byEmail.has(normEmail))) {
+        continue;
+      }
+      const country = [acc.city?.trim(), acc.country_code?.trim()].filter(Boolean).join(', ') || null;
+      const notes =
+        acc.onboarding_completed_at === null
+          ? 'Registered tourist account (onboarding in progress).'
+          : `Registered tourist account (${acc.offer_tier ?? 'free'} tier).`;
+      const row: CustomerRow = {
+        ref: acc.account_ref as CustomerRow['ref'],
+        created_at: acc.created_at,
+        updated_at: acc.updated_at || nowIso(),
+        source: 'tourist',
+        name: acc.full_name.trim() || acc.email,
+        email: acc.email,
+        phone: acc.phone,
+        country,
+        preferences: null,
+        notes,
+        first_source: 'web',
+      };
+      await this.replica.append('customers', row as unknown as Record<string, unknown>, {
+        syncState: 'pending',
+      });
+      byRef.add(acc.account_ref);
+      if (normEmail !== '') byEmail.add(normEmail);
+      added += 1;
+    }
+    return added;
+  }
+
+  /**
+   * Immediately syncs a single D1 tourist account into the replica `customers` table and
+   * broadcasts an operator realtime event so both Web Admin and Workpeg update instantly.
+   */
+  async syncTouristAccount(accountRef: string): Promise<void> {
+    if (this.db === null) return;
+    let acc: TouristAccountSyncRow | null = null;
+    try {
+      acc = await this.db
+        .prepare(
+          `SELECT account_ref, email, full_name, country_code, city, phone,
+                  onboarding_completed_at, offer_tier, created_at, updated_at
+           FROM tourist_accounts
+           WHERE account_ref = ?
+           LIMIT 1`,
+        )
+        .bind(accountRef)
+        .first<TouristAccountSyncRow>();
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (/no such table:/i.test(msg)) return;
+      throw error;
+    }
+    if (acc === null) return;
+
+    const existing = await this.replica.getRow('customers', acc.account_ref);
+    const now = nowIso();
+    const country = [acc.city?.trim(), acc.country_code?.trim()].filter(Boolean).join(', ') || null;
+    const notes =
+      acc.onboarding_completed_at === null
+        ? 'Registered tourist account (onboarding in progress).'
+        : `Registered tourist account (${acc.offer_tier ?? 'free'} tier).`;
+    const row: CustomerRow = {
+      ref: acc.account_ref as CustomerRow['ref'],
+      created_at:
+        typeof existing?.['created_at'] === 'string' ? existing['created_at'] : acc.created_at,
+      updated_at: now,
+      source: 'tourist',
+      name: acc.full_name.trim() || acc.email,
+      email: acc.email,
+      phone: acc.phone,
+      country,
+      preferences:
+        typeof existing?.['preferences'] === 'string' ? existing['preferences'] : null,
+      notes,
+      first_source: 'web',
+    };
+    await this.replica.append('customers', row as unknown as Record<string, unknown>, {
+      syncState: 'pending',
+    });
+    const counts = await this.replica.counts();
+    await this.events.emit({
+      type: 'sync_status',
+      room: 'operator',
+      data: {
+        table: 'customers',
+        mode: 'delta',
+        rows: counts['customers'] ?? 0,
+        ok: true,
+        error: null,
+      },
+    });
+    if (existing === null) {
+      await this.events.notifyOperator({
+        level: 'info',
+        title: 'New tourist registered',
+        body: `${row.name} (${acc.email}) joined Safari OS.`,
+      });
+    }
+  }
+
+  /**
+   * Exports backend replica tables so the Workpeg Peg can pull new/updated records in a single
+   * fast HTTP request (reconciling D1 tourist accounts first when `customers` is included).
+   */
+  async exportTables(options: { tables?: string; includeSeed?: boolean } = {}) {
+    const requested = parseRequestedTables(options.tables);
+    const includeSeed = options.includeSeed ?? true;
+    let reconciledTourists = 0;
+    if (requested.includes('customers')) {
+      reconciledTourists = await this.reconcileD1Tourists();
+    }
+
+    const entries = await Promise.all(
+      requested.map(async (alias) => {
+        const rows = await this.replica.rows(alias);
+        const filtered = includeSeed
+          ? rows
+          : rows.filter((row) => String(row['source'] ?? '') !== 'seed');
+        return [alias, filtered] as const;
+      }),
+    );
+
+    const tables: Record<string, Record<string, unknown>[]> = {};
+    const counts: Record<string, number> = {};
+    for (const [alias, rows] of entries) {
+      tables[alias] = rows;
+      counts[alias] = rows.length;
+    }
+
+    return {
+      tables,
+      counts,
+      reconciledTourists,
+      now: nowIso(),
+    };
+  }
+
+  /**
+   * Direct live read of BOTH ReplicaDO (real non-seed rows) and D1 (`AUTH_DB`) so Workpeg can
+   * display 100% of the real backend database in real time — including D1-only collections
+   * (assistants, partner payouts, standalone deposits, inquiry forms/responses, emergencies,
+   * claims, community messages, travel documents, reports, blogs, wallet ledger, notifications).
+   */
+  async getDbOverview() {
+    const reconciledTourists = await this.reconcileD1Tourists();
+    const realAliases: readonly TableAlias[] = [
+      'customers',
+      'trips',
+      'trip_steps',
+      'quotes',
+      'bookings',
+      'invoices',
+      'payments',
+      'channel_messages',
+      'incidents',
+      'agent_orders',
+    ];
+
+    const replicaEntries = await Promise.all(
+      realAliases.map(async (alias) => {
+        const rows = await this.replica.rows(alias);
+        const realRows = rows
+          .filter((row) => String(row['source'] ?? '') !== 'seed')
+          .sort((a, b) =>
+            String(b['updated_at'] ?? b['created_at'] ?? '').localeCompare(
+              String(a['updated_at'] ?? a['created_at'] ?? ''),
+            ),
+          );
+        return [alias, realRows] as const;
+      }),
+    );
+
+    const replica: Record<string, Record<string, unknown>[]> = {};
+    for (const [alias, rows] of replicaEntries) {
+      replica[alias] = rows;
+    }
+
+    const queryAll = async (sql: string): Promise<Record<string, unknown>[]> => {
+      if (this.db === null) return [];
+      try {
+        const res = await this.db.prepare(sql).all<Record<string, unknown>>();
+        return res.results ?? [];
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        if (/no such table:|no such column:/i.test(msg)) return [];
+        throw error;
+      }
+    };
+
+    const [
+      touristAccounts,
+      tripOperationalState,
+      tripTravelDocuments,
+      tripClarifications,
+      quoteVerifications,
+      standalonePayments,
+      partnerPayouts,
+      walletLedgerEntries,
+      assistantAccounts,
+      assistantEngagements,
+      inquiryForms,
+      inquiryResponses,
+      communityMessages,
+      emergencyCases,
+      travelerClaims,
+      travelerReports,
+      tourismReports,
+      blogPosts,
+      touristNotifications,
+      telegramChats,
+      whatsappChats,
+    ] = await Promise.all([
+      queryAll(
+        `SELECT account_ref, email, full_name, country_code, city, phone, preferred_language,
+                offer_tier, onboarding_completed_at, created_at, updated_at
+         FROM tourist_accounts ORDER BY updated_at DESC LIMIT 500`,
+      ),
+      queryAll(
+        `SELECT trip_ref, account_ref, offer_tier, workflow_status, estimated_budget_cents,
+                assigned_operator_ref, created_at, updated_at
+         FROM trip_operational_state ORDER BY updated_at DESC LIMIT 500`,
+      ),
+      queryAll(
+        `SELECT doc_ref, trip_ref, kind, confirmation_code, title, generated_by, email_sent_at,
+                created_at, updated_at
+         FROM trip_travel_documents ORDER BY created_at DESC LIMIT 500`,
+      ),
+      queryAll(
+        `SELECT clarification_ref, trip_ref, author_type, author_name, message, resolved_at, created_at
+         FROM trip_clarifications ORDER BY created_at DESC LIMIT 500`,
+      ),
+      queryAll(
+        `SELECT quote_ref, trip_ref, verification_status, verified_by, verified_at, created_at
+         FROM quote_verifications ORDER BY created_at DESC LIMIT 500`,
+      ),
+      queryAll(
+        `SELECT payment_ref, account_ref, amount_minor, currency, method, reference, provider,
+                provider_tx_ref, status, purpose, created_at, updated_at
+         FROM standalone_payment_intents ORDER BY created_at DESC LIMIT 500`,
+      ),
+      queryAll(
+        `SELECT payout_ref, account_ref, status, amount_minor, currency, country, method,
+                recipient_name, recipient_msisdn, recipient_email, partner_ref, note, provider,
+                provider_environment, created_at, updated_at
+         FROM partner_payouts ORDER BY created_at DESC LIMIT 500`,
+      ),
+      queryAll(
+        `SELECT entry_ref, account_ref, trip_ref, entry_type, amount_cents, description, created_at
+         FROM wallet_ledger_entries ORDER BY created_at DESC LIMIT 500`,
+      ),
+      queryAll(
+        `SELECT assistant_ref, email, name, city, status, submitted_at, reviewed_at, created_at, updated_at
+         FROM assistant_accounts ORDER BY created_at DESC LIMIT 500`,
+      ),
+      queryAll(
+        `SELECT request_ref, trip_ref, account_ref, assistant_ref, city, message, status,
+                assistant_response, created_at, updated_at
+         FROM assistant_engagement_requests ORDER BY created_at DESC LIMIT 500`,
+      ),
+      queryAll(
+        `SELECT form_ref, account_ref, slug, status, title, description, organization_name,
+                destination_label, trip_ref, contact_email, contact_phone, created_at, updated_at
+         FROM inquiry_forms ORDER BY updated_at DESC LIMIT 200`,
+      ),
+      queryAll(
+        `SELECT r.response_ref, r.form_ref, f.title AS form_title, r.respondent_name,
+                r.respondent_email, r.submitted_at, r.answers_json, r.language
+         FROM inquiry_responses r
+         LEFT JOIN inquiry_forms f ON f.form_ref = r.form_ref
+         ORDER BY r.submitted_at DESC LIMIT 500`,
+      ),
+      queryAll(
+        `SELECT message_ref, author_name, body, created_at
+         FROM community_messages ORDER BY created_at DESC LIMIT 200`,
+      ),
+      queryAll(
+        `SELECT emergency_ref, account_ref, trip_ref, category, severity, status, title,
+                description, city, location_label, contact_phone, created_at, updated_at
+         FROM emergency_cases ORDER BY updated_at DESC LIMIT 200`,
+      ),
+      queryAll(
+        `SELECT claim_ref, account_ref, trip_ref, category, status, title, description,
+                claimed_amount_cents, approved_amount_cents, currency, created_at, updated_at
+         FROM traveler_claims ORDER BY updated_at DESC LIMIT 200`,
+      ),
+      queryAll(
+        `SELECT report_ref, account_ref, trip_ref, site_name, visit_date, status, reward_cents,
+                created_at, updated_at
+         FROM traveler_reports ORDER BY created_at DESC LIMIT 200`,
+      ),
+      queryAll(
+        `SELECT report_ref, account_ref, trip_ref, title, destination, outcome, status, created_at
+         FROM tourism_reports ORDER BY created_at DESC LIMIT 200`,
+      ),
+      queryAll(
+        `SELECT blog_ref, account_ref, slug, status, title, excerpt, published_at, created_at
+         FROM blog_posts ORDER BY created_at DESC LIMIT 200`,
+      ),
+      queryAll(
+        `SELECT id, account_ref, event_type, title, body, email_status, created_at
+         FROM tourist_notifications ORDER BY created_at DESC LIMIT 100`,
+      ),
+      queryAll(`SELECT chat_id, trip_ref, customer_ref, updated_at FROM telegram_chats ORDER BY updated_at DESC LIMIT 200`),
+      queryAll(`SELECT chat_id, trip_ref, customer_ref, updated_at FROM whatsapp_chats ORDER BY updated_at DESC LIMIT 200`),
+    ]);
+
+    const db = {
+      tourist_accounts: touristAccounts,
+      trip_operational_state: tripOperationalState,
+      trip_travel_documents: tripTravelDocuments,
+      trip_clarifications: tripClarifications,
+      quote_verifications: quoteVerifications,
+      standalone_payment_intents: standalonePayments,
+      partner_payouts: partnerPayouts,
+      wallet_ledger_entries: walletLedgerEntries,
+      assistant_accounts: assistantAccounts,
+      assistant_engagement_requests: assistantEngagements,
+      inquiry_forms: inquiryForms,
+      inquiry_responses: inquiryResponses,
+      community_messages: communityMessages,
+      emergency_cases: emergencyCases,
+      traveler_claims: travelerClaims,
+      traveler_reports: travelerReports,
+      tourism_reports: tourismReports,
+      blog_posts: blogPosts,
+      tourist_notifications: touristNotifications,
+      telegram_chats: telegramChats,
+      whatsapp_chats: whatsappChats,
+    };
+
+    const summary = {
+      trips: (replica['trips'] ?? []).length,
+      tripSteps: (replica['trip_steps'] ?? []).length,
+      customers: (replica['customers'] ?? []).length,
+      quotes: (replica['quotes'] ?? []).length,
+      bookings: (replica['bookings'] ?? []).length,
+      invoices: (replica['invoices'] ?? []).length,
+      payments: (replica['payments'] ?? []).length,
+      channelMessages: (replica['channel_messages'] ?? []).length,
+      incidents: (replica['incidents'] ?? []).length,
+      agentOrders: (replica['agent_orders'] ?? []).length,
+      touristAccounts: touristAccounts.length,
+      assistants: assistantAccounts.length,
+      assistantEngagements: assistantEngagements.length,
+      partnerPayouts: partnerPayouts.length,
+      standalonePayments: standalonePayments.length,
+      inquiryForms: inquiryForms.length,
+      inquiryResponses: inquiryResponses.length,
+      communityMessages: communityMessages.length,
+      emergencies: emergencyCases.length,
+      claims: travelerClaims.length,
+      travelerReports: travelerReports.length,
+      tourismReports: tourismReports.length,
+      travelDocuments: tripTravelDocuments.length,
+      blogs: blogPosts.length,
+      notifications: touristNotifications.length,
+      telegramChats: telegramChats.length,
+      whatsappChats: whatsappChats.length,
+    };
+
+    return {
+      replica,
+      db,
+      summary,
+      reconciledTourists,
+      now: nowIso(),
+    };
+  }
+
+  /** Non-destructive merge of Workpeg rows into the replica. */
+  async merge(table: TableAlias, rows: readonly unknown[]) {
+    const result = await this.replica.merge(table, rows);
+    await this.events.emit({
+      type: 'sync_status',
+      room: 'operator',
+      data: {
+        table,
+        mode: 'delta',
+        rows: result.total,
+        ok: true,
+        error: result.rejected > 0 ? `${String(result.rejected)} row(s) rejected` : null,
+      },
+    });
+    return { ok: true as const, ...result };
+  }
+
+  /** Marks rows pulled by Workpeg as `synced` and notifies Web Admin. */
+  async ack(tables: Record<string, readonly string[]>) {
+    const result = await this.replica.ack(tables);
+    if (result.acked > 0) {
+      const counts = await this.replica.counts();
+      const firstTable = Object.keys(tables)[0] ?? 'trips';
+      await this.events.emit({
+        type: 'sync_status',
+        room: 'operator',
+        data: {
+          table: firstTable,
+          mode: 'delta',
+          rows: counts[firstTable] ?? 0,
+          ok: true,
+          error: null,
+        },
+      });
+    }
+    return result;
   }
 
   /** Full replace of one table; reports how many rows the replica rejected. */
@@ -285,4 +773,18 @@ export function validateRowForTable(table: TableAlias, row: unknown): unknown {
     });
   }
   return parsed.data;
+}
+
+function parseRequestedTables(raw: string | undefined): readonly TableAlias[] {
+  if (raw === undefined || raw.trim() === '') return DEFAULT_EXPORT_TABLES;
+  const aliases: TableAlias[] = [];
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim();
+    if (trimmed === '') continue;
+    const parsed = tableAliasSchema.safeParse(trimmed);
+    if (parsed.success && !aliases.includes(parsed.data)) {
+      aliases.push(parsed.data);
+    }
+  }
+  return aliases.length > 0 ? aliases : TABLE_ALIASES;
 }

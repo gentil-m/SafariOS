@@ -14,6 +14,7 @@ import { AgentActivityPanel } from './agent-activity-panel';
 import { BrandLockup, BrandLogo } from './brand-logo';
 import { GlassChrome } from './glass-surface';
 import { PageBackdrop } from './page-backdrop';
+import { RightRailChat } from './right-rail-chat';
 import { Banner } from './ui';
 
 function AccountLinks() {
@@ -93,58 +94,28 @@ function NotificationHeaderLink({
   );
 }
 
-function NotificationNavLabel({
-  to,
-  label,
-  unreadCount,
-}: {
-  to: string;
-  label: string;
-  unreadCount: number;
-}) {
-  if (to !== '/notifications' || unreadCount === 0) return label;
-  return (
-    <span className="flex items-center justify-between gap-2">
-      {label}
-      <span className="rounded-full bg-brand px-1.5 py-0.5 text-[10px] font-bold text-[#ffffff]">
-        {unreadCount > 99 ? '99+' : unreadCount}
-      </span>
-    </span>
-  );
-}
-
-function SidebarAgentLink() {
+function HeaderChatLink({ visible }: { visible: boolean }) {
   const { user } = useAuth();
-  if (user === null) return null;
+  if (!visible || user === null) return null;
   const pet = AI_PETS.find((entry) => entry.id === user.companion?.petId) ?? AI_PETS[0];
-  if (pet === undefined) return null;
-  const name = user.companion?.displayName ?? pet.names.en;
-
   return (
-    <div className="shrink-0 border-t border-line p-3">
-      <NavLink
-        to="/chat"
-        className={({ isActive }) =>
-          `flex items-center gap-3 rounded-lg border px-2.5 py-2.5 transition-colors active:scale-[0.99] ${
-            isActive ? 'border-brand/40 bg-brand/15' : 'border-transparent hover:border-line'
-          }`
-        }
-      >
+    <Link
+      to="/chat"
+      aria-label="AI chat"
+      className="inline-flex size-9 items-center justify-center overflow-hidden rounded-lg border border-line xl:hidden"
+    >
+      {pet === undefined ? (
+        <span className="text-xs font-bold text-ink">AI</span>
+      ) : (
         <img
           src={petAssetUrl(pet.id, 'face')}
           alt=""
-          width={48}
-          height={48}
-          className="size-12 shrink-0 rounded-lg bg-surface-muted object-cover"
+          width={36}
+          height={36}
+          className="size-9 object-cover"
         />
-        <span className="min-w-0">
-          <span className="block truncate text-sm font-semibold text-ink">{name}</span>
-          <span className="font-mono text-[10px] tracking-[0.12em] text-ink-soft uppercase">
-            Chat With AI
-          </span>
-        </span>
-      </NavLink>
-    </div>
+      )}
+    </Link>
   );
 }
 
@@ -154,6 +125,11 @@ function breadcrumbLabel(pathname: string): string {
   if (pathname.startsWith('/onboarding')) return 'Onboarding';
   if (pathname === '/forms/new') return 'New form';
   if (pathname.startsWith('/forms/')) return 'Inquiry form';
+  if (pathname === '/chat') return 'AI chat';
+  if (pathname === '/notifications') return 'Notifications';
+  if (pathname === '/about') return 'About';
+  if (pathname === '/terms') return 'Terms of use';
+  if (pathname === '/privacy') return 'Privacy policy';
   const item = DASHBOARD_NAV.find((nav) => nav.to === pathname);
   return item?.label ?? 'Page';
 }
@@ -170,7 +146,10 @@ export function AppShell() {
   const groups = ['command', 'trip', 'finance', 'live', 'account', 'other'] as const;
   const chatRoute = location.pathname === '/chat';
   const fullHeightRoute =
-    chatRoute || location.pathname === '/translator' || location.pathname === '/notebook';
+    chatRoute ||
+    location.pathname === '/translator' ||
+    location.pathname === '/notebook' ||
+    location.pathname === '/reports';
   const [planningExpanded, setPlanningExpanded] = useState(false);
   const [commercialExpanded, setCommercialExpanded] = useState(true);
   const [accountExpanded, setAccountExpanded] = useState(true);
@@ -178,6 +157,8 @@ export function AppShell() {
 
   const backdrop = backdropForPath(location.pathname);
   const tripCockpit = location.pathname === '/trip';
+  const showRailChat = user !== null && location.pathname !== '/chat';
+  const showAgentActivity = session !== null && location.pathname !== '/requests';
 
   return (
     <div
@@ -281,11 +262,7 @@ export function AppShell() {
                             }`
                           }
                         >
-                          <NotificationNavLabel
-                            to={item.to}
-                            label={item.label}
-                            unreadCount={unreadCount}
-                          />
+                          {item.label}
                         </NavLink>
                       </li>
                     ))}
@@ -294,7 +271,6 @@ export function AppShell() {
               );
             })}
           </nav>
-          <SidebarAgentLink />
         </GlassChrome>
 
         <div
@@ -319,6 +295,17 @@ export function AppShell() {
                 </div>
               </div>
               <div className="flex items-center gap-2">
+                {user === null ? null : (
+                  <Link
+                    to="/emergence"
+                    aria-label="Emergency SOS support"
+                    className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-danger/45 bg-danger-soft px-2.5 py-1.5 font-mono text-[11px] font-bold tracking-[0.08em] text-danger uppercase transition hover:brightness-110"
+                  >
+                    <span aria-hidden="true" className="size-1.5 rounded-full bg-danger" />
+                    SOS
+                  </Link>
+                )}
+                <HeaderChatLink visible={user !== null && location.pathname !== '/chat'} />
                 <NotificationHeaderLink visible={user !== null} unreadCount={unreadCount} />
                 <AccountLinks />
                 <span className="text-xs font-semibold text-ink-soft lg:hidden">Safari OS</span>
@@ -356,15 +343,30 @@ export function AppShell() {
                 <Outlet />
               </div>
             </main>
-            {session === null || location.pathname === '/requests' ? null : (
+            {showRailChat || showAgentActivity ? (
               <GlassChrome
                 as="aside"
-                className="hidden h-full min-h-0 w-[19rem] shrink-0 flex-col overflow-y-auto overscroll-y-contain border-l px-3 py-4 xl:flex"
-                aria-label="Agent activity"
+                className="hidden h-full min-h-0 w-[19rem] shrink-0 flex-col overflow-hidden border-l xl:flex"
+                aria-label="Context panel"
               >
-                <AgentActivityPanel />
+                {showRailChat ? (
+                  <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                    <RightRailChat />
+                  </div>
+                ) : null}
+                {showAgentActivity ? (
+                  <div
+                    className={
+                      showRailChat
+                        ? 'max-h-[40%] shrink-0 overflow-y-auto overscroll-y-contain border-t border-line px-3 py-4'
+                        : 'min-h-0 flex-1 overflow-y-auto overscroll-y-contain px-3 py-4'
+                    }
+                  >
+                    <AgentActivityPanel />
+                  </div>
+                ) : null}
               </GlassChrome>
-            )}
+            ) : null}
           </div>
 
           <GlassChrome

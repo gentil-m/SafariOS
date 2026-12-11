@@ -81,6 +81,15 @@ GOOGLE_TOKEN_ENCRYPTION_KEY=<chaine-aleatoire-32-caracteres-minimum>
 # TELEGRAM_WEBHOOK_SECRET=
 # TELEGRAM_BOT_USERNAME=
 
+# WhatsApp via Green API (optionnel). Les quatre sont requis pour ouvrir POST /api/whatsapp/webhook.
+# Dans la console Green API : webhookUrl = https://<hôte>/api/whatsapp/webhook,
+# webhookUrlToken = la même valeur que GREEN_API_WEBHOOK_SECRET (en-tête Authorization: Bearer),
+# incomingWebhook = yes. Ce dépôt n'appelle pas setSettings.
+# GREEN_API_URL=https://<host>.api.greenapi.com
+# GREEN_API_ID_INSTANCE=
+# GREEN_API_TOKEN=
+# GREEN_API_WEBHOOK_SECRET=
+
 # Recherche de sites touristiques (optionnelle pour le reste de l’application).
 # Ajouter la vraie valeur uniquement dans backend/.dev.vars, jamais dans cet exemple.
 # GEOAPIFY_API_KEY=<clé Geoapify>

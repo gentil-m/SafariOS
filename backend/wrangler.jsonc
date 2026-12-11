@@ -34,6 +34,9 @@
   // Optional secrets (`.dev.vars` or `wrangler secret put` — never commit real values):
   // TELEGRAM_BOT_TOKEN and TELEGRAM_WEBHOOK_SECRET are declared so `wrangler dev` loads them
   // from `.dev.vars`. If either is missing the bot route stays off (404); the warning is enough.
+  // GREEN_API_URL, GREEN_API_ID_INSTANCE, GREEN_API_TOKEN, and GREEN_API_WEBHOOK_SECRET open
+  // POST /api/whatsapp/webhook. Set the instance webhookUrl to that path, webhookUrlToken to
+  // the same secret (sent as Authorization: Bearer), and incomingWebhook to yes.
   // AUTH_JWT_SECRET (32+ characters, required to sign sessions),
   // Optional SMTP bindings: MAIL_HOST, MAIL_PORT, MAIL_USERNAME, MAIL_PASSWORD,
   // MAIL_FROM_ADDRESS, MAIL_FROM_NAME. Account/trip writes still succeed when unset; the
@@ -67,6 +70,10 @@
       "AUTH_JWT_SECRET",
       "TELEGRAM_BOT_TOKEN",
       "TELEGRAM_WEBHOOK_SECRET",
+      "GREEN_API_URL",
+      "GREEN_API_ID_INSTANCE",
+      "GREEN_API_TOKEN",
+      "GREEN_API_WEBHOOK_SECRET",
       "WORKPEG_PERMISSION_SECRET",
       "WORKPEG_KEY_ENCRYPTION_KEY",
       "GOOGLE_CLIENT_ID",

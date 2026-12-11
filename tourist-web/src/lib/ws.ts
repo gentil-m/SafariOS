@@ -21,7 +21,7 @@ import {
   type EventEnvelope,
   eventEnvelopeSchema,
 } from '@safarios/shared';
-import { listAgentLogs } from './api';
+import { isAccessError, listAgentLogs } from './api';
 import { websocketBaseUrl } from './config';
 import { isReachable, subscribeConnection } from './connection';
 
@@ -109,6 +109,7 @@ export function createTripRealtime(options: TripRealtimeOptions): TripRealtime {
   let since: string | null = null;
   let pollFailures = 0;
   let unreachableUnsub: (() => void) | null = null;
+  let accessEnded = false;
   const seen = createSeenIds();
 
   function detachAndCloseSocket(ws: WebSocket): void {
@@ -144,8 +145,20 @@ export function createTripRealtime(options: TripRealtimeOptions): TripRealtime {
     }
   }
 
+  function endBecauseTripIsGone(): void {
+    if (closed || accessEnded) return;
+    accessEnded = true;
+    stopPolling();
+    clearReconnect();
+    clearUnreachableWatch();
+    const current = socket;
+    socket = null;
+    if (current !== null && current.readyState !== WebSocket.CLOSED) current.close();
+    setStatus('closed');
+  }
+
   function schedulePoll(): void {
-    if (closed) return;
+    if (closed || accessEnded) return;
     stopPolling();
     const backoff =
       pollFailures === 0
@@ -173,7 +186,11 @@ export function createTripRealtime(options: TripRealtimeOptions): TripRealtime {
       if (response.nextSince !== null) since = response.nextSince;
       pollFailures = 0;
       onPolledLogs(logsOf(response));
-    } catch {
+    } catch (error) {
+      if (isAccessError(error)) {
+        endBecauseTripIsGone();
+        return;
+      }
       pollFailures += 1;
       // Backend down (e.g. wrangler not started): back off instead of hammering :8787.
     }
@@ -181,7 +198,7 @@ export function createTripRealtime(options: TripRealtimeOptions): TripRealtime {
   }
 
   function startPolling(): void {
-    if (closed || pollTimer !== null) return;
+    if (closed || accessEnded || pollTimer !== null) return;
     setStatus('polling');
     void pollOnce();
   }
@@ -215,7 +232,7 @@ export function createTripRealtime(options: TripRealtimeOptions): TripRealtime {
   }
 
   function scheduleReconnect(): void {
-    if (closed) return;
+    if (closed || accessEnded) return;
     if (!isReachable()) {
       waitForReachableThenConnect();
       return;
@@ -254,7 +271,7 @@ export function createTripRealtime(options: TripRealtimeOptions): TripRealtime {
   }
 
   function connect(): void {
-    if (closed) return;
+    if (closed || accessEnded) return;
     if (typeof WebSocket === 'undefined') {
       // No WebSocket in this environment (a test runner, an ancient browser): poll from the start.
       startPolling();
@@ -294,7 +311,7 @@ export function createTripRealtime(options: TripRealtimeOptions): TripRealtime {
 
     next.addEventListener('close', () => {
       if (socket === next) socket = null;
-      if (closed) {
+      if (closed || accessEnded) {
         return;
       }
       // The first failure switches to polling immediately: the demo prefers stale-by-2 s over

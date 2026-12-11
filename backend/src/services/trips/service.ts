@@ -237,18 +237,16 @@ export class TripService {
       tripRef,
     );
 
-    if (offerTier === 'premium') {
-      await this.events.emit({
-        type: 'notification',
-        room: 'operator',
-        data: {
-          level: 'info',
-          title: 'New trip request',
-          body: `${normalizedBody.customer.name}: ${normalizedBody.text.slice(0, 140)}`,
-          audience: 'operator',
-        },
-      });
-    }
+    await this.events.emit({
+      type: 'notification',
+      room: 'operator',
+      data: {
+        level: 'info',
+        title: offerTier === 'premium' ? 'New trip request' : 'New free trip request',
+        body: `${normalizedBody.customer.name}: ${normalizedBody.text.slice(0, 140)}`,
+        audience: 'operator',
+      },
+    });
     await this.events.emitForTrip({
       type: 'trip_updated',
       tripRef,
@@ -362,6 +360,23 @@ export class TripService {
         preferences: null,
         notes: null,
         first_source: 'web',
+      });
+      const counts = await this.replica.counts();
+      await this.events.emit({
+        type: 'sync_status',
+        room: 'operator',
+        data: {
+          table: 'customers',
+          mode: 'delta',
+          rows: counts['customers'] ?? 0,
+          ok: true,
+          error: null,
+        },
+      });
+      await this.events.notifyOperator({
+        level: 'info',
+        title: 'New tourist customer',
+        body: `${user.fullName} (${user.email}) completed onboarding.`,
       });
     } catch (error) {
       // CRM mirroring must not prevent a tourist from signing in or finishing onboarding.
@@ -1205,12 +1220,13 @@ export class TripService {
   }
 
   /* ----------------------------------------------------------------------- */
-  /* Telegram: one open draft per chat, then revisions on the same trip      */
+  /* Telegram and WhatsApp: one open draft per chat, then revisions          */
   /* ----------------------------------------------------------------------- */
 
   /**
-   * First ordinary sentence from a Telegram chat. Same rows as a web request: customer, draft
-   * trip, inbox row. The run starts afterwards, once the chat row points at the trip.
+   * First ordinary sentence from a Telegram or WhatsApp chat. Same rows as a web request:
+   * customer, draft trip, inbox row. The run starts afterwards, once the chat row points at the
+   * trip. WhatsApp passes `channel: 'whatsapp'`; omitted calls stay on Telegram.
    */
   async beginTelegramTrip(input: {
     name: string;
@@ -1221,7 +1237,9 @@ export class TripService {
     country?: string | null;
     preferences?: string | null;
     notes?: string | null;
+    channel?: 'telegram' | 'whatsapp';
   }): Promise<{ tripRef: string; customerRef: string }> {
+    const channel = input.channel ?? 'telegram';
     const now = nowIso();
     const tripRef = newTripRef();
     const customer = await this.appendRow<CustomerRow>('customers', {
@@ -1235,7 +1253,7 @@ export class TripService {
       country: input.country ?? null,
       preferences: input.preferences ?? null,
       notes: input.notes ?? null,
-      first_source: 'telegram',
+      first_source: channel,
     });
     await this.appendRow<TripRow>('trips', {
       ref: tripRef,
@@ -1249,7 +1267,7 @@ export class TripService {
       end_date: null,
       pax: 2,
       budget_usd: null,
-      channel: 'telegram',
+      channel,
       request_text: input.text,
       itinerary_json: null,
       current_quote_ref: null,
@@ -1261,7 +1279,7 @@ export class TripService {
       created_at: now,
       updated_at: now,
       source: 'tourist',
-      channel: 'telegram',
+      channel,
       sender: input.sender,
       body: input.text,
       received_at: now,
@@ -1273,7 +1291,7 @@ export class TripService {
       room: 'operator',
       data: {
         level: 'info',
-        title: 'New telegram message',
+        title: channel === 'whatsapp' ? 'New WhatsApp message' : 'New telegram message',
         body: `${input.name}: ${input.text.slice(0, 140)}`,
         audience: 'operator',
       },
@@ -1286,7 +1304,9 @@ export class TripService {
     tripRef: string;
     sender: string;
     text: string;
+    channel?: 'telegram' | 'whatsapp';
   }): Promise<void> {
+    const channel = input.channel ?? 'telegram';
     const row = await this.replica.getRow('trips', input.tripRef);
     if (row === null) throw ApiError.notFound('Trip not found.');
     const trip = parseRow('trips', row);
@@ -1296,7 +1316,7 @@ export class TripService {
       created_at: now,
       updated_at: now,
       source: 'tourist',
-      channel: 'telegram',
+      channel,
       sender: input.sender,
       body: input.text,
       received_at: now,
@@ -1319,10 +1339,12 @@ export class TripService {
     text: string;
     updateId: number;
     trigger: 'trip.requested' | 'trip.message';
+    /** Overrides `telegram:<updateId>`. WhatsApp passes `whatsapp:<messageId>`. */
+    eventId?: string;
   }): Promise<{ runId: string }> {
     const run = await this.startRun(
       {
-        eventId: `telegram:${String(input.updateId)}`,
+        eventId: input.eventId ?? `telegram:${String(input.updateId)}`,
         trigger: input.trigger,
         tripRef: input.tripRef,
         payload:

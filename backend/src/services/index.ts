@@ -22,11 +22,13 @@ import { AssistantMarketplaceService } from './assistants/marketplace';
 import { AuthService } from './auth/service';
 import { BlogService } from './blogs';
 import { GoogleCalendarSyncService } from './calendar/google-sync';
+import { ClaimService } from './claims';
 import { CommunityChatService } from './community-chat';
 import { ProposalQuotesService } from './discover/proposal-quotes';
 import { DiscoverService } from './discover/service';
 import { TripDiscoveryService } from './discover/trip-discovery';
 import { EconomicsService } from './economics';
+import { EmergencyService } from './emergencies';
 import { EventPublisher } from './events';
 import { InquiryFormsService } from './inquiry-forms';
 import { readMailConfig } from './mail';
@@ -40,6 +42,7 @@ import { ReplicaClient } from './replica-client';
 import { TravelerReportsService } from './reports';
 import { SimulatorService } from './simulator';
 import { SyncService } from './sync';
+import { TourismReportService } from './tourism-reports';
 import { TouristSitesService } from './tourist-sites';
 import { TravelReadinessService } from './travel-readiness';
 import { TripService } from './trips/service';
@@ -104,7 +107,14 @@ export async function buildServices(
   );
   const economics = new EconomicsService(env.AUTH_DB);
   const operatorAuth = new OperatorAuthService(env.AUTH_DB, jwtSecret(env), config, auth);
-  const operations = new OperationsService(env.AUTH_DB, replica, events, economics, operatorAuth);
+  const operations = new OperationsService(
+    env.AUTH_DB,
+    replica,
+    events,
+    economics,
+    operatorAuth,
+    writer,
+  );
   const wallet = new WalletService(env.AUTH_DB);
   const analytics = new PilotAnalyticsService(env.AUTH_DB, replica);
 
@@ -142,6 +152,14 @@ export async function buildServices(
     replica,
     trips,
   );
+  const emergencies = new EmergencyService(env.AUTH_DB, notifications);
+  const claims = new ClaimService(
+    env.AUTH_DB,
+    env.IDENTITY_DOCS,
+    wallet,
+    notifications,
+    emergencies,
+  );
 
   return {
     config,
@@ -155,7 +173,7 @@ export async function buildServices(
     discover: new DiscoverService(config),
     tripDiscover: new TripDiscoveryService(config),
     proposalQuotes: new ProposalQuotesService(config, economics, replica),
-    sync: new SyncService({ replica, events, orchestrator }),
+    sync: new SyncService({ replica, events, orchestrator, db: env.AUTH_DB }),
     operator: new OperatorService({ replica }),
     operatorAuth,
     economics,
@@ -192,6 +210,9 @@ export async function buildServices(
       publicAppOrigin: publicAppOrigin(env),
     }),
     notebook: new NotebookService(env.AUTH_DB),
+    tourismReports: new TourismReportService(env.AUTH_DB),
+    emergencies,
+    claims,
     community: new CommunityChatService(env.AUTH_DB),
   };
 }

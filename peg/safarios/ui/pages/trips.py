@@ -12,14 +12,19 @@ navigation, and a Peg page may hold only one managed socket anyway.
 """
 from workpeg.ui import ( App, Button, Column, Container, Divider, Expanded,
     Input, Modal, Padding, Row, Select, SizedBox, Spacer, State, Tab, Table,
-    TableCell, TableHeader, TableRow, Tabs, Text, TextArea, TextInput, biz_url,
-    clock, dates, navigate, on_table_change, set_title, toast, workpeg,
+    TableCell, TableHeader, TableRow, Tabs, Tag, Text, TextArea, TextInput,
+    biz_url, clock, dates, http, location, navigate, on_table_change,
+    set_interval, set_title, store, toast, workpeg,
 )
 
 from components import ( BudgetValue, DateText, EmptyState, ErrorNote,
     ErrorState, FieldLine, HelpNote, LoadingState, PageHeader, RowEditor,
     StatusTag, TimeText,
 )
+DEV_BACKEND_URL = "http://127.0.0.1:8787"
+DEV_SYNC_TOKEN = "dev-local"
+PROD_BACKEND_URL = ""
+PROD_SYNC_TOKEN = ""
 # How many rows this page reads. Every read of data people create is windowed.
 LIMIT = 500
 
@@ -30,20 +35,29 @@ NAMESPACE = "safari-os"
 
 class TripsPage(App):
     tables = State({})
-    subscribed_tables = State([])
     trips = State([])
     steps = State([])
     customers = State([])
+    customer_names = State({})
     trajets = State([])
     activities = State([])
     accommodations = State([])
     vehicles = State([])
     drivers = State([])
     guides = State([])
+    details_loaded = State(False)
+    details_loading = State(False)
     loading = State(True)
+    syncing = State(False)
     error = State("")
     busy = State(False)
     ready = State(False)
+
+    seen_sync_version = State(0)
+    source_filter = State("real")
+    visible_trips = State([])
+    real_count = State(0)
+    demo_count = State(0)
 
     open_ref = State("")
     detail_open = State(False)
@@ -89,51 +103,426 @@ class TripsPage(App):
     step_new_driver = State("")
     step_new_guide = State("")
 
+    def is_dev_host(self):
+        host = location.hostname
+        return "dev.workpeg.com" in host or host == "localhost" or host == "127.0.0.1"
+
+    def api_base(self):
+        if self.is_dev_host():
+            return DEV_BACKEND_URL.rstrip("/")
+        return PROD_BACKEND_URL.rstrip("/")
+
+    def api_token(self):
+        if self.is_dev_host():
+            return DEV_SYNC_TOKEN
+        return PROD_SYNC_TOKEN
+
+    def api_ready(self):
+        return self.api_base() != "" and self.api_token() != ""
+
+    def table_alias(self, table):
+        alias = table.get("alias", "")
+        if alias != "":
+            return alias
+        name = table.get("name", "").lower().replace(" ", "_")
+        if name == "trajets_(fixed_route_prices)":
+            return "trajets"
+        elif name == "permit_types_(rdb)":
+            return "permit_types"
+        return name
+
+    def row_for_workpeg(self, backend_row):
+        data = {}
+        for key in backend_row:
+            value = backend_row[key]
+            if key != "sync_state" and value is not None:
+                data[key] = value
+        return data
+
+    def rebuild_customer_names(self):
+        names = {}
+        for row in self.customers:
+            ref = row["data"].get("ref", "")
+            if ref != "":
+                names[ref] = row["data"].get("name", "")
+        self.customer_names = names
+
+    def sort_newest(self, rows):
+        return sorted(
+            rows,
+            key=lambda row: row["data"].get("updated_at", "") or row["data"].get("created_at", ""),
+            reverse=True,
+        )
+
+    def set_source_filter(self, value):
+        self.source_filter = value
+        self.rebuild_visible_trips()
+
+    def rebuild_visible_trips(self):
+        real_rows = []
+        demo_rows = []
+        for row in self.trips:
+            if row["data"].get("source", "") == "seed":
+                demo_rows.append(row)
+                if not store.demo_data_loaded:
+                    store.demo_data_loaded = True
+            else:
+                real_rows.append(row)
+        real_sorted = self.sort_newest(real_rows)
+        demo_sorted = self.sort_newest(demo_rows)
+        self.real_count = len(real_sorted)
+        self.demo_count = len(demo_sorted)
+        if self.source_filter == "real":
+            self.visible_trips = real_sorted
+        elif self.source_filter == "demo":
+            self.visible_trips = demo_sorted
+        else:
+            combined = []
+            for row in real_sorted:
+                combined.append(row)
+            for row in demo_sorted:
+                combined.append(row)
+            self.visible_trips = combined
+
+    def check_demo_flag(self):
+        self.rebuild_visible_trips()
+
+    def merge_backend_rows(self, peg_rows, backend_rows):
+        by_ref = {}
+        for row in peg_rows:
+            rref = row["data"].get("ref", "")
+            if rref != "":
+                by_ref[rref] = row
+        for brow in backend_rows:
+            bref = brow.get("ref", "")
+            if bref != "":
+                existing = by_ref.get(bref, None)
+                if existing is None:
+                    by_ref[bref] = {"id": 0, "data": brow}
+                else:
+                    b_upd = brow.get("updated_at", "") or ""
+                    p_upd = existing["data"].get("updated_at", "") or ""
+                    if b_upd >= p_upd:
+                        by_ref[bref] = {"id": existing["id"], "data": brow}
+        out = []
+        for key in by_ref:
+            out.append(by_ref[key])
+        return out
+
     async def on_mount(self):
         set_title("Trips")
+        self.seen_sync_version = store.sync_version
+        set_interval(self.watch_sync, 2000)
+        on_table_change(self.changed)
         await self.load()
+        if self.api_ready() and self.tables.get("trips", "") != "":
+            await self.pull_from_backend(True)
+
+    async def watch_sync(self):
+        if store.sync_version != self.seen_sync_version:
+            self.seen_sync_version = store.sync_version
+            if not self.busy and not self.syncing:
+                await self.load()
 
     async def changed(self, event):
-        await self.load()
+        if self.busy or self.syncing:
+            return
+        changed_uuid = event.get("table", "")
+        if changed_uuid == "":
+            await self.load()
+        elif changed_uuid == self.tables.get("trips", ""):
+            self.trips = await self.fetch("trips")
+            self.check_demo_flag()
+        elif changed_uuid == self.tables.get("customers", ""):
+            self.customers = await self.fetch("customers")
+            self.rebuild_customer_names()
+        elif self.details_loaded and changed_uuid == self.tables.get("trip_steps", ""):
+            self.steps = await self.fetch("trip_steps")
 
     async def load(self):
         if self.busy:
             return
         self.busy = True
         try:
-            found = await workpeg.get_tables(NAMESPACE)
             by_alias = {}
-            for table in found:
-                alias = table.get("name", "").lower().replace(" ", "_")
-                if alias == "trajets_(fixed_route_prices)":
-                    alias = "trajets"
-                elif alias == "permit_types_(rdb)":
-                    alias = "permit_types"
-                by_alias[alias] = table["uuid"]
+            try:
+                found = await workpeg.get_tables(NAMESPACE)
+                for table in found:
+                    by_alias[self.table_alias(table)] = table["uuid"]
+            except Exception:
+                pass
             self.tables = by_alias
-            for alias in [
-                "trips", "trip_steps", "customers", "trajets", "activities",
-                "accommodations", "vehicles", "drivers", "guides",
-            ]:
-                uuid = by_alias.get(alias, "")
-                if uuid != "" and uuid not in self.subscribed_tables:
-                    on_table_change(self.changed, table=uuid)
-                    self.subscribed_tables = self.subscribed_tables + [uuid]
-            self.trips = await self.fetch("trips")
+            peg_trips = await self.fetch("trips")
+            peg_customers = await self.fetch("customers")
+            peg_steps = await self.fetch("trip_steps") if self.details_loaded else []
+            db_ok = False
+            if self.api_ready():
+                try:
+                    overview = await http.get(
+                        self.api_base() + "/sync/db-overview",
+                        auth=self.api_token(),
+                    )
+                    rep = overview.get("replica", {})
+                    self.trips = self.merge_backend_rows(peg_trips, rep.get("trips", []))
+                    self.customers = self.merge_backend_rows(peg_customers, rep.get("customers", []))
+                    self.steps = self.merge_backend_rows(peg_steps, rep.get("trip_steps", []))
+                    db_ok = True
+                except Exception:
+                    self.trips = peg_trips
+                    self.customers = peg_customers
+            else:
+                self.trips = peg_trips
+                self.customers = peg_customers
+            self.rebuild_customer_names()
+            self.check_demo_flag()
+            self.ready = len(by_alias) > 0 or db_ok
+            self.error = ""
+        except Exception:
+            self.error = "Could not load trip records. Check your access and try again."
+        self.busy = False
+        self.loading = False
+
+    async def ensure_detail_tables(self):
+        if self.details_loaded or self.details_loading:
+            return
+        self.details_loading = True
+        try:
             self.steps = await self.fetch("trip_steps")
-            self.customers = await self.fetch("customers")
             self.trajets = await self.fetch("trajets")
             self.activities = await self.fetch("activities")
             self.accommodations = await self.fetch("accommodations")
             self.vehicles = await self.fetch("vehicles")
             self.drivers = await self.fetch("drivers")
             self.guides = await self.fetch("guides")
-            self.ready = len(by_alias) > 0
-            self.error = ""
+            self.details_loaded = True
         except Exception:
-            self.error = "Could not load trip records. Check your access and try again."
-        self.busy = False
-        self.loading = False
+            pass
+        self.details_loading = False
+
+    async def sync_now(self):
+        if not self.api_ready():
+            toast("Backend is not configured for this environment.", kind="warning")
+            return
+        await self.pull_from_backend(False)
+
+    async def pull_from_backend(self, silent):
+        if self.syncing or not self.api_ready():
+            return
+        self.syncing = True
+        try:
+            exported = await http.get(
+                self.api_base() + "/sync/export?tables=customers,trips,trip_steps&includeSeed=false",
+                auth=self.api_token(),
+            )
+        except Exception:
+            if not silent:
+                toast(
+                    "Could not reach Safari OS backend (" + self.api_base() + ").",
+                    kind="danger",
+                )
+            self.syncing = False
+            return
+
+        trips_uuid = self.tables.get("trips", "")
+        cust_uuid = self.tables.get("customers", "")
+        remote = exported.get("tables", {})
+        added_total = 0
+        updated_total = 0
+        acked = {}
+
+        if cust_uuid != "":
+            try:
+                peg_customers = await self.fetch("customers")
+            except Exception:
+                peg_customers = []
+            c_by_ref = {}
+            for row in peg_customers:
+                rref = row["data"].get("ref", "")
+                if rref != "":
+                    c_by_ref[rref] = row
+            c_add = []
+            c_acked = []
+            pos = clock.now()
+            for brow in remote.get("customers", []):
+                bref = brow.get("ref", "")
+                if bref != "":
+                    existing = c_by_ref.get(bref, None)
+                    if existing is None:
+                        c_add.append({"data": self.row_for_workpeg(brow), "position": pos})
+                        pos = pos + 1
+                    else:
+                        b_upd = brow.get("updated_at", "") or ""
+                        p_upd = existing["data"].get("updated_at", "") or ""
+                        if b_upd > p_upd:
+                            merged = {}
+                            for key in existing["data"]:
+                                merged[key] = existing["data"][key]
+                            cleaned = self.row_for_workpeg(brow)
+                            for key in cleaned:
+                                merged[key] = cleaned[key]
+                            try:
+                                await workpeg.update_row(cust_uuid, existing["id"], {"data": merged})
+                                updated_total = updated_total + 1
+                            except Exception:
+                                pass
+                        c_acked.append(bref)
+            if len(c_add) > 0:
+                try:
+                    await workpeg.add_rows(cust_uuid, c_add)
+                    added_total = added_total + len(c_add)
+                    for item in c_add:
+                        c_acked.append(item["data"].get("ref", ""))
+                except Exception:
+                    for item in c_add:
+                        try:
+                            await workpeg.add_row(cust_uuid, item)
+                            added_total = added_total + 1
+                            c_acked.append(item["data"].get("ref", ""))
+                        except Exception:
+                            pass
+            if len(c_acked) > 0:
+                acked["customers"] = c_acked
+
+        if trips_uuid != "":
+            try:
+                peg_trips = await self.fetch("trips")
+            except Exception:
+                peg_trips = []
+            t_by_ref = {}
+            for row in peg_trips:
+                rref = row["data"].get("ref", "")
+                if rref != "":
+                    t_by_ref[rref] = row
+            t_add = []
+            t_acked = []
+            pos = clock.now()
+            for brow in remote.get("trips", []):
+                bref = brow.get("ref", "")
+                if bref != "":
+                    existing = t_by_ref.get(bref, None)
+                    if existing is None:
+                        t_add.append({"data": self.row_for_workpeg(brow), "position": pos})
+                        pos = pos + 1
+                    else:
+                        b_upd = brow.get("updated_at", "") or ""
+                        p_upd = existing["data"].get("updated_at", "") or ""
+                        if b_upd > p_upd:
+                            merged = {}
+                            for key in existing["data"]:
+                                merged[key] = existing["data"][key]
+                            cleaned = self.row_for_workpeg(brow)
+                            for key in cleaned:
+                                merged[key] = cleaned[key]
+                            try:
+                                await workpeg.update_row(trips_uuid, existing["id"], {"data": merged})
+                                updated_total = updated_total + 1
+                            except Exception:
+                                pass
+                        t_acked.append(bref)
+            if len(t_add) > 0:
+                try:
+                    await workpeg.add_rows(trips_uuid, t_add)
+                    added_total = added_total + len(t_add)
+                    for item in t_add:
+                        t_acked.append(item["data"].get("ref", ""))
+                except Exception:
+                    for item in t_add:
+                        try:
+                            await workpeg.add_row(trips_uuid, item)
+                            added_total = added_total + 1
+                            t_acked.append(item["data"].get("ref", ""))
+                        except Exception:
+                            pass
+            if len(t_acked) > 0:
+                acked["trips"] = t_acked
+
+        steps_uuid = self.tables.get("trip_steps", "")
+        remote_steps = remote.get("trip_steps", [])
+        if steps_uuid != "" and len(remote_steps) > 0:
+            try:
+                peg_steps = await self.fetch("trip_steps")
+            except Exception:
+                peg_steps = []
+            s_by_ref = {}
+            for row in peg_steps:
+                rref = row["data"].get("ref", "")
+                if rref != "":
+                    s_by_ref[rref] = row
+            s_add = []
+            s_acked = []
+            pos = clock.now()
+            for brow in remote_steps:
+                bref = brow.get("ref", "")
+                if bref != "":
+                    existing = s_by_ref.get(bref, None)
+                    if existing is None:
+                        s_add.append({"data": self.row_for_workpeg(brow), "position": pos})
+                        pos = pos + 1
+                    else:
+                        b_upd = brow.get("updated_at", "") or ""
+                        p_upd = existing["data"].get("updated_at", "") or ""
+                        if b_upd > p_upd:
+                            merged = {}
+                            for key in existing["data"]:
+                                merged[key] = existing["data"][key]
+                            cleaned = self.row_for_workpeg(brow)
+                            for key in cleaned:
+                                merged[key] = cleaned[key]
+                            try:
+                                await workpeg.update_row(steps_uuid, existing["id"], {"data": merged})
+                                updated_total = updated_total + 1
+                            except Exception:
+                                pass
+                        s_acked.append(bref)
+            if len(s_add) > 0:
+                try:
+                    await workpeg.add_rows(steps_uuid, s_add)
+                    added_total = added_total + len(s_add)
+                    for item in s_add:
+                        s_acked.append(item["data"].get("ref", ""))
+                except Exception:
+                    for item in s_add:
+                        try:
+                            await workpeg.add_row(steps_uuid, item)
+                            added_total = added_total + 1
+                            s_acked.append(item["data"].get("ref", ""))
+                        except Exception:
+                            pass
+            if len(s_acked) > 0:
+                acked["trip_steps"] = s_acked
+
+        if len(acked) > 0:
+            try:
+                await http.post(
+                    self.api_base() + "/sync/ack",
+                    {"tables": acked},
+                    auth=self.api_token(),
+                )
+            except Exception:
+                pass
+
+        await self.load()
+        if added_total > 0 or updated_total > 0:
+            if not silent:
+                toast(
+                    f"Synced {added_total} new, {updated_total} updated from Safari OS",
+                    kind="success",
+                )
+        elif not silent:
+            toast("Trips refreshed from Safari OS", kind="info")
+        self.syncing = False
+
+    async def push_delta(self, alias, data):
+        if not self.api_ready():
+            return
+        try:
+            await http.post(
+                self.api_base() + "/sync/delta",
+                {"table": alias, "op": "upsert", "row": data},
+                auth=self.api_token(),
+            )
+        except Exception:
+            pass
 
     async def fetch(self, alias):
         if self.tables.get(alias, "") == "":
@@ -157,7 +546,7 @@ class TripsPage(App):
         return found["data"].get(column, "")
 
     def customer_name(self, ref):
-        label = self.label_of(self.customers, ref, "name")
+        label = self.customer_names.get(ref, "")
         if label == "":
             return "—"
         return label
@@ -230,12 +619,13 @@ class TripsPage(App):
 
     # --- navigation --------------------------------------------------------
 
-    def open_trip(self, ref):
+    async def open_trip(self, ref):
         self.open_ref = ref
         self.tab = 0
         self.editing = False
         self.step_open = False
         self.detail_open = True
+        await self.ensure_detail_tables()
 
     def close_trip(self):
         self.detail_open = False
@@ -332,10 +722,13 @@ class TripsPage(App):
         try:
             await workpeg.add_row(self.tables.get("trips", ""),
                                   {"data": data, "position": clock.now()})
+            await self.push_delta("trips", data)
             toast("Trip created — add its days below", kind="success")
             self.new_open = False
-            await self.load()
-            self.open_trip(data["ref"])
+            self.trips = await self.fetch("trips")
+            self.customers = await self.fetch("customers")
+            self.rebuild_customer_names()
+            await self.open_trip(data["ref"])
         except Exception:
             self.new_error = "The trip could not be created. Check your access and try again."
         self.new_saving = False
@@ -361,6 +754,7 @@ class TripsPage(App):
         try:
             await workpeg.add_row(self.tables.get("customers", ""),
                                   {"data": data, "position": clock.now()})
+            await self.push_delta("customers", data)
             return ref
         except Exception:
             self.new_error = "The trip could not be saved. Check your access and try again."
@@ -498,7 +892,11 @@ class TripsPage(App):
 
     async def trip_saved(self):
         self.editing = False
-        await self.load()
+        self.trips = await self.fetch("trips")
+
+    async def step_saved(self):
+        self.step_open = False
+        self.steps = await self.fetch("trip_steps")
 
     def trip_fields(self):
         return [
@@ -528,10 +926,6 @@ class TripsPage(App):
         self.step_row_id = row_id
         self.step_label = label
         self.step_open = True
-
-    async def step_saved(self):
-        self.step_open = False
-        await self.load()
 
     def close_step(self):
         self.step_open = False
@@ -599,10 +993,17 @@ class TripsPage(App):
             Column(
                 PageHeader(
                     "Trips",
-                    "Every trip file, whatever channel it came from.",
-                    Button("Book by phone", icon="plus",
-                           on_click=self.open_new_trip,
-                           visible=self.ready),
+                    "Every trip file, synchronized with Safari OS.",
+                    Row(
+                        Button("Sync", variant="outline-gray", icon="refresh",
+                               on_click=self.sync_now,
+                               disabled=self.syncing,
+                               visible=self.ready),
+                        Button("Book by phone", icon="plus",
+                               on_click=self.open_new_trip,
+                               visible=self.ready),
+                        gap=8,
+                    ),
                 ),
                 self.body(),
                 self.detail_modal(),
@@ -613,6 +1014,50 @@ class TripsPage(App):
             ),
             all=24,
         )
+
+    def filter_btn_real(self):
+        if self.source_filter == "real":
+            return Button(f"Real ({self.real_count})", variant="primary",
+                          on_click=lambda: self.set_source_filter("real"))
+        else:
+            return Button(f"Real ({self.real_count})", variant="outline-gray",
+                          on_click=lambda: self.set_source_filter("real"))
+
+    def filter_btn_all(self):
+        if self.source_filter == "all":
+            return Button(f"All ({self.real_count + self.demo_count})", variant="primary",
+                          on_click=lambda: self.set_source_filter("all"))
+        else:
+            return Button(f"All ({self.real_count + self.demo_count})", variant="outline-gray",
+                          on_click=lambda: self.set_source_filter("all"))
+
+    def filter_btn_demo(self):
+        if self.source_filter == "demo":
+            return Button(f"Demo ({self.demo_count})", variant="primary",
+                          on_click=lambda: self.set_source_filter("demo"))
+        else:
+            return Button(f"Demo ({self.demo_count})", variant="outline-gray",
+                          on_click=lambda: self.set_source_filter("demo"))
+
+    def source_filter_bar(self):
+        return Row(
+            self.filter_btn_real(),
+            self.filter_btn_all(),
+            self.filter_btn_demo(),
+            gap=8,
+        )
+
+    def source_tag(self, trip):
+        if trip["data"].get("source", "") == "seed":
+            return Tag("Demo", tone="warning")
+        else:
+            return Tag("Live", tone="success")
+
+    def empty_trips_title(self):
+        if self.source_filter == "real":
+            return "No real trips yet"
+        else:
+            return "No trips yet"
 
     def body(self):
         if self.loading:
@@ -630,20 +1075,32 @@ class TripsPage(App):
                 Button("Open Admin", variant="outline-gray",
                        on_click=self.go_admin),
             )
-        elif len(self.trips) == 0:
-            return EmptyState(
-                "route", "No trips yet",
-                "A trip appears here as soon as a request arrives from the "
-                "web, WhatsApp, email or the phone — or take one by hand now.",
-                Button("Book by phone", icon="plus",
-                       on_click=self.open_new_trip),
+        elif len(self.visible_trips) == 0:
+            return Column(
+                self.source_filter_bar(),
+                EmptyState(
+                    "route",
+                    self.empty_trips_title(),
+                    "A trip appears here in real time as soon as a client creates one on "
+                    "Safari OS — or book one by phone now.",
+                    Row(
+                        Button("Sync from Safari OS", variant="outline-gray", icon="refresh",
+                               on_click=self.sync_now),
+                        Button("Book by phone", icon="plus",
+                               on_click=self.open_new_trip),
+                        gap=8,
+                    ),
+                ),
+                gap=16,
             )
         else:
             return Column(
+                self.source_filter_bar(),
                 Table(
                     TableHeader(
                         TableCell(title="Trip"),
                         TableCell(title="Status"),
+                        TableCell(title="Source"),
                         TableCell(title="Channel"),
                         TableCell(title="Customer"),
                         TableCell(title="Dates"),
@@ -654,6 +1111,7 @@ class TripsPage(App):
                         TableCell(Text(t["data"].get("title", "Untitled"),
                                        weight="medium")),
                         TableCell(StatusTag(t["data"].get("status", "draft"))),
+                        TableCell(self.source_tag(t)),
                         TableCell(Text(t["data"].get("channel", ""),
                                        variant="muted")),
                         TableCell(Text(self.customer_name(
@@ -674,11 +1132,11 @@ class TripsPage(App):
                                        t["data"].get("ref", ""))),
                             align="end",
                         ),
-                    ) for t in self.trips],
+                    ) for t in self.visible_trips],
                     search="Search trips",
                     sortable=True,
                     page_size=25,
-                    footer=Text(f"{len(self.trips)} trip files",
+                    footer=Text(f"{len(self.visible_trips)} trip files shown ({self.real_count} real, {self.demo_count} demo)",
                                 variant="caption"),
                 ),
                 gap=24,
@@ -852,6 +1310,7 @@ class TripsPage(App):
                 draft=self.edit_draft,
                 fields=self.trip_fields(),
                 on_done=self.trip_saved,
+                alias="trips",
             )
 
     def step_modal(self):
@@ -866,6 +1325,7 @@ class TripsPage(App):
                     draft=self.step_draft,
                     fields=self.step_fields(),
                     on_done=self.step_saved,
+                    alias="trip_steps",
                 ),
                 Row(Spacer(),
                     Button("Cancel", variant="outline-gray",
@@ -969,9 +1429,10 @@ class TripsPage(App):
         try:
             await workpeg.add_row(self.tables.get("trip_steps", ""),
                                   {"data": data, "position": clock.now()})
+            await self.push_delta("trip_steps", data)
             toast("Step added", kind="success")
             self.step_new_open = False
-            await self.load()
+            self.steps = await self.fetch("trip_steps")
         except Exception:
             self.step_new_error = "The trip step could not be created. Check your access and try again."
         self.step_new_saving = False

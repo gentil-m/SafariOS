@@ -17,15 +17,17 @@ written (allowlist on this page).
 """
 from workpeg.ui import ( App, Button, Column, Container, Expanded, Icon, Modal,
     Padding, Row, Spacer, State, Table, TableCell, TableHeader, TableRow, Text,
-    biz_url, clock, dates, http, json, navigate, on_table_change, set_title,
-    toast, workpeg,
+    biz_url, clock, dates, http, json, location, navigate, on_table_change,
+    set_interval, set_title, store, toast, workpeg,
 )
 
 from components import ( EmptyState, ErrorNote, FieldLine, LoadingState,
     PageHeader, Section, StatusTag, WhenText,
 )
-BACKEND_URL = ""
-SYNC_TOKEN = ""
+DEV_BACKEND_URL = "http://127.0.0.1:8787"
+DEV_SYNC_TOKEN = "dev-local"
+PROD_BACKEND_URL = ""
+PROD_SYNC_TOKEN = ""
 LIMIT = 500
 
 # The table namespace every table of this Peg is created with (Admin page).
@@ -35,7 +37,6 @@ NAMESPACE = "safari-os"
 
 class AgentOrdersPage(App):
     tables = State({})
-    subscribed_tables = State([])
     orders = State([])
     loading = State(True)
     error = State("")
@@ -43,17 +44,27 @@ class AgentOrdersPage(App):
     note = State("")
     handled = State([])
 
+    seen_sync_version = State(0)
+
     detail_open = State(False)
     detail_ref = State("")
 
+    def is_dev_host(self):
+        host = location.hostname
+        return "dev.workpeg.com" in host or host == "localhost" or host == "127.0.0.1"
+
     def api_base(self):
-        return BACKEND_URL
+        if self.is_dev_host():
+            return DEV_BACKEND_URL.rstrip("/")
+        return PROD_BACKEND_URL.rstrip("/")
 
     def api_token(self):
-        return SYNC_TOKEN
+        if self.is_dev_host():
+            return DEV_SYNC_TOKEN
+        return PROD_SYNC_TOKEN
 
     def api_ready(self):
-        return BACKEND_URL != "" and SYNC_TOKEN != ""
+        return self.api_base() != "" and self.api_token() != ""
 
     def friendly_error(self, message):
         text = message if message != "" else ""
@@ -224,33 +235,72 @@ class AgentOrdersPage(App):
                 filtered[key] = value
         return filtered
 
+    def table_alias(self, table):
+        alias = table.get("alias", "")
+        if alias != "":
+            return alias
+        name = table.get("name", "").lower().replace(" ", "_")
+        if name == "trajets_(fixed_route_prices)":
+            return "trajets"
+        elif name == "permit_types_(rdb)":
+            return "permit_types"
+        return name
+
     async def on_mount(self):
         set_title("Agent orders")
+        self.seen_sync_version = store.sync_version
+        set_interval(self.watch_sync, 2000)
+        on_table_change(self.changed)
         await self.load()
 
+    def merge_backend_rows(self, peg_rows, backend_rows):
+        by_ref = {}
+        for row in peg_rows:
+            if row["data"].get("source", "") != "seed":
+                rref = row["data"].get("ref", "")
+                if rref != "":
+                    by_ref[rref] = row
+        for brow in backend_rows:
+            bref = brow.get("ref", "")
+            if bref != "":
+                existing = by_ref.get(bref, None)
+                if existing is None:
+                    by_ref[bref] = {"id": 0, "data": brow}
+                else:
+                    b_upd = brow.get("updated_at", "") or ""
+                    p_upd = existing["data"].get("updated_at", "") or ""
+                    if b_upd >= p_upd:
+                        by_ref[bref] = {"id": existing["id"], "data": brow}
+        out = []
+        for key in by_ref:
+            out.append(by_ref[key])
+        return out
+
+    async def watch_sync(self):
+        if store.sync_version != self.seen_sync_version:
+            self.seen_sync_version = store.sync_version
+            if not self.busy:
+                await self.refresh_orders()
+
     async def changed(self, event):
-        alias = event.get("alias", "")
-        if alias == "agent_orders" or alias == "":
+        if self.busy:
+            return
+        changed_uuid = event.get("table", "")
+        orders_uuid = self.tables.get("agent_orders", "")
+        if orders_uuid != "" and (changed_uuid == "" or changed_uuid == orders_uuid):
             await self.refresh_orders()
 
     async def load(self):
         try:
-            found = await workpeg.get_tables(NAMESPACE)
             by_alias = {}
-            for table in found:
-                alias = table.get("name", "").lower().replace(" ", "_")
-                if alias == "trajets_(fixed_route_prices)":
-                    alias = "trajets"
-                elif alias == "permit_types_(rdb)":
-                    alias = "permit_types"
-                by_alias[alias] = table["uuid"]
+            try:
+                found = await workpeg.get_tables(NAMESPACE)
+                for table in found:
+                    by_alias[self.table_alias(table)] = table["uuid"]
+            except Exception:
+                pass
             self.tables = by_alias
-            orders_uuid = by_alias.get("agent_orders", "")
-            if orders_uuid != "" and orders_uuid not in self.subscribed_tables:
-                on_table_change(self.changed, table=orders_uuid)
-                self.subscribed_tables = self.subscribed_tables + [orders_uuid]
-            self.orders = await self.fetch("agent_orders")
-            self.error = ""
+            await self.refresh_orders()
         except Exception as e:
             self.error = self.friendly_error(e.message)
         self.loading = False
@@ -269,7 +319,19 @@ class AgentOrdersPage(App):
 
     async def refresh_orders(self):
         try:
-            self.orders = await self.fetch("agent_orders")
+            peg_orders = await self.fetch("agent_orders")
+            if self.api_ready():
+                try:
+                    overview = await http.get(
+                        self.api_base() + "/sync/db-overview",
+                        auth=self.api_token(),
+                    )
+                    rep = overview.get("replica", {})
+                    self.orders = self.merge_backend_rows(peg_orders, rep.get("agent_orders", []))
+                except Exception:
+                    self.orders = peg_orders
+            else:
+                self.orders = peg_orders
             self.error = ""
         except Exception as e:
             self.error = self.friendly_error(e.message)

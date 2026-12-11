@@ -37,6 +37,10 @@ const TEST_SECRETS = {
   WORKPEG_KEY_ENCRYPTION_KEY: 'a'.repeat(64),
   TELEGRAM_BOT_TOKEN: 'test-telegram-bot-token',
   TELEGRAM_WEBHOOK_SECRET: 'test-telegram-webhook-secret',
+  GREEN_API_URL: 'https://example.api.greenapi.com',
+  GREEN_API_ID_INSTANCE: '1000000001',
+  GREEN_API_TOKEN: 'test-green-api-token',
+  GREEN_API_WEBHOOK_SECRET: 'test-green-api-webhook-secret',
   BOOKING_DEMAND_API_TOKEN: '',
   BOOKING_AFFILIATE_ID: '',
 } as const;

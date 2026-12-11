@@ -17,19 +17,28 @@ import {
   refParamSchema,
   snapshotBodySchema,
   snapshotResponseSchema,
+  syncAckBodySchema,
+  syncAckResponseSchema,
+  syncExportQuerySchema,
+  syncExportResponseSchema,
+  syncMergeBodySchema,
+  syncMergeResponseSchema,
   syncStatusResponseSchema,
 } from '@safarios/shared';
 import { Hono } from 'hono';
 import type { AppEnv } from '../app-env';
 import { ApiError } from '../lib/errors';
-import { requireSyncToken } from '../middleware/auth';
+import { isLocalDevSync, requireSyncToken } from '../middleware/auth';
 import { validationHook } from './validation';
 
 export const syncRoutes = new Hono<AppEnv>();
 
-// Every sync route is Peg-only.
+// Every sync route is Peg-only. In local development (`ENVIRONMENT=development` + `DEMO_MODE=true`),
+// the local Workpeg dev origin connects automatically without requiring manual key entry.
 syncRoutes.use('*', async (c, next) => {
-  requireSyncToken(c.req.raw, c.var.services.config.syncToken);
+  requireSyncToken(c.req.raw, c.var.services.config.syncToken, {
+    allowLocalDev: isLocalDevSync(c.var.services.config),
+  });
   await next();
 });
 
@@ -41,6 +50,50 @@ syncRoutes.post('/snapshot', zValidator('json', snapshotBodySchema, validationHo
   const body = c.req.valid('json');
   const result = await services.sync.snapshot(body.table, body.rows);
   return c.json(snapshotResponseSchema.parse(result));
+});
+
+/* POST /sync/merge -------------------------------------------------------- */
+
+syncRoutes.post('/merge', zValidator('json', syncMergeBodySchema, validationHook), async (c) => {
+  const services = c.var.services;
+  await services.replica.ensureSeed();
+  const body = c.req.valid('json');
+  const result = await services.sync.merge(body.table, body.rows);
+  return c.json(syncMergeResponseSchema.parse(result));
+});
+
+/* POST /sync/ack ---------------------------------------------------------- */
+
+syncRoutes.post('/ack', zValidator('json', syncAckBodySchema, validationHook), async (c) => {
+  const services = c.var.services;
+  await services.replica.ensureSeed();
+  const body = c.req.valid('json');
+  const result = await services.sync.ack(body.tables);
+  return c.json(syncAckResponseSchema.parse(result));
+});
+
+/* GET /sync/export -------------------------------------------------------- */
+
+syncRoutes.get('/export', zValidator('query', syncExportQuerySchema, validationHook), async (c) => {
+  const services = c.var.services;
+  await services.replica.ensureSeed();
+  const query = c.req.valid('query');
+  const result = await services.sync.exportTables({
+    ...(query.tables === undefined ? {} : { tables: query.tables }),
+    ...(query.includeSeed === undefined ? {} : { includeSeed: query.includeSeed }),
+  });
+  c.header('cache-control', 'no-store');
+  return c.json(syncExportResponseSchema.parse(result));
+});
+
+/* GET /sync/db-overview --------------------------------------------------- */
+
+syncRoutes.get('/db-overview', async (c) => {
+  const services = c.var.services;
+  await services.replica.ensureSeed();
+  const overview = await services.sync.getDbOverview();
+  c.header('cache-control', 'no-store');
+  return c.json(overview);
 });
 
 /* POST /sync/delta -------------------------------------------------------- */
@@ -131,6 +184,7 @@ syncRoutes.get('/status', async (c) => {
         table: table.table,
         lastSyncAt: table.lastSyncAt,
         rows: table.count,
+        pendingRows: table.pendingCount,
         lastMode: table.lastMode,
       })),
       now: status.now,

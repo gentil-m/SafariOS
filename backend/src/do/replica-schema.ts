@@ -73,6 +73,7 @@ export interface TableSyncStatusRow {
   readonly table: TableAlias;
   readonly lastSyncAt: string | null;
   readonly count: number;
+  readonly pendingCount: number;
   readonly lastMode: 'snapshot' | 'delta' | null;
 }
 
@@ -93,9 +94,18 @@ export interface SnapshotResult {
   readonly rejected: number;
 }
 
+export interface MergeResult {
+  readonly merged: number;
+  readonly skippedOlder: number;
+  readonly rejected: number;
+  readonly total: number;
+}
+
 /** Internal routes of the replica Durable Object (never exposed publicly). */
 export const REPLICA_ROUTES = {
   snapshot: '/snapshot',
+  merge: '/merge',
+  ack: '/ack',
   delta: '/delta',
   append: '/append',
   reservePayment: '/payments/reserve',

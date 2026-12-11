@@ -144,6 +144,16 @@ export interface Env {
   TELEGRAM_WEBHOOK_SECRET?: string;
   /** Public @username, without secrets. Used to build the Settings deep link. */
   TELEGRAM_BOT_USERNAME?: string;
+
+  /**
+   * Green API WhatsApp instance (optional). All four are required to open
+   * `POST /api/whatsapp/webhook`. The token is a secret: `.dev.vars` or `wrangler secret put`.
+   */
+  GREEN_API_URL?: string;
+  GREEN_API_ID_INSTANCE?: string;
+  GREEN_API_TOKEN?: string;
+  /** Compared with the `Authorization: Bearer` value Green API sends for `webhookUrlToken`. */
+  GREEN_API_WEBHOOK_SECRET?: string;
 }
 
 export type DataMode = 'local-seed' | 'workpeg';
@@ -206,6 +216,8 @@ export interface Config {
   readonly orderApplier: 'operator' | 'local';
   /** Both secrets are required. Missing either one leaves the webhook unmounted in practice (404). */
   readonly telegram: TelegramConfig | null;
+  /** All four Green API values are required. Missing any one leaves the webhook dark (404). */
+  readonly whatsapp: WhatsAppConfig | null;
 }
 
 export interface TelegramConfig {
@@ -213,6 +225,15 @@ export interface TelegramConfig {
   readonly webhookSecret: string;
   /** Without the leading @. Null until getMe or TELEGRAM_BOT_USERNAME fills it. */
   readonly botUsername: string | null;
+}
+
+/** Green API instance used to send text. The token is never logged; it only appears in the request path. */
+export interface WhatsAppConfig {
+  /** `https://<host>` origin only, for example `https://7107.api.greenapi.com`. */
+  readonly apiUrl: string;
+  readonly idInstance: string;
+  readonly apiToken: string;
+  readonly webhookSecret: string;
 }
 
 export interface FlutterwaveConfig {
@@ -436,6 +457,7 @@ export function readConfig(env: Env): Config {
     agentLogLevel: nonEmpty(env.AGENT_LOG_LEVEL) ?? 'info',
     orderApplier: env.ORDER_APPLIER?.trim().toLowerCase() === 'local' ? 'local' : 'operator',
     telegram: readTelegramConfig(env),
+    whatsapp: readWhatsAppConfig(env),
   };
 }
 
@@ -447,6 +469,49 @@ export function readTelegramConfig(env: Env): TelegramConfig | null {
   const rawUsername = nonEmpty(env.TELEGRAM_BOT_USERNAME);
   const botUsername = rawUsername === null ? null : rawUsername.replace(/^@/, '');
   return { botToken, webhookSecret, botUsername };
+}
+
+/**
+ * The WhatsApp route stays off unless the instance URL, id, token, and webhook secret are all set.
+ * A partial config must not accept unsigned notifications or send with a missing token.
+ */
+export function readWhatsAppConfig(env: Env): WhatsAppConfig | null {
+  const apiUrl = whatsAppApiOrigin(nonEmpty(env.GREEN_API_URL));
+  const idInstance = nonEmpty(env.GREEN_API_ID_INSTANCE);
+  const apiToken = nonEmpty(env.GREEN_API_TOKEN);
+  const webhookSecret = authorizationToken(nonEmpty(env.GREEN_API_WEBHOOK_SECRET) ?? '');
+  if (
+    apiUrl === null ||
+    idInstance === null ||
+    !/^\d{1,12}$/.test(idInstance) ||
+    apiToken === null ||
+    !/^[A-Za-z0-9_-]{8,128}$/.test(apiToken) ||
+    webhookSecret === null
+  ) {
+    return null;
+  }
+  return { apiUrl, idInstance, apiToken, webhookSecret };
+}
+
+/** `https` origin only, so a pasted send URL cannot keep the token in the stored base. */
+function whatsAppApiOrigin(raw: string | null): string | null {
+  if (raw === null) return null;
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'https:' || url.username !== '' || url.password !== '') return null;
+    return url.origin;
+  } catch {
+    return null;
+  }
+}
+
+/** Strips a leading `Bearer` or `Basic` scheme. Green API sends `Authorization: Bearer <token>`. */
+export function authorizationToken(value: string): string | null {
+  const trimmed = value.trim();
+  const scheme = /^(?:bearer|basic)\s+/i.exec(trimmed);
+  const token = (scheme === null ? trimmed : trimmed.slice(scheme[0].length)).trim();
+  if (token === '' || token.length > 200 || /\s/.test(token)) return null;
+  return token;
 }
 
 /** Parses `WORKPEG_INBOUND_KEYS`; malformed JSON yields an empty map (nothing is sent). */

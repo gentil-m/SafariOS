@@ -5,6 +5,7 @@
  *   /api/auth/* tourist Google OAuth and onboarding
  *   /api/*      tourist + operator + simulators + logs (public, trip-token or sync-token auth)
  *   /api/telegram/webhook   public Telegram bot (secret header, no menu)
+ *   /api/whatsapp/webhook   public WhatsApp bot (Green API Authorization bearer, text only)
  *   /sync/*     Peg → backend (X-Sync-Token)
  *   /ws         realtime upgrade, forwarded to the RealtimeHub Durable Object
  *   /health     liveness + replica freshness
@@ -20,7 +21,12 @@ import type { Env } from './env';
 import { constantTimeEqualsVariable } from './lib/crypto';
 import { ApiError, errorResponse } from './lib/errors';
 import { INTERNAL_ORIGIN } from './lib/http';
-import { corsHeaders, readTripToken } from './middleware/auth';
+import {
+  corsHeaders,
+  DEV_LOCAL_SYNC_TOKEN,
+  isLocalDevSync,
+  readTripToken,
+} from './middleware/auth';
 import { accommodationRoutes } from './routes/accommodations';
 import {
   assistantAdminRoutes,
@@ -29,8 +35,10 @@ import {
 } from './routes/assistants';
 import { authRoutes } from './routes/auth';
 import { blogRoutes, publicBlogMediaRoutes, publicBlogRoutes } from './routes/blogs';
+import { claimRoutes } from './routes/claims';
 import { communityRoutes } from './routes/community';
 import { economicsRoutes } from './routes/economics';
+import { emergencyRoutes } from './routes/emergencies';
 import { formRoutes, publicFormRoutes } from './routes/forms';
 import { notebookRoutes } from './routes/notebook';
 import { operatorRoutes } from './routes/operator';
@@ -39,6 +47,8 @@ import { reportRoutes } from './routes/reports';
 import { healthRoutes, logRoutes, simulatorRoutes } from './routes/sim';
 import { syncRoutes } from './routes/sync';
 import { telegramRoutes } from './routes/telegram';
+import { whatsappRoutes } from './routes/whatsapp';
+import { tourismReportRoutes } from './routes/tourism-reports';
 import { touristRoutes } from './routes/tourist';
 import { translatorRoutes } from './routes/translator';
 import { voiceRoutes } from './routes/voice';
@@ -107,10 +117,14 @@ app.route('/api/forms', formRoutes);
 app.route('/api/public/forms', publicFormRoutes);
 app.route('/api/blogs', blogRoutes);
 app.route('/api/notebook', notebookRoutes);
+app.route('/api/tourism-reports', tourismReportRoutes);
+app.route('/api/emergencies', emergencyRoutes);
+app.route('/api/claims', claimRoutes);
 app.route('/api/public/blog', publicBlogRoutes);
 app.route('/api/public/community', communityRoutes);
 app.route('/api/public/blog-media', publicBlogMediaRoutes);
 app.route('/api/telegram', telegramRoutes);
+app.route('/api/whatsapp', whatsappRoutes);
 app.route('/api/economics', economicsRoutes);
 app.route('/api/wallet', walletRoutes);
 app.route('/api/reports', reportRoutes);
@@ -153,15 +167,28 @@ app.get('/ws', async (c) => {
   const room = parsed.data.room;
 
   if (room === OPERATOR_ROOM) {
-    // A WebSocket upgrade cannot set headers from a browser, so the sync token arrives in the
-    // query string; the header is still accepted for a non-browser client (the Peg's `http.*`).
-    const expected = services.config.syncToken;
-    if (expected === null || expected === '') {
-      throw ApiError.unauthorized('SYNC_TOKEN is not configured on this deployment.');
-    }
+    // A WebSocket upgrade cannot set headers from a browser, so the token arrives in the query
+    // string. Accepts Workpeg SYNC_TOKEN, a verified Web Admin operator JWT, or the local dev
+    // marker token in `ENVIRONMENT=development` + `DEMO_MODE=true`.
     const presented = parsed.data.token;
-    if (!constantTimeEqualsVariable(presented, expected)) {
-      throw ApiError.forbidden('This sync token is not valid.');
+    const expected = services.config.syncToken;
+    const isSyncToken =
+      (expected !== null && expected !== '' && constantTimeEqualsVariable(presented, expected)) ||
+      (isLocalDevSync(services.config) && presented === DEV_LOCAL_SYNC_TOKEN);
+    if (!isSyncToken) {
+      let validOperatorJwt = false;
+      try {
+        await services.operatorAuth.authenticateToken(presented);
+        validOperatorJwt = true;
+      } catch {
+        validOperatorJwt = false;
+      }
+      if (!validOperatorJwt) {
+        if (expected === null || expected === '') {
+          throw ApiError.unauthorized('SYNC_TOKEN is not configured on this deployment.');
+        }
+        throw ApiError.forbidden('This sync token is not valid.');
+      }
     }
   } else if (room.startsWith('trip:')) {
     const tripRef = room.slice('trip:'.length);

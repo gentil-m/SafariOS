@@ -12,14 +12,18 @@ due date on or before today.
 """
 from workpeg.ui import ( App, Button, Column, Expanded, Input, Modal, Padding,
     Row, Select, Spacer, State, Tab, Table, TableCell, TableHeader, TableRow,
-    Tabs, Text, TextInput, Wrap, biz_url, clock, dates, navigate,
-    on_table_change, set_title, toast, workpeg,
+    Tabs, Text, TextInput, Wrap, biz_url, clock, dates, http, location,
+    navigate, on_table_change, set_interval, set_title, store, toast, workpeg,
 )
 
 from components import ( DateText, EmptyState, ErrorNote, HelpNote,
     LoadingState, MoneyStat, MoneyText, PageHeader, RowEditor,
     StatusTag,
 )
+DEV_BACKEND_URL = "http://127.0.0.1:8787"
+DEV_SYNC_TOKEN = "dev-local"
+PROD_BACKEND_URL = ""
+PROD_SYNC_TOKEN = ""
 
 # The table namespace every table of this Peg is created with (Admin page).
 # Scoping the read to it keeps another Peg's table of the same alias out.
@@ -31,18 +35,24 @@ LIMIT = 500
 
 class FinancePage(App):
     tables = State({})
-    subscribed_tables = State([])
     quotes = State([])
     invoices = State([])
     payments = State([])
     trips = State([])
     customers = State([])
     bookings = State([])
+    trip_titles = State({})
+    customer_by_trip = State({})
+    paid_by_invoice = State({})
     loading = State(True)
+    busy = State(False)
     error = State("")
+
+    seen_sync_version = State(0)
 
     editing = State(False)
     edit_table = State("")
+    edit_alias = State("")
     edit_row_id = State(0)
     edit_draft = State({})
     edit_kind = State("")
@@ -67,42 +77,200 @@ class FinancePage(App):
     pay_method = State("cash")
     pay_ref = State("")
 
+    def is_dev_host(self):
+        host = location.hostname
+        return "dev.workpeg.com" in host or host == "localhost" or host == "127.0.0.1"
+
+    def api_base(self):
+        if self.is_dev_host():
+            return DEV_BACKEND_URL.rstrip("/")
+        return PROD_BACKEND_URL.rstrip("/")
+
+    def api_token(self):
+        if self.is_dev_host():
+            return DEV_SYNC_TOKEN
+        return PROD_SYNC_TOKEN
+
+    async def push_delta(self, alias, data):
+        base = self.api_base()
+        token = self.api_token()
+        if base == "" or token == "":
+            return
+        try:
+            await http.post(
+                base + "/sync/delta",
+                {"table": alias, "op": "upsert", "row": data},
+                auth=token,
+            )
+        except Exception:
+            pass
+
+    def table_alias(self, table):
+        alias = table.get("alias", "")
+        if alias != "":
+            return alias
+        name = table.get("name", "").lower().replace(" ", "_")
+        if name == "trajets_(fixed_route_prices)":
+            return "trajets"
+        elif name == "permit_types_(rdb)":
+            return "permit_types"
+        return name
+
+    def rebuild_indexes(self):
+        cust_names = {}
+        for row in self.customers:
+            ref = row["data"].get("ref", "")
+            if ref != "":
+                cust_names[ref] = row["data"].get("name", "")
+        titles = {}
+        cust_map = {}
+        for row in self.trips:
+            ref = row["data"].get("ref", "")
+            if ref != "":
+                titles[ref] = row["data"].get("title", ref)
+                cref = row["data"].get("customer_ref", "")
+                cust_map[ref] = cust_names.get(cref, cref or "—")
+        paid_map = {}
+        for row in self.payments:
+            if row["data"].get("status", "") == "succeeded":
+                iref = row["data"].get("invoice_ref", "")
+                if iref != "":
+                    paid_map[iref] = paid_map.get(iref, 0) + row["data"].get("amount_usd", 0)
+        self.trip_titles = titles
+        self.customer_by_trip = cust_map
+        self.paid_by_invoice = paid_map
+
     async def on_mount(self):
         set_title("Finance")
+        self.seen_sync_version = store.sync_version
+        set_interval(self.watch_sync, 2000)
+        on_table_change(self.changed)
         await self.load()
+
+    def merge_backend_rows(self, peg_rows, backend_rows):
+        by_ref = {}
+        for row in peg_rows:
+            if row["data"].get("source", "") != "seed":
+                rref = row["data"].get("ref", "")
+                if rref != "":
+                    by_ref[rref] = row
+        for brow in backend_rows:
+            bref = brow.get("ref", "")
+            if bref != "":
+                existing = by_ref.get(bref, None)
+                if existing is None:
+                    by_ref[bref] = {"id": 0, "data": brow}
+                else:
+                    b_upd = brow.get("updated_at", "") or ""
+                    p_upd = existing["data"].get("updated_at", "") or ""
+                    if b_upd >= p_upd:
+                        by_ref[bref] = {"id": existing["id"], "data": brow}
+        out = []
+        for key in by_ref:
+            out.append(by_ref[key])
+        return out
+
+    async def watch_sync(self):
+        if store.sync_version != self.seen_sync_version:
+            self.seen_sync_version = store.sync_version
+            if not self.busy:
+                await self.load()
 
     async def changed(self, event):
-        await self.load()
+        if self.busy:
+            return
+        changed_uuid = event.get("table", "")
+        if changed_uuid == "":
+            await self.load()
+        elif changed_uuid == self.tables.get("quotes", ""):
+            self.quotes = await self.fetch("quotes")
+        elif changed_uuid == self.tables.get("invoices", ""):
+            self.invoices = await self.fetch("invoices")
+        elif changed_uuid == self.tables.get("payments", ""):
+            self.payments = await self.fetch_all("payments")
+            self.rebuild_indexes()
+        elif changed_uuid == self.tables.get("trips", ""):
+            self.trips = await self.fetch("trips")
+            self.rebuild_indexes()
+        elif changed_uuid == self.tables.get("customers", ""):
+            self.customers = await self.fetch("customers")
+            self.rebuild_indexes()
+        elif changed_uuid == self.tables.get("bookings", ""):
+            self.bookings = await self.fetch("bookings")
 
     async def load(self):
+        if self.busy:
+            return
+        self.busy = True
         try:
-            found = await workpeg.get_tables(NAMESPACE)
             by_alias = {}
-            for table in found:
-                alias = table.get("name", "").lower().replace(" ", "_")
-                if alias == "trajets_(fixed_route_prices)":
-                    alias = "trajets"
-                elif alias == "permit_types_(rdb)":
-                    alias = "permit_types"
-                by_alias[alias] = table["uuid"]
+            try:
+                found = await workpeg.get_tables(NAMESPACE)
+                for table in found:
+                    by_alias[self.table_alias(table)] = table["uuid"]
+            except Exception:
+                pass
             self.tables = by_alias
-            for alias in [
-                "quotes", "invoices", "payments", "trips", "customers",
-                "bookings",
-            ]:
-                uuid = by_alias.get(alias, "")
-                if uuid != "" and uuid not in self.subscribed_tables:
-                    on_table_change(self.changed, table=uuid)
-                    self.subscribed_tables = self.subscribed_tables + [uuid]
-            self.quotes = await self.fetch("quotes")
-            self.invoices = await self.fetch("invoices")
-            self.payments = await self.fetch_all("payments")
-            self.trips = await self.fetch("trips")
-            self.customers = await self.fetch("customers")
-            self.bookings = await self.fetch("bookings")
+            peg_quotes = await self.fetch("quotes")
+            peg_invoices = await self.fetch("invoices")
+            peg_payments = await self.fetch_all("payments")
+            peg_trips = await self.fetch("trips")
+            peg_customers = await self.fetch("customers")
+            peg_bookings = await self.fetch("bookings")
+
+            base = self.api_base()
+            token = self.api_token()
+            if base != "" and token != "":
+                try:
+                    overview = await http.get(
+                        base + "/sync/db-overview",
+                        auth=token,
+                    )
+                    rep = overview.get("replica", {})
+                    db = overview.get("db", {})
+                    self.quotes = self.merge_backend_rows(peg_quotes, rep.get("quotes", []))
+                    self.invoices = self.merge_backend_rows(peg_invoices, rep.get("invoices", []))
+                    # Include both ReplicaDO payments and D1 standalone deposit intents.
+                    all_payments = []
+                    for p in rep.get("payments", []):
+                        all_payments.append(p)
+                    for d in db.get("standalone_payment_intents", []):
+                        all_payments.append({
+                            "ref": d.get("payment_ref", ""),
+                            "trip_ref": d.get("reference", "") or "deposit",
+                            "invoice_ref": d.get("purpose", "") or "deposit",
+                            "amount_usd": d.get("amount_minor", 0) or 0,
+                            "method": d.get("method", "") or "momo",
+                            "provider": d.get("provider", "") or "saspay",
+                            "provider_tx_ref": d.get("provider_tx_ref", "") or "",
+                            "status": d.get("status", "") or "pending",
+                            "created_at": d.get("created_at", "") or "",
+                            "updated_at": d.get("updated_at", "") or "",
+                            "source": "tourist",
+                        })
+                    self.payments = self.merge_backend_rows(peg_payments, all_payments)
+                    self.trips = self.merge_backend_rows(peg_trips, rep.get("trips", []))
+                    self.customers = self.merge_backend_rows(peg_customers, rep.get("customers", []))
+                    self.bookings = self.merge_backend_rows(peg_bookings, rep.get("bookings", []))
+                except Exception:
+                    self.quotes = peg_quotes
+                    self.invoices = peg_invoices
+                    self.payments = peg_payments
+                    self.trips = peg_trips
+                    self.customers = peg_customers
+                    self.bookings = peg_bookings
+            else:
+                self.quotes = peg_quotes
+                self.invoices = peg_invoices
+                self.payments = peg_payments
+                self.trips = peg_trips
+                self.customers = peg_customers
+                self.bookings = peg_bookings
+            self.rebuild_indexes()
             self.error = ""
         except Exception:
             self.error = "Could not load finance records. Check your access and try again."
+        self.busy = False
         self.loading = False
 
     async def fetch(self, alias):
@@ -200,9 +368,10 @@ class FinancePage(App):
         try:
             await workpeg.add_row(self.tables.get("invoices", ""),
                                   {"data": data, "position": clock.now()})
+            await self.push_delta("invoices", data)
             toast("Invoice issued", kind="success")
             self.inv_open = False
-            await self.load()
+            self.invoices = await self.fetch("invoices")
         except Exception:
             self.inv_error = "The invoice could not be issued. Check your access and try again."
         self.inv_saving = False
@@ -270,42 +439,6 @@ class FinancePage(App):
                                 on_change=self.set_inv_number),
                       label="Number",
                       hint="Leave blank to number it automatically"),
-                Row(
-                    Spacer(),
-                    Button("Cancel", variant="outline-gray",
-                           on_click=self.close_new_invoice),
-                    self.invoice_button(),
-                    gap=8,
-                ),
-                gap=16,
-            ),
-            open=self.inv_open, on_close=self.close_new_invoice,
-            title="New invoice",
-        )
-        return Modal(
-            Column(
-                Text("An invoice raised here is issued immediately: it appears "
-                     "in the unpaid list and the reminder skill can draft for "
-                     "it.", variant="muted"),
-                ErrorNote(self.inv_error),
-                Select(options=self.trip_choices(), value=self.inv_trip,
-                       on_change=self.set_inv_trip, label="Trip"),
-                Row(
-                    Expanded(
-                        Input(TextInput(value=self.inv_amount,
-                                        on_change=self.set_inv_amount),
-                              label="Amount", hint="US dollars"),
-                    ),
-                    Expanded(
-                        Input(TextInput(value=self.inv_due,
-                                        on_change=self.set_inv_due),
-                              label="Due date", hint="YYYY-MM-DD"),
-                    ),
-                    gap=16,
-                ),
-                Input(TextInput(value=self.inv_number,
-                                on_change=self.set_inv_number),
-                      label="Number", hint="Leave blank to number it automatically"),
                 Row(
                     Spacer(),
                     Button("Cancel", variant="outline-gray",
@@ -407,10 +540,13 @@ class FinancePage(App):
         try:
             await workpeg.add_row(self.tables.get("payments", ""),
                                   {"data": data, "position": clock.now()})
+            await self.push_delta("payments", data)
             await self.settle_invoice(self.pay_invoice, invoice["id"])
             toast("Payment recorded", kind="success")
             self.pay_open = False
-            await self.load()
+            self.payments = await self.fetch_all("payments")
+            self.invoices = await self.fetch("invoices")
+            self.rebuild_indexes()
         except Exception:
             self.pay_error = "The payment could not be recorded. Check your access and try again."
         self.pay_saving = False
@@ -440,6 +576,7 @@ class FinancePage(App):
         data["updated_at"] = self.now_iso()
         try:
             await workpeg.update_row(inv_uuid, invoice["id"], {"data": data})
+            await self.push_delta("invoices", data)
         except Exception:
             toast("The invoice status could not be updated.", kind="warning")
 
@@ -498,23 +635,12 @@ class FinancePage(App):
     # --- lookups -----------------------------------------------------------
 
     def trip_label(self, ref):
-        found = next((t for t in self.trips
-                      if t["data"].get("ref", "") == ref), None)
-        if found is None:
-            return ref or "—"
-        return found["data"].get("title", ref)
+        if ref == "":
+            return "—"
+        return self.trip_titles.get(ref, ref)
 
     def customer_of_trip(self, trip_ref):
-        found = next((t for t in self.trips
-                      if t["data"].get("ref", "") == trip_ref), None)
-        if found is None:
-            return "—"
-        customer_ref = found["data"].get("customer_ref", "")
-        customer = next((c for c in self.customers
-                         if c["data"].get("ref", "") == customer_ref), None)
-        if customer is None:
-            return customer_ref or "—"
-        return customer["data"].get("name", customer_ref)
+        return self.customer_by_trip.get(trip_ref, "—")
 
     # --- figures -----------------------------------------------------------
 
@@ -561,13 +687,7 @@ class FinancePage(App):
         return found
 
     def paid_of(self, invoice_ref):
-        total = 0
-        for row in self.payments:
-            if row["data"].get("invoice_ref", "") != invoice_ref:
-                pass
-            elif row["data"].get("status", "") == "succeeded":
-                total = total + row["data"].get("amount_usd", 0)
-        return total
+        return self.paid_by_invoice.get(invoice_ref, 0)
 
     def latest_quote(self, trip_ref):
         best = None
@@ -592,6 +712,7 @@ class FinancePage(App):
         self.edit_draft = draft
         self.edit_row_id = row_id
         self.edit_table = self.tables.get("invoices", "")
+        self.edit_alias = "invoices"
         self.edit_kind = "invoice"
         self.edit_label = "Invoice " + row["data"].get("number", "")
         self.editing = True
@@ -606,6 +727,7 @@ class FinancePage(App):
         self.edit_draft = draft
         self.edit_row_id = row_id
         self.edit_table = self.tables.get("payments", "")
+        self.edit_alias = "payments"
         self.edit_kind = "payment"
         self.edit_label = ("Payment "
                            + row["data"].get("provider_tx_ref", "")
@@ -615,7 +737,11 @@ class FinancePage(App):
 
     async def saved(self):
         self.editing = False
-        await self.load()
+        if self.edit_kind == "invoice":
+            self.invoices = await self.fetch("invoices")
+        else:
+            self.payments = await self.fetch_all("payments")
+        self.rebuild_indexes()
 
     def close_edit(self):
         self.editing = False
@@ -894,6 +1020,7 @@ class FinancePage(App):
                     draft=self.edit_draft,
                     fields=self.edit_fields(),
                     on_done=self.saved,
+                    alias=self.edit_alias,
                 ),
                 Row(Spacer(),
                     Button("Cancel", variant="outline-gray",

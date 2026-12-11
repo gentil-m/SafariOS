@@ -30,6 +30,7 @@ import {
 } from './replica-contract';
 import {
   type ListOptions,
+  type MergeResult,
   REPLICA_ROUTES,
   REPLICA_SCHEMA,
   REPLICA_SEED_VERSION_META_KEY,
@@ -91,11 +92,19 @@ function normaliseRow(
   if (!isRecord(raw)) return null;
   const ref =
     typeof raw['ref'] === 'string' && raw['ref'] !== '' ? raw['ref'] : newRefForTable(alias);
+  const cleaned: Record<string, unknown> = { ...raw };
+  // Workpeg UI forms store unset optional fields as `""`; coerce them to `null` for non-required
+  // columns so optional dates, datetimes, refs and emails from the Peg validate cleanly.
+  for (const col of TABLES[alias].columns) {
+    if (!col.required && cleaned[col.name] === '') {
+      cleaned[col.name] = null;
+    }
+  }
   const candidate: Record<string, unknown> = {
     created_at: timestamp,
     updated_at: timestamp,
     source: 'seed',
-    ...raw,
+    ...cleaned,
     ref,
   };
   const parsed = TABLES[alias].rowSchema.safeParse(candidate);
@@ -130,6 +139,10 @@ export class ReplicaDO implements DurableObject {
     switch (pathname) {
       case REPLICA_ROUTES.snapshot:
         return Response.json(await this.snapshot(await request.json()));
+      case REPLICA_ROUTES.merge:
+        return Response.json(await this.merge(await request.json()));
+      case REPLICA_ROUTES.ack:
+        return Response.json(this.ack(await request.json()));
       case REPLICA_ROUTES.delta:
         return Response.json(await this.delta(await request.json()));
       case REPLICA_ROUTES.append:
@@ -205,6 +218,104 @@ export class ReplicaDO implements DurableObject {
     }
     this.markSync(alias, 'snapshot', accepted.length);
     return { count: accepted.length, rejected };
+  }
+
+  /**
+   * Non-destructive merge of rows from Workpeg into the replica.
+   *
+   * Unlike `snapshot`, this NEVER deletes rows that exist only in the backend (e.g. trips or
+   * tourists created in SafariOS and not yet pulled into Workpeg). When a row already exists on
+   * both sides, the row with the newer `updated_at` timestamp wins; if Workpeg's version is at
+   * least as new, the replica marks it `synced`.
+   */
+  async merge(payload: unknown): Promise<MergeResult> {
+    if (!isRecord(payload)) throw new TypeError('merge expects a body object.');
+    const alias = tableAliasSchema.parse(payload['table']);
+    const rowsPayload = payload['rows'];
+    if (!Array.isArray(rowsPayload)) throw new TypeError('merge expects rows to be an array.');
+
+    const timestamp = nowIsoSafe();
+    const existingRows = new Map<string, { updatedAt: string; syncState: string }>();
+    for (const record of this.sql
+      .exec<RowRecord>(
+        'SELECT alias, ref, json, sync_state, updated_at FROM rows WHERE alias = ?',
+        alias,
+      )
+      .toArray()) {
+      let rowUpdatedAt = record.updated_at;
+      try {
+        const parsed: unknown = JSON.parse(record.json);
+        if (isRecord(parsed) && typeof parsed['updated_at'] === 'string') {
+          rowUpdatedAt = parsed['updated_at'];
+        }
+      } catch {
+        // Fallback to SQL updated_at.
+      }
+      existingRows.set(record.ref, { updatedAt: rowUpdatedAt, syncState: record.sync_state });
+    }
+
+    let merged = 0;
+    let skippedOlder = 0;
+    let rejected = 0;
+
+    for (const raw of rowsPayload) {
+      const row = normaliseRow(alias, raw, timestamp);
+      if (row === null) {
+        rejected += 1;
+        continue;
+      }
+      const ref = String(row['ref']);
+      const incomingUpdatedAt =
+        typeof row['updated_at'] === 'string' ? row['updated_at'] : timestamp;
+      const existing = existingRows.get(ref);
+      if (existing !== undefined && existing.updatedAt > incomingUpdatedAt) {
+        skippedOlder += 1;
+        continue;
+      }
+      this.upsert(alias, ref, row, 'synced', incomingUpdatedAt);
+      existingRows.set(ref, { updatedAt: incomingUpdatedAt, syncState: 'synced' });
+      merged += 1;
+    }
+
+    const total = this.countOf(alias);
+    this.markSync(alias, 'delta', total);
+    return { merged, skippedOlder, rejected, total };
+  }
+
+  /** Marks rows pulled by Workpeg as `synced` so `pendingRows` accurately reflects unpulled work. */
+  ack(payload: unknown): { ok: true; acked: number } {
+    if (!isRecord(payload) || !isRecord(payload['tables'])) {
+      throw new TypeError('ack expects a tables object.');
+    }
+    let acked = 0;
+    for (const [rawAlias, refs] of Object.entries(payload['tables'])) {
+      const parsedAlias = tableAliasSchema.safeParse(rawAlias);
+      if (!parsedAlias.success || !Array.isArray(refs) || refs.length === 0) continue;
+      let tableAcked = 0;
+      for (const rawRef of refs) {
+        if (typeof rawRef !== 'string' || rawRef === '') continue;
+        const before = this.sql
+          .exec<CountRecord>(
+            "SELECT COUNT(*) AS n FROM rows WHERE alias = ? AND ref = ? AND sync_state = 'pending'",
+            parsedAlias.data,
+            rawRef,
+          )
+          .toArray()[0]?.n ?? 0;
+        if (before > 0) {
+          this.sql.exec(
+            "UPDATE rows SET sync_state = 'synced' WHERE alias = ? AND ref = ? AND sync_state = 'pending'",
+            parsedAlias.data,
+            rawRef,
+          );
+          tableAcked += before;
+          acked += before;
+        }
+      }
+      if (tableAcked > 0) {
+        this.markSync(parsedAlias.data, 'delta', this.countOf(parsedAlias.data));
+      }
+    }
+    return { ok: true, acked };
   }
 
   /** Upsert or delete a single row. */
@@ -360,6 +471,7 @@ export class ReplicaDO implements DurableObject {
         table: alias,
         lastSyncAt: record?.last_sync_at ?? null,
         count: this.countOf(alias),
+        pendingCount: this.pendingCountOf(alias),
         lastMode:
           record?.last_mode === 'snapshot' || record?.last_mode === 'delta'
             ? record.last_mode
@@ -543,6 +655,14 @@ export class ReplicaDO implements DurableObject {
   private countOf(alias: string): number {
     const cursor = this.sql.exec<CountRecord>(
       'SELECT COUNT(*) AS n FROM rows WHERE alias = ?',
+      alias,
+    );
+    return cursor.toArray()[0]?.n ?? 0;
+  }
+
+  private pendingCountOf(alias: string): number {
+    const cursor = this.sql.exec<CountRecord>(
+      "SELECT COUNT(*) AS n FROM rows WHERE alias = ? AND sync_state = 'pending'",
       alias,
     );
     return cursor.toArray()[0]?.n ?? 0;

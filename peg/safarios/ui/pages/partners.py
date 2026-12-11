@@ -26,17 +26,21 @@ LIMIT = 500
 
 class PartnersPage(App):
     tables = State({})
-    subscribed_tables = State([])
     accommodations = State([])
     parks = State([])
     permit_types = State([])
     permit_inventory = State([])
     locations = State([])
+    location_names = State({})
+    park_names = State({})
+    permit_names = State({})
     loading = State(True)
+    busy = State(False)
     error = State("")
 
     editing = State(False)
     edit_table = State("")
+    edit_alias = State("")
     edit_row_id = State(0)
     edit_draft = State({})
     edit_kind = State("")
@@ -45,41 +49,82 @@ class PartnersPage(App):
     adding = State(False)
     add_kind = State("")
 
+    def table_alias(self, table):
+        alias = table.get("alias", "")
+        if alias != "":
+            return alias
+        name = table.get("name", "").lower().replace(" ", "_")
+        if name == "trajets_(fixed_route_prices)":
+            return "trajets"
+        elif name == "permit_types_(rdb)":
+            return "permit_types"
+        return name
+
+    def rebuild_indexes(self):
+        locs = {}
+        for row in self.locations:
+            ref = row["data"].get("ref", "")
+            if ref != "":
+                locs[ref] = row["data"].get("name", ref)
+        prks = {}
+        for row in self.parks:
+            ref = row["data"].get("ref", "")
+            if ref != "":
+                prks[ref] = row["data"].get("name", ref)
+        pmts = {}
+        for row in self.permit_types:
+            ref = row["data"].get("ref", "")
+            if ref != "":
+                pmts[ref] = row["data"].get("name", ref)
+        self.location_names = locs
+        self.park_names = prks
+        self.permit_names = pmts
+
     async def on_mount(self):
         set_title("Partners")
+        on_table_change(self.changed)
         await self.load()
 
     async def changed(self, event):
-        await self.load()
+        if self.busy:
+            return
+        changed_uuid = event.get("table", "")
+        if changed_uuid == "":
+            await self.load()
+        elif changed_uuid == self.tables.get("accommodations", ""):
+            self.accommodations = await self.fetch("accommodations")
+        elif changed_uuid == self.tables.get("parks", ""):
+            self.parks = await self.fetch("parks")
+            self.rebuild_indexes()
+        elif changed_uuid == self.tables.get("permit_types", ""):
+            self.permit_types = await self.fetch("permit_types")
+            self.rebuild_indexes()
+        elif changed_uuid == self.tables.get("permit_inventory", ""):
+            self.permit_inventory = await self.fetch("permit_inventory")
+        elif changed_uuid == self.tables.get("locations", ""):
+            self.locations = await self.fetch("locations")
+            self.rebuild_indexes()
 
     async def load(self):
+        if self.busy:
+            return
+        self.busy = True
         try:
             found = await workpeg.get_tables(NAMESPACE)
             by_alias = {}
             for table in found:
-                alias = table.get("name", "").lower().replace(" ", "_")
-                if alias == "trajets_(fixed_route_prices)":
-                    alias = "trajets"
-                elif alias == "permit_types_(rdb)":
-                    alias = "permit_types"
-                by_alias[alias] = table["uuid"]
+                by_alias[self.table_alias(table)] = table["uuid"]
             self.tables = by_alias
-            for alias in [
-                "accommodations", "parks", "permit_types",
-                "permit_inventory", "locations",
-            ]:
-                uuid = by_alias.get(alias, "")
-                if uuid != "" and uuid not in self.subscribed_tables:
-                    on_table_change(self.changed, table=uuid)
-                    self.subscribed_tables = self.subscribed_tables + [uuid]
             self.accommodations = await self.fetch("accommodations")
             self.parks = await self.fetch("parks")
             self.permit_types = await self.fetch("permit_types")
             self.permit_inventory = await self.fetch("permit_inventory")
             self.locations = await self.fetch("locations")
+            self.rebuild_indexes()
             self.error = ""
         except Exception:
             self.error = "Could not load partner records. Check your access and try again."
+        self.busy = False
         self.loading = False
 
     async def fetch(self, alias):
@@ -97,25 +142,19 @@ class PartnersPage(App):
     # --- lookups -----------------------------------------------------------
 
     def place_name(self, ref):
-        found = next((l for l in self.locations
-                      if l["data"].get("ref", "") == ref), None)
-        if found is None:
-            return ref or "—"
-        return found["data"].get("name", ref)
+        if ref == "":
+            return "—"
+        return self.location_names.get(ref, ref)
 
     def park_name(self, ref):
-        found = next((p for p in self.parks
-                      if p["data"].get("ref", "") == ref), None)
-        if found is None:
-            return ref or "—"
-        return found["data"].get("name", ref)
+        if ref == "":
+            return "—"
+        return self.park_names.get(ref, ref)
 
     def permit_name(self, ref):
-        found = next((p for p in self.permit_types
-                      if p["data"].get("ref", "") == ref), None)
-        if found is None:
-            return ref or "—"
-        return found["data"].get("name", ref)
+        if ref == "":
+            return "—"
+        return self.permit_names.get(ref, ref)
 
     def inventory_of(self, permit_ref):
         return [r for r in self.permit_inventory
@@ -151,6 +190,7 @@ class PartnersPage(App):
         self.edit_draft = draft
         self.edit_row_id = row_id
         self.edit_table = self.tables.get("accommodations", "")
+        self.edit_alias = "accommodations"
         self.edit_kind = "accommodation"
         self.edit_title = label
         self.editing = True
@@ -165,13 +205,17 @@ class PartnersPage(App):
         self.edit_draft = draft
         self.edit_row_id = row_id
         self.edit_table = self.tables.get("permit_inventory", "")
+        self.edit_alias = "permit_inventory"
         self.edit_kind = "inventory"
         self.edit_title = label
         self.editing = True
 
     async def saved(self):
         self.editing = False
-        await self.load()
+        if self.edit_kind == "accommodation":
+            self.accommodations = await self.fetch("accommodations")
+        else:
+            self.permit_inventory = await self.fetch("permit_inventory")
 
     def close_edit(self):
         self.editing = False
@@ -406,6 +450,7 @@ class PartnersPage(App):
                     draft=self.edit_draft,
                     fields=self.edit_fields(),
                     on_done=self.saved,
+                    alias=self.edit_alias,
                 ),
                 Row(Spacer(),
                     Button("Cancel", variant="outline-gray",

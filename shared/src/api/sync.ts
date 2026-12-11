@@ -128,6 +128,7 @@ export const tableSyncStatusSchema = z.object({
   /** Last successful sync, `null` when the table was never pushed. */
   lastSyncAt: isoDateTimeSchema.nullable(),
   rows: z.number().int().min(0),
+  pendingRows: z.number().int().min(0).default(0),
   lastMode: z.enum(['snapshot', 'delta']).nullable(),
 });
 export type TableSyncStatus = z.infer<typeof tableSyncStatusSchema>;
@@ -138,3 +139,60 @@ export const syncStatusResponseSchema = z.object({
   now: isoDateTimeSchema,
 });
 export type SyncStatusResponse = z.infer<typeof syncStatusResponseSchema>;
+
+/* ------------------------------------------------------------------------- */
+/* GET /sync/export — Backend -> Peg pull for bidirectional sync             */
+/* ------------------------------------------------------------------------- */
+
+export const syncExportQuerySchema = z.object({
+  /** Comma-separated table aliases; omitted returns the default operational tables. */
+  tables: z.string().optional(),
+  /** Include synthetic `source=seed` rows (default true so dev syncs match cleanly). */
+  includeSeed: z
+    .enum(['true', 'false'])
+    .transform((value) => value === 'true')
+    .optional(),
+});
+export type SyncExportQuery = z.infer<typeof syncExportQuerySchema>;
+
+export const syncExportResponseSchema = z.object({
+  tables: z.record(z.string(), z.array(z.record(z.string(), z.unknown()))),
+  counts: z.record(z.string(), z.number().int().min(0)),
+  reconciledTourists: z.number().int().min(0).default(0),
+  now: isoDateTimeSchema,
+});
+export type SyncExportResponse = z.infer<typeof syncExportResponseSchema>;
+
+/* ------------------------------------------------------------------------- */
+/* POST /sync/merge — Non-destructive Peg -> Backend merge                   */
+/* ------------------------------------------------------------------------- */
+
+export const syncMergeBodySchema = z.object({
+  table: tableAliasSchema,
+  rows: z.array(z.unknown()),
+});
+export type SyncMergeBody = z.infer<typeof syncMergeBodySchema>;
+
+export const syncMergeResponseSchema = z.object({
+  ok: z.literal(true),
+  merged: z.number().int().min(0),
+  skippedOlder: z.number().int().min(0).default(0),
+  rejected: z.number().int().min(0).default(0),
+  total: z.number().int().min(0),
+});
+export type SyncMergeResponse = z.infer<typeof syncMergeResponseSchema>;
+
+/* ------------------------------------------------------------------------- */
+/* POST /sync/ack — Peg confirms pulled refs so pendingRows drops to 0       */
+/* ------------------------------------------------------------------------- */
+
+export const syncAckBodySchema = z.object({
+  tables: z.record(z.string(), z.array(z.string().min(1)).max(1000)),
+});
+export type SyncAckBody = z.infer<typeof syncAckBodySchema>;
+
+export const syncAckResponseSchema = z.object({
+  ok: z.literal(true),
+  acked: z.number().int().min(0),
+});
+export type SyncAckResponse = z.infer<typeof syncAckResponseSchema>;

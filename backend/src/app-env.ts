@@ -14,11 +14,13 @@ import type { AssistantMarketplaceService } from './services/assistants/marketpl
 import type { AuthService } from './services/auth/service';
 import type { BlogService } from './services/blogs';
 import type { GoogleCalendarSyncService } from './services/calendar/google-sync';
+import type { ClaimService } from './services/claims';
 import type { CommunityChatService } from './services/community-chat';
 import type { ProposalQuotesService } from './services/discover/proposal-quotes';
 import type { DiscoverService } from './services/discover/service';
 import type { TripDiscoveryService } from './services/discover/trip-discovery';
 import type { EconomicsService } from './services/economics';
+import type { EmergencyService } from './services/emergencies';
 import type { EventPublisher } from './services/events';
 import type { InquiryFormsService } from './services/inquiry-forms';
 import type { NotebookService } from './services/notebook';
@@ -31,6 +33,7 @@ import type { ReplicaClient } from './services/replica-client';
 import type { TravelerReportsService } from './services/reports';
 import type { SimulatorService } from './services/simulator';
 import type { SyncService } from './services/sync';
+import type { TourismReportService } from './services/tourism-reports';
 import type { TouristSitesService } from './services/tourist-sites';
 import type { TravelReadinessService } from './services/travel-readiness';
 import type { TripService } from './services/trips/service';
@@ -71,6 +74,9 @@ export interface AppServices {
   readonly forms: InquiryFormsService;
   readonly blogs: BlogService;
   readonly notebook: NotebookService;
+  readonly tourismReports: TourismReportService;
+  readonly emergencies: EmergencyService;
+  readonly claims: ClaimService;
   /** Shared traveller room shown on the overview. */
   readonly community: CommunityChatService;
   readonly notifications: NotificationService;

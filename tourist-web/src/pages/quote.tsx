@@ -444,8 +444,8 @@ function NotPricedYet({
           ))}
         </ul>
         <p className="text-sm text-ink-soft">
-          <a className="underline" href="mailto:hello@safarios.example">
-            hello@safarios.example
+          <a className="underline" href="mailto:noreply@safari-os.app">
+            noreply@safari-os.app
           </a>{' '}
           — tell us the trip you have in mind and we will come back with a price.
         </p>
@@ -485,8 +485,8 @@ function NotPricedYet({
           : 'The current quote is not available in this view. If you expected one, contact us and an operator will quote it by hand.'}
       </p>
       <p className="text-sm text-ink-soft">
-        <a className="underline" href="mailto:hello@safarios.example">
-          hello@safarios.example
+        <a className="underline" href="mailto:noreply@safari-os.app">
+          noreply@safari-os.app
         </a>
       </p>
       <Link to="/chat" className="text-sm font-semibold text-brand underline">

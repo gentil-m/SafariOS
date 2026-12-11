@@ -63,6 +63,9 @@ import { ReplicaClient } from '../services/replica-client';
 import { TelegramChats } from '../services/telegram/chats';
 import { createTelegramClient, telegramFetch } from '../services/telegram/client';
 import { telegramReplyOf } from '../services/telegram/reply';
+import { WhatsAppChats } from '../services/whatsapp/chats';
+import { createWhatsAppClient, whatsAppFetch } from '../services/whatsapp/client';
+import { markdownToWhatsApp } from '../services/whatsapp/format';
 import { loadInboundKeys } from '../workpeg/inbound-keys';
 import { HUB_ROUTES } from './realtime-hub';
 import { applySchema } from './schema';
@@ -645,6 +648,7 @@ export class OrchestratorDO implements DurableObject {
     // The Telegram reply goes out before the run is marked finished. A handler canceled after the
     // status write and before the send left the chat silent while drain already saw `succeeded`.
     await this.deliverTelegramReply(state, outcome);
+    await this.deliverWhatsAppReply(state, outcome);
 
     // Phase 2: the run's terminal status is written last, once every effect it caused is durable.
     if (outcome.status !== 'failed') {
@@ -1113,6 +1117,42 @@ export class OrchestratorDO implements DurableObject {
       }
     } catch (error) {
       this.logger.log('warn', 'telegram reply was not sent', {
+        tripRef: state.tripRef,
+        message: error instanceof Error ? error.name : 'unknown error',
+      });
+    }
+  }
+
+  /**
+   * Sends the same tourist text as Telegram when the trip came from WhatsApp.
+   * The Green API token stays inside the client and is not logged.
+   */
+  private async deliverWhatsAppReply(state: RunState, outcome: StepOutcome): Promise<void> {
+    const whatsapp = readConfig(this.env).whatsapp;
+    if (whatsapp === null || state.tripRef === null) return;
+    const text = telegramReplyOf(outcome);
+    if (text === null) return;
+    try {
+      const row = await this.replica.getRow('trips', state.tripRef);
+      if (row === null) return;
+      const trip = parseRow('trips', row);
+      if (trip.channel !== 'whatsapp') return;
+      const chat = await new WhatsAppChats(this.env.AUTH_DB).findByTrip(state.tripRef);
+      if (chat === null) {
+        this.logger.log('warn', 'whatsapp chat was not linked to the trip', {
+          tripRef: state.tripRef,
+        });
+        return;
+      }
+      const sent = await createWhatsAppClient(whatsapp, whatsAppFetch()).sendMessage(
+        chat.chatId,
+        markdownToWhatsApp(text),
+      );
+      if (!sent) {
+        this.logger.log('warn', 'whatsapp reply was not accepted', { tripRef: state.tripRef });
+      }
+    } catch (error) {
+      this.logger.log('warn', 'whatsapp reply was not sent', {
         tripRef: state.tripRef,
         message: error instanceof Error ? error.name : 'unknown error',
       });

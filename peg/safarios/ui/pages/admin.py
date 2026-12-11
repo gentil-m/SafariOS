@@ -12,16 +12,18 @@ Two things here are load-bearing and none of them may be "improved" back:
 """
 from workpeg.ui import ( App, Button, Column, Expanded, Icon, Input, Modal,
     Padding, Row, Spacer, State, Tab, Table, TableCell, TableHeader, TableRow,
-    Tabs, Text, TextInput, clock, dates, http, on_table_change, set_title,
-    toast, workpeg,
+    Tabs, Text, TextInput, clock, dates, http, location, on_table_change,
+    set_title, store, toast, workpeg,
 )
 
 from components import (
     ErrorNote, HelpNote, LoadingState, PageHeader, Section,
 )
 from demo_seed import SeedData
-BACKEND_URL = ""
-SYNC_TOKEN = ""
+DEV_BACKEND_URL = "http://127.0.0.1:8787"
+DEV_SYNC_TOKEN = "dev-local"
+PROD_BACKEND_URL = ""
+PROD_SYNC_TOKEN = ""
 # Verified Workpeg owner account for schema setup; update if business ownership changes.
 ADMIN_EMAIL = "gentil.m.dev@gmail.com"
 LIMIT = 1000
@@ -36,7 +38,6 @@ REQUEST_REVIEW_POST_SAVE_HOOK = "custom.safari-os:0.2.2"
 
 class AdminPage(App):
     tables = State({})
-    subscribed_tables = State([])
     found = State([])
     setting_rows = State([])
     loading = State(True)
@@ -47,6 +48,9 @@ class AdminPage(App):
 
     inbound_status = State("")
     inbound_busy = State(False)
+
+    cleaning_demo = State(False)
+    demo_clean_note = State("")
 
     sync_rows = State([])
     sync_error = State("")
@@ -62,14 +66,57 @@ class AdminPage(App):
 
     tab = State(0)
 
+    def is_dev_host(self):
+        host = location.hostname
+        return "dev.workpeg.com" in host or host == "localhost" or host == "127.0.0.1"
+
     def api_base(self):
-        return BACKEND_URL
+        if self.is_dev_host():
+            return DEV_BACKEND_URL.rstrip("/")
+        return PROD_BACKEND_URL.rstrip("/")
 
     def api_token(self):
-        return SYNC_TOKEN
+        if self.is_dev_host():
+            return DEV_SYNC_TOKEN
+        return PROD_SYNC_TOKEN
 
     def api_ready(self):
-        return BACKEND_URL != "" and SYNC_TOKEN != ""
+        return self.api_base() != "" and self.api_token() != ""
+
+    def env_label(self):
+        if self.is_dev_host():
+            return "Development (auto-connected to local backend)"
+        return "Production"
+
+    async def remove_demo_data(self):
+        if self.cleaning_demo:
+            return
+        if user.email != ADMIN_EMAIL:
+            toast("Only the configured owner account can remove demo records.", kind="danger")
+            return
+        self.cleaning_demo = True
+        self.demo_clean_note = ""
+        removed = 0
+        try:
+            for alias in self.sync_table_aliases():
+                uuid = self.tables.get(alias, "")
+                if uuid != "":
+                    rows = await workpeg.get_rows(uuid, limit=LIMIT)
+                    for row in rows:
+                        if row["data"].get("source", "") == "seed":
+                            try:
+                                await workpeg.delete_row(uuid, row["id"])
+                                removed = removed + 1
+                            except Exception:
+                                pass
+            store.demo_data_loaded = False
+            store.sync_version = store.sync_version + 1
+            self.demo_clean_note = f"Removed {removed} demo (seed) row(s) from Workpeg."
+            toast(self.demo_clean_note, kind="success")
+        except Exception:
+            self.demo_clean_note = "Could not finish removing demo records."
+            toast(self.demo_clean_note, kind="danger")
+        self.cleaning_demo = False
 
     def friendly_error(self, message):
         text = message if message != "" else ""
@@ -89,30 +136,39 @@ class AdminPage(App):
                     "for this business.")
         return "Something went wrong. Check your access and try again."
 
+    def table_alias(self, table):
+        alias = table.get("alias", "")
+        if alias != "":
+            return alias
+        name = table.get("name", "").lower().replace(" ", "_")
+        if name == "trajets_(fixed_route_prices)":
+            return "trajets"
+        elif name == "permit_types_(rdb)":
+            return "permit_types"
+        return name
+
     async def on_mount(self):
-        set_title("Admin")
+        set_title("Admin & Sync")
+        on_table_change(self.changed)
         await self.load()
         await self.refresh_inbound_status()
+        if self.api_ready():
+            await self.check_sync()
 
     async def changed(self, event):
-        await self.load()
+        if self.pushing or self.creating:
+            return
+        changed_uuid = event.get("table", "")
+        if changed_uuid != "" and changed_uuid == self.tables.get("settings", ""):
+            self.setting_rows = await self.setting_rows_now()
 
     async def load(self):
         try:
             self.found = await workpeg.get_tables(NAMESPACE)
             by_alias = {}
             for table in self.found:
-                alias = table.get("name", "").lower().replace(" ", "_")
-                if alias == "trajets_(fixed_route_prices)":
-                    alias = "trajets"
-                elif alias == "permit_types_(rdb)":
-                    alias = "permit_types"
-                by_alias[alias] = table["uuid"]
+                by_alias[self.table_alias(table)] = table["uuid"]
             self.tables = by_alias
-            settings_uuid = by_alias.get("settings", "")
-            if settings_uuid != "" and settings_uuid not in self.subscribed_tables:
-                on_table_change(self.changed, table=settings_uuid)
-                self.subscribed_tables = self.subscribed_tables + [settings_uuid]
             self.setting_rows = await self.setting_rows_now()
             self.error = ""
         except Exception as e:
@@ -611,12 +667,7 @@ class AdminPage(App):
             found = await workpeg.get_tables(NAMESPACE)
             existing_by_alias = {}
             for table in found:
-                alias = table.get("name", "").lower().replace(" ", "_")
-                if alias == "trajets_(fixed_route_prices)":
-                    alias = "trajets"
-                elif alias == "permit_types_(rdb)":
-                    alias = "permit_types"
-                existing_by_alias[alias] = table
+                existing_by_alias[self.table_alias(table)] = table
             by_alias = {}
             made = 0
             tightened = 0
@@ -851,6 +902,15 @@ class AdminPage(App):
         try:
             await workpeg.update_row(self.tables.get("settings", ""),
                                      row["id"], {"data": data})
+            if self.api_ready():
+                try:
+                    await http.post(
+                        self.backend() + "/sync/delta",
+                        {"table": "settings", "op": "upsert", "row": data},
+                        auth=self.token(),
+                    )
+                except Exception:
+                    pass
             toast("Setting saved", kind="success")
             self.settings_open = False
             await self.load()
@@ -903,79 +963,159 @@ class AdminPage(App):
                 data[key] = row["data"][key]
         return data
 
-    async def has_demo_records(self):
-        for alias in self.alias_list():
-            uuid = self.tables.get(alias, "")
-            if uuid != "":
-                rows = await workpeg.get_rows(uuid, limit=LIMIT)
-                for row in rows:
-                    if row["data"].get("source", "") == "seed":
-                        return True
-        return False
+    def row_for_workpeg(self, backend_row):
+        """Clean one backend row for Workpeg Tables: omit None optional columns & sync_state."""
+        data = {}
+        for key in backend_row:
+            value = backend_row[key]
+            if key != "sync_state" and value is not None:
+                data[key] = value
+        return data
 
-    async def push_to_backend(self):
-        """Push every Workpeg table to the backend read replica (option B, phase 1).
+    def sync_table_aliases(self):
+        return [
+            "customers", "trips", "trip_steps", "quotes", "bookings",
+            "invoices", "payments", "channel_messages", "incidents",
+            "agent_orders", "locations", "trajets", "parks",
+            "permit_types", "permit_inventory", "activities",
+            "accommodations", "vehicles", "drivers", "guides", "settings",
+        ]
 
-        One full snapshot per table, in alias order. The operator can repeat this any time; the
-        backend replaces each replica table wholesale. Tables that do not exist yet are skipped.
+    async def sync_with_backend(self):
+        """Fast, non-destructive bidirectional sync between SafariOS backend and Workpeg.
+
+        1. Single GET /sync/export pulls all SafariOS tables (and reconciles D1 tourists).
+        2. Missing rows are batch-inserted into Workpeg via workpeg.add_rows; newer backend
+           rows update Workpeg in place (deduplicated by `ref`, never duplicating).
+        3. Any Workpeg-only or newer Workpeg rows are pushed back to SafariOS via non-destructive
+           POST /sync/merge (so SafariOS trips/tourists are never wiped).
         """
         if self.pushing or self.syncing:
             return
         if not self.api_ready():
             self.push_note = ""
-            self.sync_error = "Backend sync is not configured in this Peg build."
-            return
-        try:
-            has_demo = await self.has_demo_records()
-        except Exception as e:
-            self.push_note = ""
-            self.sync_error = self.friendly_error(e.message)
-            return
-        if has_demo:
-            self.push_note = ""
-            self.sync_error = (
-                "Backend sync is blocked while synthetic demo records are present. "
-                "Use a clean business for real data."
-            )
+            self.sync_error = "Backend is not configured for this environment."
             return
         self.pushing = True
         self.push_note = ""
         self.sync_error = ""
-        tables_pushed = 0
-        rows_pushed = 0
-        rows_rejected = 0
+        pulled_new = 0
+        pulled_updated = 0
+        pushed_merged = 0
+        tables_synced = 0
+        acked = {}
         try:
-            for alias in self.alias_list():
-                if alias == "request_reviews":
+            exported = await http.get(
+                self.backend() + "/sync/export?includeSeed=false",
+                auth=self.token(),
+            )
+            remote_tables = exported.get("tables", {})
+            for alias in self.sync_table_aliases():
+                uuid = self.tables.get(alias, "")
+                if uuid == "":
                     pass
                 else:
-                    uuid = self.tables.get(alias, "")
-                    if uuid == "":
-                        pass
-                    else:
-                        peg_rows = await workpeg.get_rows(uuid, limit=LIMIT)
-                        payload = []
-                        for row in peg_rows:
-                            payload.append(self.row_for_sync(row))
-                        answer = await http.post(
-                            self.backend() + "/sync/snapshot",
-                            {"table": alias, "rows": payload},
+                    peg_rows = await workpeg.get_rows(uuid, limit=LIMIT)
+                    peg_by_ref = {}
+                    for prow in peg_rows:
+                        pref = prow["data"].get("ref", "")
+                        if pref != "":
+                            peg_by_ref[pref] = prow
+
+                    backend_rows = remote_tables.get(alias, [])
+                    backend_by_ref = {}
+                    to_add = []
+                    table_acked = []
+                    pos = clock.now()
+                    for brow in backend_rows:
+                        bref = brow.get("ref", "")
+                        if bref != "":
+                            backend_by_ref[bref] = brow
+                            existing = peg_by_ref.get(bref, None)
+                            if existing is None:
+                                cleaned = self.row_for_workpeg(brow)
+                                to_add.append({"data": cleaned, "position": pos})
+                                pos = pos + 1
+                            else:
+                                b_upd = brow.get("updated_at", "") or ""
+                                p_upd = existing["data"].get("updated_at", "") or ""
+                                if b_upd > p_upd:
+                                    merged = {}
+                                    for key in existing["data"]:
+                                        merged[key] = existing["data"][key]
+                                    cleaned_upd = self.row_for_workpeg(brow)
+                                    for key in cleaned_upd:
+                                        merged[key] = cleaned_upd[key]
+                                    await workpeg.update_row(
+                                        uuid, existing["id"], {"data": merged}
+                                    )
+                                    pulled_updated = pulled_updated + 1
+                                table_acked.append(bref)
+
+                    if len(to_add) > 0:
+                        try:
+                            await workpeg.add_rows(uuid, to_add)
+                            pulled_new = pulled_new + len(to_add)
+                            for item in to_add:
+                                table_acked.append(item["data"].get("ref", ""))
+                        except Exception:
+                            for item in to_add:
+                                try:
+                                    await workpeg.add_row(uuid, item)
+                                    pulled_new = pulled_new + 1
+                                    table_acked.append(item["data"].get("ref", ""))
+                                except Exception:
+                                    pass
+                    if len(table_acked) > 0:
+                        acked[alias] = table_acked
+
+                    # Push Workpeg-only or newer Workpeg non-seed rows back to SafariOS non-destructively.
+                    to_push = []
+                    for prow in peg_rows:
+                        pref = prow["data"].get("ref", "")
+                        psrc = prow["data"].get("source", "")
+                        if pref != "" and psrc != "seed":
+                            b_existing = backend_by_ref.get(pref, None)
+                            if b_existing is None:
+                                to_push.append(self.row_for_sync(prow))
+                            else:
+                                p_upd = prow["data"].get("updated_at", "") or ""
+                                b_upd = b_existing.get("updated_at", "") or ""
+                                if p_upd > b_upd:
+                                    to_push.append(self.row_for_sync(prow))
+                    if len(to_push) > 0:
+                        res = await http.post(
+                            self.backend() + "/sync/merge",
+                            {"table": alias, "rows": to_push},
                             auth=self.token(),
                         )
-                        tables_pushed = tables_pushed + 1
-                        rows_pushed = rows_pushed + answer.get("count", len(payload))
-                        rows_rejected = rows_rejected + answer.get("rejected", 0)
+                        pushed_merged = pushed_merged + res.get("merged", 0)
+                    tables_synced = tables_synced + 1
+
+            if len(acked) > 0:
+                try:
+                    await http.post(
+                        self.backend() + "/sync/ack",
+                        {"tables": acked},
+                        auth=self.token(),
+                    )
+                except Exception:
+                    pass
+
+            store.sync_version = store.sync_version + 1
             self.push_note = (
-                f"Pushed {tables_pushed} table(s), {rows_pushed} row(s) accepted"
-                + (f", {rows_rejected} rejected" if rows_rejected > 0 else "")
-                + "."
+                f"Synced {tables_synced} table(s): {pulled_new} real record(s) added & "
+                f"{pulled_updated} updated in Workpeg, {pushed_merged} merged to SafariOS."
             )
-            toast("Read replica updated", kind="success")
+            toast("Bidirectional sync complete", kind="success")
             await self.check_sync()
         except Exception as e:
             self.sync_error = self.readable(e.message)
             toast(self.sync_error, kind="danger")
         self.pushing = False
+
+    async def push_to_backend(self):
+        await self.sync_with_backend()
 
     # --- render ------------------------------------------------------------
 
@@ -1051,10 +1191,28 @@ class AdminPage(App):
 
     def demo_seed_panel(self):
         if user.email == ADMIN_EMAIL:
-            return SeedData(True)
+            return Column(
+                SeedData(True),
+                Row(
+                    Text("Remove all synthetic (source=seed) demo rows while keeping real Safari OS records.",
+                         variant="muted"),
+                    Spacer(),
+                    Button(
+                        "Removing..." if self.cleaning_demo else "Remove demo data",
+                        variant="outline-gray",
+                        error=True,
+                        disabled=self.cleaning_demo,
+                        on_click=self.remove_demo_data,
+                    ),
+                    gap=12, align="center",
+                ),
+                Text(self.demo_clean_note, tone="success",
+                     visible=self.demo_clean_note != ""),
+                gap=16,
+            )
         else:
             return HelpNote(
-                "Only the configured owner can load synthetic development data."
+                "Only the configured owner can load or remove synthetic development data."
             )
 
     def setup_button(self):
@@ -1134,9 +1292,39 @@ class AdminPage(App):
     def sync_tab(self):
         return Column(
             Section(
+                "Bidirectional sync (Safari OS ↔ Workpeg)",
+                "Real-time sync runs automatically in the background. Press Sync now to force "
+                "a full check of all real Safari OS records and merge Workpeg edits back.",
+                Column(
+                    Text("Environment: " + self.env_label(), variant="muted"),
+                    Text("Backend: " + (self.backend() or "not configured"),
+                         variant="muted"),
+                    Text(self.push_note, tone="success",
+                         visible=self.push_note != ""),
+                    Row(
+                        Spacer(),
+                        self.push_button(),
+                    ),
+                    gap=12,
+                ),
+            ),
+            Section(
+                "Sync status",
+                "What the backend holds right now, and how many rows are pending pull into Workpeg.",
+                Column(
+                    ErrorNote(self.sync_error),
+                    Row(
+                        Text("Checked at " + (self.sync_at or "—"), variant="muted"),
+                        Spacer(),
+                        self.sync_button(),
+                    ),
+                    gap=16,
+                ),
+            ),
+            self.sync_table(),
+            Section(
                 "Inbound access for the backend",
-                "Lets the Cloudflare Worker add rows to these tables. Workpeg "
-                "sends the key to the worker; nothing is copied by hand.",
+                "Lets the production Cloudflare Worker add rows directly to these tables.",
                 Column(
                     Text(self.inbound_status, variant="muted"),
                     Row(
@@ -1147,50 +1335,15 @@ class AdminPage(App):
                     gap=16,
                 ),
             ),
-            Section(
-                "Push to backend",
-                "Send a full snapshot of every Workpeg table to the backend read "
-                "replica whenever the Peg changed and agents should see it.",
-                Column(
-                    HelpNote("This is the honest first version of option-B sync: "
-                             "the operator pushes when they choose. Automatic "
-                             "on_table_change deltas can come later."),
-                    Text(self.push_note, tone="success",
-                         visible=self.push_note != ""),
-                    Row(
-                        Spacer(),
-                        self.push_button(),
-                    ),
-                    gap=16,
-                ),
-            ),
-            Section(
-                "Sync status",
-                "What the backend's read copy holds, and when each table last "
-                "reached it.",
-                Column(
-                    ErrorNote(self.sync_error),
-                    Row(
-                        Text("Backend: " + (self.backend() or "not configured"),
-                             variant="muted"),
-                        Spacer(),
-                        self.sync_button(),
-                    ),
-                    Text("Checked at " + self.sync_at, variant="caption",
-                         visible=self.sync_at != ""),
-                    gap=16,
-                ),
-            ),
-            self.sync_table(),
             gap=24,
         )
 
     def push_button(self):
         if self.pushing:
-            return Button("Pushing...", disabled=True)
+            return Button("Syncing...", disabled=True)
         else:
-            return Button("Push to backend", icon="upload",
-                          on_click=self.push_to_backend)
+            return Button("Sync now (Safari OS ↔ Workpeg)", icon="refresh",
+                          on_click=self.sync_with_backend)
 
     def sync_button(self):
         if self.syncing:
@@ -1207,12 +1360,15 @@ class AdminPage(App):
                 TableHeader(
                     TableCell(title="Table"),
                     TableCell(title="Rows"),
+                    TableCell(title="Pending"),
                     TableCell(title="Last sync"),
                     TableCell(title="Mode"),
                 ),
                 *[TableRow(
                     TableCell(Text(row.get("table", ""), weight="medium")),
                     TableCell(Text(f"{row.get('rows', 0)}"), align="end",
+                              nowrap=True),
+                    TableCell(Text(f"{row.get('pendingRows', 0)}"), align="end",
                               nowrap=True),
                     TableCell(Text(row.get("lastSyncAt", "") or "never",
                                    variant="muted")),

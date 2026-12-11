@@ -31,11 +31,12 @@ LIMIT = 500
 
 class PricingPage(App):
     tables = State({})
-    subscribed_tables = State([])
     trajets = State([])
     locations = State([])
+    location_names = State({})
     settings = State({})
     loading = State(True)
+    busy = State(False)
     error = State("")
     show_inactive = State(False)
 
@@ -47,36 +48,62 @@ class PricingPage(App):
 
     adding = State(False)
 
+    def table_alias(self, table):
+        alias = table.get("alias", "")
+        if alias != "":
+            return alias
+        name = table.get("name", "").lower().replace(" ", "_")
+        if name == "trajets_(fixed_route_prices)":
+            return "trajets"
+        elif name == "permit_types_(rdb)":
+            return "permit_types"
+        return name
+
+    def rebuild_location_names(self):
+        names = {}
+        for row in self.locations:
+            ref = row["data"].get("ref", "")
+            if ref != "":
+                names[ref] = row["data"].get("name", ref)
+        self.location_names = names
+
     async def on_mount(self):
         set_title("Pricing")
+        on_table_change(self.changed)
         await self.load()
 
     async def changed(self, event):
-        await self.load()
+        if self.busy:
+            return
+        changed_uuid = event.get("table", "")
+        if changed_uuid == "":
+            await self.load()
+        elif changed_uuid == self.tables.get("trajets", ""):
+            self.trajets = await self.fetch("trajets")
+        elif changed_uuid == self.tables.get("locations", ""):
+            self.locations = await self.fetch("locations")
+            self.rebuild_location_names()
+        elif changed_uuid == self.tables.get("settings", ""):
+            self.settings = await self.setting_map()
 
     async def load(self):
+        if self.busy:
+            return
+        self.busy = True
         try:
             found = await workpeg.get_tables(NAMESPACE)
             by_alias = {}
             for table in found:
-                alias = table.get("name", "").lower().replace(" ", "_")
-                if alias == "trajets_(fixed_route_prices)":
-                    alias = "trajets"
-                elif alias == "permit_types_(rdb)":
-                    alias = "permit_types"
-                by_alias[alias] = table["uuid"]
+                by_alias[self.table_alias(table)] = table["uuid"]
             self.tables = by_alias
-            for alias in ["trajets", "locations", "settings"]:
-                uuid = by_alias.get(alias, "")
-                if uuid != "" and uuid not in self.subscribed_tables:
-                    on_table_change(self.changed, table=uuid)
-                    self.subscribed_tables = self.subscribed_tables + [uuid]
             self.trajets = await self.fetch("trajets")
             self.locations = await self.fetch("locations")
+            self.rebuild_location_names()
             self.settings = await self.setting_map()
             self.error = ""
         except Exception:
             self.error = "Could not load route prices. Check your access and try again."
+        self.busy = False
         self.loading = False
 
     async def fetch(self, alias):
@@ -106,11 +133,9 @@ class PricingPage(App):
     # --- lookups -----------------------------------------------------------
 
     def place_name(self, value):
-        found = next((l for l in self.locations
-                      if l["data"].get("ref", "") == value), None)
-        if found is None:
-            return value or "—"
-        return found["data"].get("name", value)
+        if value == "":
+            return "—"
+        return self.location_names.get(value, value)
 
     def visible(self):
         if self.show_inactive:
@@ -161,7 +186,7 @@ class PricingPage(App):
 
     async def saved(self):
         self.editing = False
-        await self.load()
+        self.trajets = await self.fetch("trajets")
 
     def close_edit(self):
         self.editing = False
@@ -194,7 +219,7 @@ class PricingPage(App):
 
     async def created(self):
         self.adding = False
-        await self.load()
+        self.trajets = await self.fetch("trajets")
 
     def new_fields(self):
         return [
@@ -337,6 +362,7 @@ class PricingPage(App):
                     draft=self.edit_draft,
                     fields=self.edit_fields(),
                     on_done=self.saved,
+                    alias="trajets",
                 ),
                 Row(Spacer(),
                     Button("Cancel", variant="outline-gray",
@@ -360,6 +386,7 @@ class PricingPage(App):
                     prefix="tjt",
                     fields=self.new_fields(),
                     on_done=self.created,
+                    alias="trajets",
                 ),
                 Row(Spacer(),
                     Button("Cancel", variant="outline-gray",

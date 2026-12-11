@@ -7,14 +7,18 @@ generates a `cus_` ref of our own so every link keeps addressing by ref.
 """
 from workpeg.ui import ( App, Button, Column, Divider, Expanded, Icon, Input,
     Modal, Padding, Row, Spacer, State, Tab, Table, TableCell, TableHeader,
-    TableRow, Tabs, Text, TextInput, biz_url, navigate, on_table_change,
-    set_title, workpeg,
+    TableRow, Tabs, Tag, Text, TextInput, biz_url, clock, http, location,
+    navigate, on_table_change, set_interval, set_title, store, toast, workpeg,
 )
 
 from components import ( EmptyState, ErrorNote, FieldLine, LoadingState,
     MoneyText, NewRecord, PageHeader, RowEditor, StatusTag,
 )
-LIMIT = 100
+DEV_BACKEND_URL = "http://127.0.0.1:8787"
+DEV_SYNC_TOKEN = "dev-local"
+PROD_BACKEND_URL = ""
+PROD_SYNC_TOKEN = ""
+LIMIT = 500
 RELATED_LIMIT = 1000
 
 # The table namespace every table of this Peg is created with (Admin page).
@@ -24,16 +28,22 @@ NAMESPACE = "safari-os"
 
 class CustomersPage(App):
     tables = State({})
-    subscribed_tables = State([])
     customers = State([])
     trips = State([])
-    quotes = State([])
     invoices = State([])
+    trip_counts = State({})
+    paid_totals = State({})
     loading = State(True)
+    syncing = State(False)
     error = State("")
     query = State("")
     customer_offset = State(0)
     customers_have_more = State(False)
+
+    seen_sync_version = State(0)
+    source_filter = State("real")
+    real_count = State(0)
+    demo_count = State(0)
 
     open_ref = State("")
     detail_open = State(False)
@@ -46,39 +56,274 @@ class CustomersPage(App):
 
     adding = State(False)
 
+    def is_dev_host(self):
+        host = location.hostname
+        return "dev.workpeg.com" in host or host == "localhost" or host == "127.0.0.1"
+
+    def api_base(self):
+        if self.is_dev_host():
+            return DEV_BACKEND_URL.rstrip("/")
+        return PROD_BACKEND_URL.rstrip("/")
+
+    def api_token(self):
+        if self.is_dev_host():
+            return DEV_SYNC_TOKEN
+        return PROD_SYNC_TOKEN
+
+    def api_ready(self):
+        return self.api_base() != "" and self.api_token() != ""
+
+    def table_alias(self, table):
+        alias = table.get("alias", "")
+        if alias != "":
+            return alias
+        name = table.get("name", "").lower().replace(" ", "_")
+        if name == "trajets_(fixed_route_prices)":
+            return "trajets"
+        elif name == "permit_types_(rdb)":
+            return "permit_types"
+        return name
+
+    def row_for_workpeg(self, backend_row):
+        data = {}
+        for key in backend_row:
+            value = backend_row[key]
+            if key != "sync_state" and value is not None:
+                data[key] = value
+        return data
+
+    def set_source_filter(self, value):
+        self.source_filter = value
+
+    def sort_newest(self, rows):
+        return sorted(
+            rows,
+            key=lambda row: row["data"].get("updated_at", "") or row["data"].get("created_at", ""),
+            reverse=True,
+        )
+
+    def rebuild_metrics(self):
+        counts = {}
+        trip_to_customer = {}
+        for trip in self.trips:
+            cref = trip["data"].get("customer_ref", "")
+            tref = trip["data"].get("ref", "")
+            if cref != "":
+                counts[cref] = counts.get(cref, 0) + 1
+            if tref != "" and cref != "":
+                trip_to_customer[tref] = cref
+        paid = {}
+        for inv in self.invoices:
+            if inv["data"].get("status", "") == "paid":
+                tref = inv["data"].get("trip_ref", "")
+                cref = trip_to_customer.get(tref, "")
+                if cref != "":
+                    paid[cref] = paid.get(cref, 0) + inv["data"].get("amount_usd", 0)
+        self.trip_counts = counts
+        self.paid_totals = paid
+        real_c = 0
+        demo_c = 0
+        for row in self.customers:
+            if row["data"].get("source", "") == "seed":
+                demo_c = demo_c + 1
+                if not store.demo_data_loaded:
+                    store.demo_data_loaded = True
+            else:
+                real_c = real_c + 1
+        self.real_count = real_c
+        self.demo_count = demo_c
+
+    def merge_backend_rows(self, peg_rows, backend_rows):
+        by_ref = {}
+        for row in peg_rows:
+            rref = row["data"].get("ref", "")
+            if rref != "":
+                by_ref[rref] = row
+        for brow in backend_rows:
+            bref = brow.get("ref", "")
+            if bref != "":
+                existing = by_ref.get(bref, None)
+                if existing is None:
+                    by_ref[bref] = {"id": 0, "data": brow}
+                else:
+                    b_upd = brow.get("updated_at", "") or ""
+                    p_upd = existing["data"].get("updated_at", "") or ""
+                    if b_upd >= p_upd:
+                        by_ref[bref] = {"id": existing["id"], "data": brow}
+        out = []
+        for key in by_ref:
+            out.append(by_ref[key])
+        return out
+
     async def on_mount(self):
-        set_title("Customers")
+        set_title("Tourists & Customers")
+        self.seen_sync_version = store.sync_version
+        set_interval(self.watch_sync, 2000)
+        on_table_change(self.changed)
         await self.load()
+        if self.api_ready() and self.tables.get("customers", "") != "":
+            await self.pull_from_backend(True)
+
+    async def watch_sync(self):
+        if store.sync_version != self.seen_sync_version:
+            self.seen_sync_version = store.sync_version
+            if not self.syncing:
+                await self.load()
 
     async def changed(self, event):
-        await self.load()
+        if self.syncing:
+            return
+        changed_uuid = event.get("table", "")
+        if changed_uuid == "":
+            await self.load()
+        elif changed_uuid == self.tables.get("customers", ""):
+            self.customers = await self.fetch("customers", LIMIT, self.customer_offset)
+            self.customers_have_more = len(self.customers) == LIMIT
+            self.rebuild_metrics()
+        elif changed_uuid == self.tables.get("trips", ""):
+            self.trips = await self.fetch("trips", RELATED_LIMIT, 0)
+            self.rebuild_metrics()
+        elif changed_uuid == self.tables.get("invoices", ""):
+            self.invoices = await self.fetch("invoices", RELATED_LIMIT, 0)
+            self.rebuild_metrics()
 
     async def load(self):
         try:
-            found = await workpeg.get_tables(NAMESPACE)
             by_alias = {}
-            for table in found:
-                alias = table.get("name", "").lower().replace(" ", "_")
-                if alias == "trajets_(fixed_route_prices)":
-                    alias = "trajets"
-                elif alias == "permit_types_(rdb)":
-                    alias = "permit_types"
-                by_alias[alias] = table["uuid"]
+            try:
+                found = await workpeg.get_tables(NAMESPACE)
+                for table in found:
+                    by_alias[self.table_alias(table)] = table["uuid"]
+            except Exception:
+                pass
             self.tables = by_alias
-            for alias in ["customers", "trips", "quotes", "invoices"]:
-                uuid = by_alias.get(alias, "")
-                if uuid != "" and uuid not in self.subscribed_tables:
-                    on_table_change(self.changed, table=uuid)
-                    self.subscribed_tables = self.subscribed_tables + [uuid]
-            self.customers = await self.fetch("customers", LIMIT, self.customer_offset)
-            self.customers_have_more = len(self.customers) == LIMIT
-            self.trips = await self.fetch("trips", RELATED_LIMIT, 0)
-            self.quotes = await self.fetch("quotes", RELATED_LIMIT, 0)
-            self.invoices = await self.fetch("invoices", RELATED_LIMIT, 0)
+            peg_customers = await self.fetch("customers", LIMIT, self.customer_offset)
+            peg_trips = await self.fetch("trips", RELATED_LIMIT, 0)
+            peg_invoices = await self.fetch("invoices", RELATED_LIMIT, 0)
+            if self.api_ready():
+                try:
+                    overview = await http.get(
+                        self.api_base() + "/sync/db-overview",
+                        auth=self.api_token(),
+                    )
+                    rep = overview.get("replica", {})
+                    self.customers = self.merge_backend_rows(peg_customers, rep.get("customers", []))
+                    self.trips = self.merge_backend_rows(peg_trips, rep.get("trips", []))
+                    self.invoices = self.merge_backend_rows(peg_invoices, rep.get("invoices", []))
+                except Exception:
+                    self.customers = peg_customers
+                    self.trips = peg_trips
+                    self.invoices = peg_invoices
+            else:
+                self.customers = peg_customers
+                self.trips = peg_trips
+                self.invoices = peg_invoices
+            self.customers_have_more = len(peg_customers) == LIMIT
+            self.rebuild_metrics()
             self.error = ""
         except Exception:
             self.error = "Could not load tourist records. Check your access and try again."
         self.loading = False
+
+    async def sync_now(self):
+        if not self.api_ready():
+            toast("Backend is not configured for this environment.", kind="warning")
+            return
+        await self.pull_from_backend(False)
+
+    async def pull_from_backend(self, silent):
+        if self.syncing or not self.api_ready():
+            return
+        self.syncing = True
+        try:
+            exported = await http.get(
+                self.api_base() + "/sync/export?tables=customers&includeSeed=false",
+                auth=self.api_token(),
+            )
+        except Exception:
+            if not silent:
+                toast(
+                    "Could not reach Safari OS backend (" + self.api_base() + ").",
+                    kind="danger",
+                )
+            self.syncing = False
+            return
+
+        cust_uuid = self.tables.get("customers", "")
+        remote_customers = exported.get("tables", {}).get("customers", [])
+        added_count = 0
+        updated = 0
+        acked_refs = []
+
+        if cust_uuid != "":
+            try:
+                existing_rows = await workpeg.get_rows(cust_uuid, limit=RELATED_LIMIT)
+            except Exception:
+                existing_rows = []
+            by_ref = {}
+            for row in existing_rows:
+                rref = row["data"].get("ref", "")
+                if rref != "":
+                    by_ref[rref] = row
+            to_add = []
+            pos = clock.now()
+            for brow in remote_customers:
+                bref = brow.get("ref", "")
+                if bref != "":
+                    existing = by_ref.get(bref, None)
+                    if existing is None:
+                        to_add.append({"data": self.row_for_workpeg(brow), "position": pos})
+                        pos = pos + 1
+                    else:
+                        b_upd = brow.get("updated_at", "") or ""
+                        p_upd = existing["data"].get("updated_at", "") or ""
+                        if b_upd > p_upd:
+                            merged = {}
+                            for key in existing["data"]:
+                                merged[key] = existing["data"][key]
+                            cleaned = self.row_for_workpeg(brow)
+                            for key in cleaned:
+                                merged[key] = cleaned[key]
+                            try:
+                                await workpeg.update_row(cust_uuid, existing["id"], {"data": merged})
+                                updated = updated + 1
+                            except Exception:
+                                pass
+                        acked_refs.append(bref)
+            if len(to_add) > 0:
+                try:
+                    await workpeg.add_rows(cust_uuid, to_add)
+                    added_count = len(to_add)
+                    for item in to_add:
+                        acked_refs.append(item["data"].get("ref", ""))
+                except Exception:
+                    for item in to_add:
+                        try:
+                            await workpeg.add_row(cust_uuid, item)
+                            added_count = added_count + 1
+                            acked_refs.append(item["data"].get("ref", ""))
+                        except Exception:
+                            pass
+            if len(acked_refs) > 0:
+                try:
+                    await http.post(
+                        self.api_base() + "/sync/ack",
+                        {"tables": {"customers": acked_refs}},
+                        auth=self.api_token(),
+                    )
+                except Exception:
+                    pass
+
+        await self.load()
+        if added_count > 0 or updated > 0:
+            if not silent:
+                toast(
+                    f"Synced {added_count} new, {updated} updated tourist(s) from Safari OS",
+                    kind="success",
+                )
+        elif not silent:
+            toast("Tourists refreshed from Safari OS", kind="info")
+        self.syncing = False
 
     async def fetch(self, alias, limit, offset):
         if self.tables.get(alias, "") == "":
@@ -135,26 +380,41 @@ class CustomersPage(App):
         return [i for i in self.invoices
                 if i["data"].get("trip_ref", "") in trip_refs]
 
+    def trip_count_of(self, customer_ref):
+        return self.trip_counts.get(customer_ref, 0)
+
     def paid_total(self, customer_ref):
-        total = 0
-        for invoice in self.invoices_of(customer_ref):
-            if invoice["data"].get("status", "") == "paid":
-                total = total + invoice["data"].get("amount_usd", 0)
-        return total
+        return self.paid_totals.get(customer_ref, 0)
 
     def matched(self):
-        if self.query == "":
-            return self.customers
-        else:
-            needle = self.query.lower()
-            found = []
-            for row in self.customers:
+        real_rows = []
+        demo_rows = []
+        needle = self.query.lower()
+        for row in self.customers:
+            if needle != "":
                 name = row["data"].get("name", "").lower()
+                email = row["data"].get("email", "").lower()
                 country = row["data"].get("country", "").lower()
                 source = row["data"].get("first_source", "").lower()
-                if needle in name or needle in country or needle in source:
-                    found.append(row)
-            return found
+                if not (needle in name or needle in email or needle in country or needle in source):
+                    continue
+            if row["data"].get("source", "") == "seed":
+                demo_rows.append(row)
+            else:
+                real_rows.append(row)
+        real_sorted = self.sort_newest(real_rows)
+        demo_sorted = self.sort_newest(demo_rows)
+        if self.source_filter == "real":
+            return real_sorted
+        elif self.source_filter == "demo":
+            return demo_sorted
+        else:
+            combined = []
+            for row in real_sorted:
+                combined.append(row)
+            for row in demo_sorted:
+                combined.append(row)
+            return combined
 
     # --- navigation --------------------------------------------------------
 
@@ -190,7 +450,8 @@ class CustomersPage(App):
 
     async def saved(self):
         self.editing = False
-        await self.load()
+        self.customers = await self.fetch("customers", LIMIT, self.customer_offset)
+        self.customers_have_more = len(self.customers) == LIMIT
 
     def customer_fields(self):
         return [
@@ -234,7 +495,8 @@ class CustomersPage(App):
 
     async def created(self):
         self.adding = False
-        await self.load()
+        self.customers = await self.fetch("customers", LIMIT, self.customer_offset)
+        self.customers_have_more = len(self.customers) == LIMIT
 
     # --- render ------------------------------------------------------------
 
@@ -242,12 +504,16 @@ class CustomersPage(App):
         return Padding(
             Column(
                 PageHeader(
-                    "Customers",
-                    "Tourist accounts and direct bookings, with contact details, trips and preferences.",
+                    "Tourists & Customers",
+                    "Tourist accounts and direct bookings synchronized with Safari OS.",
                     Row(
+                        Button("Sync", variant="outline-gray", icon="refresh",
+                               on_click=self.sync_now,
+                               disabled=self.syncing,
+                               visible=self.tables.get("customers", "") != ""),
                         Button("Refresh", variant="outline-gray", icon="refresh",
                                on_click=self.retry),
-                        Button("New customer", icon="plus", on_click=self.open_add,
+                        Button("New tourist", icon="plus", on_click=self.open_add,
                                visible=self.tables.get("customers", "") != ""),
                         gap=8,
                     ),
@@ -260,10 +526,42 @@ class CustomersPage(App):
             all=24,
         )
 
+    def filter_btn_real(self):
+        if self.source_filter == "real":
+            return Button(f"Real ({self.real_count})", variant="primary",
+                          on_click=lambda: self.set_source_filter("real"))
+        else:
+            return Button(f"Real ({self.real_count})", variant="outline-gray",
+                          on_click=lambda: self.set_source_filter("real"))
+
+    def filter_btn_all(self):
+        if self.source_filter == "all":
+            return Button(f"All ({self.real_count + self.demo_count})", variant="primary",
+                          on_click=lambda: self.set_source_filter("all"))
+        else:
+            return Button(f"All ({self.real_count + self.demo_count})", variant="outline-gray",
+                          on_click=lambda: self.set_source_filter("all"))
+
+    def filter_btn_demo(self):
+        if self.source_filter == "demo":
+            return Button(f"Demo ({self.demo_count})", variant="primary",
+                          on_click=lambda: self.set_source_filter("demo"))
+        else:
+            return Button(f"Demo ({self.demo_count})", variant="outline-gray",
+                          on_click=lambda: self.set_source_filter("demo"))
+
+    def source_filter_bar(self):
+        return Row(
+            self.filter_btn_real(),
+            self.filter_btn_all(),
+            self.filter_btn_demo(),
+            gap=8,
+        )
+
     def body(self):
         if self.loading:
             return LoadingState("Loading customers...")
-        elif self.tables.get("customers", "") == "":
+        elif self.tables.get("customers", "") == "" and len(self.customers) == 0:
             return EmptyState(
                 "users", "No customer table in this business",
                 "Open Admin and create the Workpeg tables. Customer records appear here when real tourist accounts are synced.",
@@ -273,6 +571,7 @@ class CustomersPage(App):
         else:
             return Column(
                 ErrorNote(self.error),
+                self.source_filter_bar(),
                 Input(TextInput(value=self.query, on_change=self.set_query),
                       label="Search",
                       hint="Name, country or source — searches this page"),
@@ -319,7 +618,7 @@ class CustomersPage(App):
                     TableCell(title=c["data"].get("email", "") or "—",
                               subtext=c["data"].get("phone", "") or ""),
                     TableCell(Text(c["data"].get("country", "") or "—")),
-                    TableCell(Text(f"{len(self.trips_of(c['data'].get('ref', '')))}"),
+                    TableCell(Text(f"{self.trip_count_of(c['data'].get('ref', ''))}"),
                               align="end", nowrap=True),
                     TableCell(MoneyText(self.paid_total(
                         c["data"].get("ref", ""))), align="end", nowrap=True),
@@ -442,6 +741,7 @@ class CustomersPage(App):
                 draft=self.edit_draft,
                 fields=self.customer_fields(),
                 on_done=self.saved,
+                alias="customers",
             )
 
     def add_modal(self):
@@ -455,6 +755,7 @@ class CustomersPage(App):
                     prefix="cus",
                     fields=self.new_fields(),
                     on_done=self.created,
+                    alias="customers",
                 ),
                 Row(Spacer(),
                     Button("Cancel", variant="outline-gray",

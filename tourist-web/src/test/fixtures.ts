@@ -144,7 +144,7 @@ export function buildTripView(overrides: Partial<TripView> = {}): TripView {
     contacts: {
       operatorName: 'Safari OS',
       operatorPhone: '+250 788 000 000',
-      operatorEmail: 'hello@safarios.example',
+      operatorEmail: 'noreply@safari-os.app',
       driver: { name: 'Eric Habimana', phone: '+250 788 111 111' },
       guide: null,
     },
