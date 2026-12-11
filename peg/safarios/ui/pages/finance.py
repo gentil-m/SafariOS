@@ -203,14 +203,15 @@ class FinancePage(App):
             return
         self.busy = True
         try:
-            by_alias = {}
-            try:
-                found = await workpeg.get_tables(NAMESPACE)
-                for table in found:
-                    by_alias[self.table_alias(table)] = table["uuid"]
-            except Exception:
-                pass
-            self.tables = by_alias
+            if len(self.tables) == 0:
+                by_alias = {}
+                try:
+                    found = await workpeg.get_tables(NAMESPACE)
+                    for table in found:
+                        by_alias[self.table_alias(table)] = table["uuid"]
+                except Exception:
+                    pass
+                self.tables = by_alias
             peg_quotes = await self.fetch("quotes")
             peg_invoices = await self.fetch("invoices")
             peg_payments = await self.fetch_all("payments")
@@ -223,7 +224,8 @@ class FinancePage(App):
             if base != "" and token != "":
                 try:
                     overview = await http.get(
-                        base + "/sync/db-overview",
+                        base
+                        + "/sync/db-overview?replica=quotes,invoices,payments,trips,customers,bookings&db=standalone_payment_intents",
                         auth=token,
                     )
                     rep = overview.get("replica", {})

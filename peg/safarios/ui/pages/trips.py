@@ -215,8 +215,6 @@ class TripsPage(App):
         set_interval(self.watch_sync, 2000)
         on_table_change(self.changed)
         await self.load()
-        if self.api_ready() and self.tables.get("trips", "") != "":
-            await self.pull_from_backend(True)
 
     async def watch_sync(self):
         if store.sync_version != self.seen_sync_version:
@@ -244,14 +242,16 @@ class TripsPage(App):
             return
         self.busy = True
         try:
-            by_alias = {}
-            try:
-                found = await workpeg.get_tables(NAMESPACE)
-                for table in found:
-                    by_alias[self.table_alias(table)] = table["uuid"]
-            except Exception:
-                pass
-            self.tables = by_alias
+            by_alias = self.tables
+            if len(by_alias) == 0:
+                by_alias = {}
+                try:
+                    found = await workpeg.get_tables(NAMESPACE)
+                    for table in found:
+                        by_alias[self.table_alias(table)] = table["uuid"]
+                except Exception:
+                    pass
+                self.tables = by_alias
             peg_trips = await self.fetch("trips")
             peg_customers = await self.fetch("customers")
             peg_steps = await self.fetch("trip_steps") if self.details_loaded else []
@@ -259,7 +259,7 @@ class TripsPage(App):
             if self.api_ready():
                 try:
                     overview = await http.get(
-                        self.api_base() + "/sync/db-overview",
+                        self.api_base() + "/sync/db-overview?replica=trips,customers,trip_steps&db=none",
                         auth=self.api_token(),
                     )
                     rep = overview.get("replica", {})
@@ -287,7 +287,9 @@ class TripsPage(App):
             return
         self.details_loading = True
         try:
-            self.steps = await self.fetch("trip_steps")
+            peg_steps = await self.fetch("trip_steps")
+            backend_steps = [row["data"] for row in self.steps if row.get("id", 0) == 0]
+            self.steps = self.merge_backend_rows(peg_steps, backend_steps)
             self.trajets = await self.fetch("trajets")
             self.activities = await self.fetch("activities")
             self.accommodations = await self.fetch("accommodations")

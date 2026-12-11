@@ -43,14 +43,7 @@ describe('AppShell — connection banner', () => {
     const sidebarGroups = Array.from(sidebarNav.children).map((section) =>
       section.firstElementChild?.textContent?.trim(),
     );
-    expect(sidebarGroups).toEqual([
-      'Command',
-      'Planning',
-      'Commercial',
-      'On trip',
-      'Account',
-      'Others',
-    ]);
+    expect(sidebarGroups).toEqual(['Command', 'Planning', 'Commercial', 'On trip', 'Others']);
     const otherSection = sidebarNav.lastElementChild;
     expect(otherSection).not.toBeNull();
     expect(
@@ -75,7 +68,7 @@ describe('AppShell — connection banner', () => {
     expect(
       within(commandSection as HTMLElement).getByRole('link', { name: 'Current travel' }),
     ).toHaveAttribute('href', '/current-travel');
-    expect(screen.getAllByRole('link', { name: 'Settings' }).length).toBeGreaterThan(0);
+    expect(screen.queryByRole('link', { name: 'Settings' })).not.toBeInTheDocument();
     expect(screen.getAllByRole('link', { name: 'Sites' }).length).toBeGreaterThan(0);
     const destinations = screen.getAllByRole('link').map((link) => link.getAttribute('href'));
     expect(
@@ -92,13 +85,11 @@ describe('AppShell — connection banner', () => {
       '/requests',
       '/sites',
       '/forms',
-      '/quote',
       '/deposit',
       '/pay',
       '/current-travel',
       '/live',
       '/emergence',
-      '/settings',
       '/pricing',
       '/translator',
       '/notebook',
@@ -110,6 +101,8 @@ describe('AppShell — connection banner', () => {
     expect(destinations).not.toContain('/terms');
     expect(destinations).not.toContain('/privacy');
     expect(destinations).not.toContain('/notifications');
+    expect(destinations).not.toContain('/quote');
+    expect(destinations).not.toContain('/settings');
     expect(destinations).not.toContain('/claims');
     expect(destinations).not.toContain('/chat');
     expect(screen.getByRole('link', { name: 'SOS & claims' })).toHaveAttribute(
@@ -117,10 +110,7 @@ describe('AppShell — connection banner', () => {
       '/emergence',
     );
     expect(screen.getByRole('link', { name: 'Pricing' })).toHaveAttribute('href', '/pricing');
-    expect(screen.getByRole('link', { name: 'Quote & itinerary' })).toHaveAttribute(
-      'href',
-      '/quote',
-    );
+    expect(screen.queryByRole('link', { name: 'Quote & itinerary' })).not.toBeInTheDocument();
     expect(screen.getAllByRole('link', { name: 'Payouts' })[0]).toHaveAttribute('href', '/pay');
     expect(screen.getAllByRole('link', { name: 'Deposit' })[0]).toHaveAttribute('href', '/deposit');
     expect(screen.getByRole('link', { name: 'Live operations' })).toHaveAttribute('href', '/live');
@@ -143,15 +133,16 @@ describe('AppShell — connection banner', () => {
     });
   });
 
-  it('lets Planning, Commercial, Account, and Others sidebar groups collapse and expand', async () => {
+  it('lets Planning, Commercial, and Others sidebar groups collapse and expand', async () => {
     const user = userEvent.setup();
     renderWithProviders(<ShellWithStub />, { withSession: false, route: '/' });
 
     const sidebarContent = within(screen.getByRole('navigation', { name: 'Dashboard sidebar' }));
     const planning = sidebarContent.getByRole('button', { name: 'Planning' });
     const commercial = sidebarContent.getByRole('button', { name: 'Commercial' });
-    const account = sidebarContent.getByRole('button', { name: 'Account' });
     const other = sidebarContent.getByRole('button', { name: 'Others' });
+    expect(sidebarContent.queryByRole('button', { name: 'Account' })).not.toBeInTheDocument();
+    expect(sidebarContent.queryByRole('link', { name: 'Settings' })).not.toBeInTheDocument();
 
     expect(planning).toHaveAttribute('aria-controls', 'sidebar-trip-links');
     expect(planning).toHaveAttribute('aria-expanded', 'false');
@@ -172,22 +163,16 @@ describe('AppShell — connection banner', () => {
 
     expect(commercial).toHaveAttribute('aria-controls', 'sidebar-finance-links');
     expect(commercial).toHaveAttribute('aria-expanded', 'true');
-    expect(sidebarContent.getByRole('link', { name: 'Quote & itinerary' })).toBeInTheDocument();
-    await user.click(commercial);
-    expect(commercial).toHaveAttribute('aria-expanded', 'false');
+    expect(sidebarContent.getByRole('link', { name: 'Payouts' })).toBeInTheDocument();
     expect(
       sidebarContent.queryByRole('link', { name: 'Quote & itinerary' }),
     ).not.toBeInTheDocument();
     await user.click(commercial);
+    expect(commercial).toHaveAttribute('aria-expanded', 'false');
+    expect(sidebarContent.queryByRole('link', { name: 'Payouts' })).not.toBeInTheDocument();
+    await user.click(commercial);
     expect(commercial).toHaveAttribute('aria-expanded', 'true');
-    expect(sidebarContent.getByRole('link', { name: 'Quote & itinerary' })).toBeInTheDocument();
-
-    expect(account).toHaveAttribute('aria-controls', 'sidebar-account-links');
-    expect(account).toHaveAttribute('aria-expanded', 'true');
-    expect(sidebarContent.getByRole('link', { name: 'Settings' })).toBeInTheDocument();
-    await user.click(account);
-    expect(account).toHaveAttribute('aria-expanded', 'false');
-    expect(sidebarContent.queryByRole('link', { name: 'Settings' })).not.toBeInTheDocument();
+    expect(sidebarContent.getByRole('link', { name: 'Payouts' })).toBeInTheDocument();
 
     expect(other).toHaveAttribute('aria-controls', 'sidebar-other-links');
     expect(other).toHaveAttribute('aria-expanded', 'false');
@@ -223,10 +208,8 @@ describe('AppShell — connection banner', () => {
   it('shows trip-specific destinations when an active trip session exists', async () => {
     renderWithProviders(<ShellWithStub />, { withSession: true, route: '/' });
 
-    expect(await screen.findByRole('link', { name: 'Quote & itinerary' })).toHaveAttribute(
-      'href',
-      '/quote',
-    );
+    expect(await screen.findAllByRole('link', { name: 'Payouts' })).not.toHaveLength(0);
+    expect(screen.queryByRole('link', { name: 'Quote & itinerary' })).not.toBeInTheDocument();
     expect(screen.getAllByRole('link', { name: 'Payouts' })[0]).toHaveAttribute('href', '/pay');
     expect(screen.getAllByRole('link', { name: 'Deposit' })[0]).toHaveAttribute('href', '/deposit');
     expect(screen.getByRole('link', { name: 'Live operations' })).toHaveAttribute('href', '/live');
@@ -261,6 +244,8 @@ describe('AppShell — connection banner', () => {
       within(sidebarNav).queryByRole('link', { name: /chat with ai/i }),
     ).not.toBeInTheDocument();
     expect(within(sidebarNav).queryByRole('link', { name: 'AI chat' })).not.toBeInTheDocument();
+    expect(within(sidebarNav).queryByRole('link', { name: 'Settings' })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Settings' })).toHaveAttribute('href', '/settings');
 
     const panel = await screen.findByRole('complementary', { name: 'Context panel' });
     const chat = within(panel).getByRole('region', { name: 'AI chat' });

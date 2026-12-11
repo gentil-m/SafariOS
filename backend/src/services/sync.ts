@@ -230,17 +230,22 @@ export class SyncService {
    * Exports backend replica tables so the Workpeg Peg can pull new/updated records in a single
    * fast HTTP request (reconciling D1 tourist accounts first when `customers` is included).
    */
-  async exportTables(options: { tables?: string; includeSeed?: boolean } = {}) {
+  async exportTables(
+    options: { tables?: string; includeSeed?: boolean; onlyPending?: boolean } = {},
+  ) {
     const requested = parseRequestedTables(options.tables);
     const includeSeed = options.includeSeed ?? true;
+    const onlyPending = options.onlyPending ?? false;
     let reconciledTourists = 0;
-    if (requested.includes('customers')) {
+    if (requested.includes('customers') && !onlyPending) {
       reconciledTourists = await this.reconcileD1Tourists();
     }
 
     const entries = await Promise.all(
       requested.map(async (alias) => {
-        const rows = await this.replica.rows(alias);
+        const rows = onlyPending
+          ? await this.replica.rows(alias, { syncState: 'pending' })
+          : await this.replica.rows(alias);
         const filtered = includeSeed
           ? rows
           : rows.filter((row) => String(row['source'] ?? '') !== 'seed');
@@ -265,13 +270,17 @@ export class SyncService {
 
   /**
    * Direct live read of BOTH ReplicaDO (real non-seed rows) and D1 (`AUTH_DB`) so Workpeg can
-   * display 100% of the real backend database in real time — including D1-only collections
-   * (assistants, partner payouts, standalone deposits, inquiry forms/responses, emergencies,
-   * claims, community messages, travel documents, reports, blogs, wallet ledger, notifications).
+   * display 100% of the real backend database in real time — including D1-only collections.
+   *
+   * Supports optional scoping for fast page loads:
+   *  - `replica=trips,customers` returns only those replica tables (default: all 10).
+   *  - `db=none` skips all D1 table queries (0 D1 queries).
+   *  - `db=summary` runs lightweight COUNT(*) queries for dashboard counters only.
+   *  - `db=table1,table2` runs only the named D1 table queries.
+   *  - omitted / `db=all` returns all 21 D1 tables + summary.
    */
-  async getDbOverview() {
-    const reconciledTourists = await this.reconcileD1Tourists();
-    const realAliases: readonly TableAlias[] = [
+  async getDbOverview(options: { replica?: string; db?: string } = {}) {
+    const defaultAliases: readonly TableAlias[] = [
       'customers',
       'trips',
       'trip_steps',
@@ -283,9 +292,17 @@ export class SyncService {
       'incidents',
       'agent_orders',
     ];
+    const requestedAliases =
+      options.replica !== undefined && options.replica.trim() !== ''
+        ? parseRequestedTables(options.replica)
+        : defaultAliases;
+
+    const reconciledTourists = requestedAliases.includes('customers')
+      ? await this.reconcileD1Tourists()
+      : 0;
 
     const replicaEntries = await Promise.all(
-      realAliases.map(async (alias) => {
+      requestedAliases.map(async (alias) => {
         const rows = await this.replica.rows(alias);
         const realRows = rows
           .filter((row) => String(row['source'] ?? '') !== 'seed')
@@ -315,6 +332,129 @@ export class SyncService {
       }
     };
 
+    const queryCount = async (tableName: string): Promise<number> => {
+      if (this.db === null) return 0;
+      try {
+        const row = await this.db
+          .prepare(`SELECT COUNT(*) AS n FROM ${tableName}`)
+          .first<{ n: number }>();
+        return Number(row?.n ?? 0);
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        if (/no such table:/i.test(msg)) return 0;
+        throw error;
+      }
+    };
+
+    const dbMode = (options.db ?? 'all').trim().toLowerCase();
+
+    if (dbMode === 'none') {
+      return {
+        replica,
+        db: {},
+        summary: {
+          trips: (replica['trips'] ?? []).length,
+          tripSteps: (replica['trip_steps'] ?? []).length,
+          customers: (replica['customers'] ?? []).length,
+          quotes: (replica['quotes'] ?? []).length,
+          bookings: (replica['bookings'] ?? []).length,
+          invoices: (replica['invoices'] ?? []).length,
+          payments: (replica['payments'] ?? []).length,
+          channelMessages: (replica['channel_messages'] ?? []).length,
+          incidents: (replica['incidents'] ?? []).length,
+          agentOrders: (replica['agent_orders'] ?? []).length,
+        },
+        reconciledTourists,
+        now: nowIso(),
+      };
+    }
+
+    if (dbMode === 'summary') {
+      const [
+        touristAccounts,
+        assistants,
+        assistantEngagements,
+        partnerPayouts,
+        standalonePayments,
+        inquiryForms,
+        inquiryResponses,
+        communityMessages,
+        emergencies,
+        claims,
+        travelerReports,
+        tourismReports,
+        travelDocuments,
+        blogs,
+        notifications,
+        telegramChats,
+        whatsappChats,
+      ] = await Promise.all([
+        queryCount('tourist_accounts'),
+        queryCount('assistant_accounts'),
+        queryCount('assistant_engagement_requests'),
+        queryCount('partner_payouts'),
+        queryCount('standalone_payment_intents'),
+        queryCount('inquiry_forms'),
+        queryCount('inquiry_responses'),
+        queryCount('community_messages'),
+        queryCount('emergency_cases'),
+        queryCount('traveler_claims'),
+        queryCount('traveler_reports'),
+        queryCount('tourism_reports'),
+        queryCount('trip_travel_documents'),
+        queryCount('blog_posts'),
+        queryCount('tourist_notifications'),
+        queryCount('telegram_chats'),
+        queryCount('whatsapp_chats'),
+      ]);
+      return {
+        replica,
+        db: {},
+        summary: {
+          trips: (replica['trips'] ?? []).length,
+          tripSteps: (replica['trip_steps'] ?? []).length,
+          customers: (replica['customers'] ?? []).length,
+          quotes: (replica['quotes'] ?? []).length,
+          bookings: (replica['bookings'] ?? []).length,
+          invoices: (replica['invoices'] ?? []).length,
+          payments: (replica['payments'] ?? []).length,
+          channelMessages: (replica['channel_messages'] ?? []).length,
+          incidents: (replica['incidents'] ?? []).length,
+          agentOrders: (replica['agent_orders'] ?? []).length,
+          touristAccounts,
+          assistants,
+          assistantEngagements,
+          partnerPayouts,
+          standalonePayments,
+          inquiryForms,
+          inquiryResponses,
+          communityMessages,
+          emergencies,
+          claims,
+          travelerReports,
+          tourismReports,
+          travelDocuments,
+          blogs,
+          notifications,
+          telegramChats,
+          whatsappChats,
+        },
+        reconciledTourists,
+        now: nowIso(),
+      };
+    }
+
+    const requestedDb =
+      dbMode === 'all' || dbMode === ''
+        ? null
+        : new Set(
+            dbMode
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean),
+          );
+    const want = (name: string): boolean => requestedDb === null || requestedDb.has(name);
+
     const [
       touristAccounts,
       tripOperationalState,
@@ -338,98 +478,140 @@ export class SyncService {
       telegramChats,
       whatsappChats,
     ] = await Promise.all([
-      queryAll(
-        `SELECT account_ref, email, full_name, country_code, city, phone, preferred_language,
-                offer_tier, onboarding_completed_at, created_at, updated_at
-         FROM tourist_accounts ORDER BY updated_at DESC LIMIT 500`,
-      ),
-      queryAll(
-        `SELECT trip_ref, account_ref, offer_tier, workflow_status, estimated_budget_cents,
-                assigned_operator_ref, created_at, updated_at
-         FROM trip_operational_state ORDER BY updated_at DESC LIMIT 500`,
-      ),
-      queryAll(
-        `SELECT doc_ref, trip_ref, kind, confirmation_code, title, generated_by, email_sent_at,
-                created_at, updated_at
-         FROM trip_travel_documents ORDER BY created_at DESC LIMIT 500`,
-      ),
-      queryAll(
-        `SELECT clarification_ref, trip_ref, author_type, author_name, message, resolved_at, created_at
-         FROM trip_clarifications ORDER BY created_at DESC LIMIT 500`,
-      ),
-      queryAll(
-        `SELECT quote_ref, trip_ref, verification_status, verified_by, verified_at, created_at
-         FROM quote_verifications ORDER BY created_at DESC LIMIT 500`,
-      ),
-      queryAll(
-        `SELECT payment_ref, account_ref, amount_minor, currency, method, reference, provider,
-                provider_tx_ref, status, purpose, created_at, updated_at
-         FROM standalone_payment_intents ORDER BY created_at DESC LIMIT 500`,
-      ),
-      queryAll(
-        `SELECT payout_ref, account_ref, status, amount_minor, currency, country, method,
-                recipient_name, recipient_msisdn, recipient_email, partner_ref, note, provider,
-                provider_environment, created_at, updated_at
-         FROM partner_payouts ORDER BY created_at DESC LIMIT 500`,
-      ),
-      queryAll(
-        `SELECT entry_ref, account_ref, trip_ref, entry_type, amount_cents, description, created_at
-         FROM wallet_ledger_entries ORDER BY created_at DESC LIMIT 500`,
-      ),
-      queryAll(
-        `SELECT assistant_ref, email, name, city, status, submitted_at, reviewed_at, created_at, updated_at
-         FROM assistant_accounts ORDER BY created_at DESC LIMIT 500`,
-      ),
-      queryAll(
-        `SELECT request_ref, trip_ref, account_ref, assistant_ref, city, message, status,
-                assistant_response, created_at, updated_at
-         FROM assistant_engagement_requests ORDER BY created_at DESC LIMIT 500`,
-      ),
-      queryAll(
-        `SELECT form_ref, account_ref, slug, status, title, description, organization_name,
-                destination_label, trip_ref, contact_email, contact_phone, created_at, updated_at
-         FROM inquiry_forms ORDER BY updated_at DESC LIMIT 200`,
-      ),
-      queryAll(
-        `SELECT r.response_ref, r.form_ref, f.title AS form_title, r.respondent_name,
-                r.respondent_email, r.submitted_at, r.answers_json, r.language
-         FROM inquiry_responses r
-         LEFT JOIN inquiry_forms f ON f.form_ref = r.form_ref
-         ORDER BY r.submitted_at DESC LIMIT 500`,
-      ),
-      queryAll(
-        `SELECT message_ref, author_name, body, created_at
-         FROM community_messages ORDER BY created_at DESC LIMIT 200`,
-      ),
-      queryAll(
-        `SELECT emergency_ref, account_ref, trip_ref, category, severity, status, title,
-                description, city, location_label, contact_phone, created_at, updated_at
-         FROM emergency_cases ORDER BY updated_at DESC LIMIT 200`,
-      ),
-      queryAll(
-        `SELECT claim_ref, account_ref, trip_ref, category, status, title, description,
-                claimed_amount_cents, approved_amount_cents, currency, created_at, updated_at
-         FROM traveler_claims ORDER BY updated_at DESC LIMIT 200`,
-      ),
-      queryAll(
-        `SELECT report_ref, account_ref, trip_ref, site_name, visit_date, status, reward_cents,
-                created_at, updated_at
-         FROM traveler_reports ORDER BY created_at DESC LIMIT 200`,
-      ),
-      queryAll(
-        `SELECT report_ref, account_ref, trip_ref, title, destination, outcome, status, created_at
-         FROM tourism_reports ORDER BY created_at DESC LIMIT 200`,
-      ),
-      queryAll(
-        `SELECT blog_ref, account_ref, slug, status, title, excerpt, published_at, created_at
-         FROM blog_posts ORDER BY created_at DESC LIMIT 200`,
-      ),
-      queryAll(
-        `SELECT id, account_ref, event_type, title, body, email_status, created_at
-         FROM tourist_notifications ORDER BY created_at DESC LIMIT 100`,
-      ),
-      queryAll(`SELECT chat_id, trip_ref, customer_ref, updated_at FROM telegram_chats ORDER BY updated_at DESC LIMIT 200`),
-      queryAll(`SELECT chat_id, trip_ref, customer_ref, updated_at FROM whatsapp_chats ORDER BY updated_at DESC LIMIT 200`),
+      want('tourist_accounts')
+        ? queryAll(
+            `SELECT account_ref, email, full_name, country_code, city, phone, preferred_language,
+                    offer_tier, onboarding_completed_at, created_at, updated_at
+             FROM tourist_accounts ORDER BY updated_at DESC LIMIT 500`,
+          )
+        : Promise.resolve([]),
+      want('trip_operational_state')
+        ? queryAll(
+            `SELECT trip_ref, account_ref, offer_tier, workflow_status, estimated_budget_cents,
+                    assigned_operator_ref, created_at, updated_at
+             FROM trip_operational_state ORDER BY updated_at DESC LIMIT 500`,
+          )
+        : Promise.resolve([]),
+      want('trip_travel_documents')
+        ? queryAll(
+            `SELECT doc_ref, trip_ref, kind, confirmation_code, title, generated_by, email_sent_at,
+                    created_at, updated_at
+             FROM trip_travel_documents ORDER BY created_at DESC LIMIT 500`,
+          )
+        : Promise.resolve([]),
+      want('trip_clarifications')
+        ? queryAll(
+            `SELECT clarification_ref, trip_ref, author_type, author_name, message, resolved_at, created_at
+             FROM trip_clarifications ORDER BY created_at DESC LIMIT 500`,
+          )
+        : Promise.resolve([]),
+      want('quote_verifications')
+        ? queryAll(
+            `SELECT quote_ref, trip_ref, verification_status, verified_by, verified_at, created_at
+             FROM quote_verifications ORDER BY created_at DESC LIMIT 500`,
+          )
+        : Promise.resolve([]),
+      want('standalone_payment_intents')
+        ? queryAll(
+            `SELECT payment_ref, account_ref, amount_minor, currency, method, reference, provider,
+                    provider_tx_ref, status, purpose, created_at, updated_at
+             FROM standalone_payment_intents ORDER BY created_at DESC LIMIT 500`,
+          )
+        : Promise.resolve([]),
+      want('partner_payouts')
+        ? queryAll(
+            `SELECT payout_ref, account_ref, status, amount_minor, currency, country, method,
+                    recipient_name, recipient_msisdn, recipient_email, partner_ref, note, provider,
+                    provider_environment, created_at, updated_at
+             FROM partner_payouts ORDER BY created_at DESC LIMIT 500`,
+          )
+        : Promise.resolve([]),
+      want('wallet_ledger_entries')
+        ? queryAll(
+            `SELECT entry_ref, account_ref, trip_ref, entry_type, amount_cents, description, created_at
+             FROM wallet_ledger_entries ORDER BY created_at DESC LIMIT 500`,
+          )
+        : Promise.resolve([]),
+      want('assistant_accounts')
+        ? queryAll(
+            `SELECT assistant_ref, email, name, city, status, submitted_at, reviewed_at, created_at, updated_at
+             FROM assistant_accounts ORDER BY created_at DESC LIMIT 500`,
+          )
+        : Promise.resolve([]),
+      want('assistant_engagement_requests')
+        ? queryAll(
+            `SELECT request_ref, trip_ref, account_ref, assistant_ref, city, message, status,
+                    assistant_response, created_at, updated_at
+             FROM assistant_engagement_requests ORDER BY created_at DESC LIMIT 500`,
+          )
+        : Promise.resolve([]),
+      want('inquiry_forms')
+        ? queryAll(
+            `SELECT form_ref, account_ref, slug, status, title, description, organization_name,
+                    destination_label, trip_ref, contact_email, contact_phone, created_at, updated_at
+             FROM inquiry_forms ORDER BY updated_at DESC LIMIT 200`,
+          )
+        : Promise.resolve([]),
+      want('inquiry_responses')
+        ? queryAll(
+            `SELECT r.response_ref, r.form_ref, f.title AS form_title, r.respondent_name,
+                    r.respondent_email, r.submitted_at, r.answers_json, r.language
+             FROM inquiry_responses r
+             LEFT JOIN inquiry_forms f ON f.form_ref = r.form_ref
+             ORDER BY r.submitted_at DESC LIMIT 500`,
+          )
+        : Promise.resolve([]),
+      want('community_messages')
+        ? queryAll(
+            `SELECT message_ref, author_name, body, created_at
+             FROM community_messages ORDER BY created_at DESC LIMIT 200`,
+          )
+        : Promise.resolve([]),
+      want('emergency_cases')
+        ? queryAll(
+            `SELECT emergency_ref, account_ref, trip_ref, category, severity, status, title,
+                    description, city, location_label, contact_phone, created_at, updated_at
+             FROM emergency_cases ORDER BY updated_at DESC LIMIT 200`,
+          )
+        : Promise.resolve([]),
+      want('traveler_claims')
+        ? queryAll(
+            `SELECT claim_ref, account_ref, trip_ref, category, status, title, description,
+                    claimed_amount_cents, approved_amount_cents, currency, created_at, updated_at
+             FROM traveler_claims ORDER BY updated_at DESC LIMIT 200`,
+          )
+        : Promise.resolve([]),
+      want('traveler_reports')
+        ? queryAll(
+            `SELECT report_ref, account_ref, trip_ref, site_name, visit_date, status, reward_cents,
+                    created_at, updated_at
+             FROM traveler_reports ORDER BY created_at DESC LIMIT 200`,
+          )
+        : Promise.resolve([]),
+      want('tourism_reports')
+        ? queryAll(
+            `SELECT report_ref, account_ref, trip_ref, title, destination, outcome, status, created_at
+             FROM tourism_reports ORDER BY created_at DESC LIMIT 200`,
+          )
+        : Promise.resolve([]),
+      want('blog_posts')
+        ? queryAll(
+            `SELECT blog_ref, account_ref, slug, status, title, excerpt, published_at, created_at
+             FROM blog_posts ORDER BY created_at DESC LIMIT 200`,
+          )
+        : Promise.resolve([]),
+      want('tourist_notifications')
+        ? queryAll(
+            `SELECT id, account_ref, event_type, title, body, email_status, created_at
+             FROM tourist_notifications ORDER BY created_at DESC LIMIT 100`,
+          )
+        : Promise.resolve([]),
+      want('telegram_chats')
+        ? queryAll(`SELECT chat_id, trip_ref, customer_ref, updated_at FROM telegram_chats ORDER BY updated_at DESC LIMIT 200`)
+        : Promise.resolve([]),
+      want('whatsapp_chats')
+        ? queryAll(`SELECT chat_id, trip_ref, customer_ref, updated_at FROM whatsapp_chats ORDER BY updated_at DESC LIMIT 200`)
+        : Promise.resolve([]),
     ]);
 
     const db = {
@@ -512,25 +694,9 @@ export class SyncService {
     return { ok: true as const, ...result };
   }
 
-  /** Marks rows pulled by Workpeg as `synced` and notifies Web Admin. */
+  /** Marks rows pulled by Workpeg as `synced` without broadcasting a self-triggering WS event. */
   async ack(tables: Record<string, readonly string[]>) {
-    const result = await this.replica.ack(tables);
-    if (result.acked > 0) {
-      const counts = await this.replica.counts();
-      const firstTable = Object.keys(tables)[0] ?? 'trips';
-      await this.events.emit({
-        type: 'sync_status',
-        room: 'operator',
-        data: {
-          table: firstTable,
-          mode: 'delta',
-          rows: counts[firstTable] ?? 0,
-          ok: true,
-          error: null,
-        },
-      });
-    }
-    return result;
+    return this.replica.ack(tables);
   }
 
   /** Full replace of one table; reports how many rows the replica rejected. */

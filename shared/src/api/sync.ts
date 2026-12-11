@@ -152,6 +152,11 @@ export const syncExportQuerySchema = z.object({
     .enum(['true', 'false'])
     .transform((value) => value === 'true')
     .optional(),
+  /** When true, return only rows whose `sync_state` is `pending` (not yet acked by Workpeg). */
+  onlyPending: z
+    .enum(['true', 'false'])
+    .transform((value) => value === 'true')
+    .optional(),
 });
 export type SyncExportQuery = z.infer<typeof syncExportQuerySchema>;
 

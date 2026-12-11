@@ -17,6 +17,8 @@
  *  - `PATCH /api/auth/settings`             clientSettingsPatchSchema → clientSettingsSchema
  *  - `POST /api/auth/telegram/link`         → telegramLinkResponseSchema
  *  - `POST /api/auth/telegram/unlink`       → telegramUnlinkResponseSchema
+ *  - `POST /api/auth/whatsapp/link`         → whatsappLinkResponseSchema
+ *  - `POST /api/auth/whatsapp/unlink`       → whatsappUnlinkResponseSchema
  *  - `POST /api/discover`                   discoverRequestSchema → discoverResponseSchema
  *  - `POST /api/travel-readiness`           travelReadinessRequestSchema → travelReadinessResponseSchema
  *  - `POST /api/trips/request`              tripRequestBodySchema → tripRequestResponseSchema

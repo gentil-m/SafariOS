@@ -133,14 +133,15 @@ class InboxPage(App):
 
     async def load(self):
         try:
-            by_alias = {}
-            try:
-                found = await workpeg.get_tables(NAMESPACE)
-                for table in found:
-                    by_alias[self.table_alias(table)] = table["uuid"]
-            except Exception:
-                pass
-            self.tables = by_alias
+            if len(self.tables) == 0:
+                by_alias = {}
+                try:
+                    found = await workpeg.get_tables(NAMESPACE)
+                    for table in found:
+                        by_alias[self.table_alias(table)] = table["uuid"]
+                except Exception:
+                    pass
+                self.tables = by_alias
             await self.refresh_messages()
         except Exception as e:
             self.error = self.friendly_error(e.message)
@@ -162,7 +163,8 @@ class InboxPage(App):
             if self.api_ready():
                 try:
                     overview = await http.get(
-                        self.api_base() + "/sync/db-overview",
+                        self.api_base()
+                        + "/sync/db-overview?replica=channel_messages,trips&db=inquiry_responses,community_messages",
                         auth=self.api_token(),
                     )
                     rep = overview.get("replica", {})

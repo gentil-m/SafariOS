@@ -1,7 +1,7 @@
 /**
  * Dashboard shell — portfolio-style raised chrome on a dark canvas; solid panels in routes.
  */
-import { useState } from 'react';
+import { type ReactNode, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router';
 import { useConnection } from '../hooks/use-connection';
 import { useNotificationsQuery } from '../hooks/use-notifications';
@@ -39,13 +39,19 @@ function AccountLinks() {
   }
   return (
     <div className="flex items-center gap-2">
-      <img
-        src={user.avatarUrl ?? '/avatars/default-tourist.svg'}
-        alt=""
-        width={32}
-        height={32}
-        className="size-8 shrink-0 rounded-lg bg-surface-muted object-cover"
-      />
+      <Link
+        to="/settings"
+        aria-label="Settings"
+        className="shrink-0 rounded-lg outline-offset-2 focus-visible:outline-2 focus-visible:outline-brand"
+      >
+        <img
+          src={user.avatarUrl ?? '/avatars/default-tourist.svg'}
+          alt=""
+          width={32}
+          height={32}
+          className="size-8 rounded-lg bg-surface-muted object-cover"
+        />
+      </Link>
       <p className="max-w-[12rem] truncate text-sm font-semibold text-ink">
         <span className="sr-only">Signed in as </span>
         {user.fullName}
@@ -131,11 +137,13 @@ function breadcrumbLabel(pathname: string): string {
   if (pathname === '/terms') return 'Terms of use';
   if (pathname === '/privacy') return 'Privacy policy';
   if (pathname === '/claims') return 'SOS & claims';
+  if (pathname === '/settings') return 'Settings';
+  if (pathname === '/quote') return 'Quote & itinerary';
   const item = DASHBOARD_NAV.find((nav) => nav.to === pathname);
   return item?.label ?? 'Page';
 }
 
-export function AppShell() {
+export function AppShell({ children }: { children?: ReactNode }) {
   const { session } = useTripSession();
   const { user } = useAuth();
   const notifications = useNotificationsQuery(user !== null);
@@ -341,7 +349,7 @@ export function AppShell() {
                       : 'mx-auto flex w-full max-w-[120rem] flex-col gap-4'
                 }
               >
-                <Outlet />
+                {children ?? <Outlet />}
               </div>
             </main>
             {showRailChat || showAgentActivity ? (

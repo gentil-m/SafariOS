@@ -161,8 +161,6 @@ class CustomersPage(App):
         set_interval(self.watch_sync, 2000)
         on_table_change(self.changed)
         await self.load()
-        if self.api_ready() and self.tables.get("customers", "") != "":
-            await self.pull_from_backend(True)
 
     async def watch_sync(self):
         if store.sync_version != self.seen_sync_version:
@@ -189,21 +187,22 @@ class CustomersPage(App):
 
     async def load(self):
         try:
-            by_alias = {}
-            try:
-                found = await workpeg.get_tables(NAMESPACE)
-                for table in found:
-                    by_alias[self.table_alias(table)] = table["uuid"]
-            except Exception:
-                pass
-            self.tables = by_alias
+            if len(self.tables) == 0:
+                by_alias = {}
+                try:
+                    found = await workpeg.get_tables(NAMESPACE)
+                    for table in found:
+                        by_alias[self.table_alias(table)] = table["uuid"]
+                except Exception:
+                    pass
+                self.tables = by_alias
             peg_customers = await self.fetch("customers", LIMIT, self.customer_offset)
             peg_trips = await self.fetch("trips", RELATED_LIMIT, 0)
             peg_invoices = await self.fetch("invoices", RELATED_LIMIT, 0)
             if self.api_ready():
                 try:
                     overview = await http.get(
-                        self.api_base() + "/sync/db-overview",
+                        self.api_base() + "/sync/db-overview?replica=customers,trips,invoices&db=none",
                         auth=self.api_token(),
                     )
                     rep = overview.get("replica", {})

@@ -130,14 +130,15 @@ class DashboardPage(App):
             return
         self.busy = True
         try:
-            by_alias = {}
-            try:
-                found = await workpeg.get_tables(NAMESPACE)
-                for table in found:
-                    by_alias[self.table_alias(table)] = table["uuid"]
-            except Exception:
-                pass
-            self.tables = by_alias
+            if len(self.tables) == 0:
+                by_alias = {}
+                try:
+                    found = await workpeg.get_tables(NAMESPACE)
+                    for table in found:
+                        by_alias[self.table_alias(table)] = table["uuid"]
+                except Exception:
+                    pass
+                self.tables = by_alias
             peg_payments = await self.fetch("payments")
             peg_invoices = await self.fetch("invoices")
             peg_trips = await self.fetch("trips")
@@ -149,7 +150,8 @@ class DashboardPage(App):
             if self.api_ready():
                 try:
                     overview = await http.get(
-                        self.api_base() + "/sync/db-overview",
+                        self.api_base()
+                        + "/sync/db-overview?replica=payments,invoices,trips,incidents,agent_orders,channel_messages&db=summary",
                         auth=self.api_token(),
                     )
                     rep = overview.get("replica", {})

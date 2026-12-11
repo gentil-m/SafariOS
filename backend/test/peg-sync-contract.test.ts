@@ -157,6 +157,14 @@ describe('Bidirectional sync (/sync/export, /sync/merge) & operator tourists dir
     expect(exported.body.tables['trips']?.some((t) => t['ref'] === tripRef)).toBe(true);
     expect(exported.body.tables['customers']?.some((c) => c['email'] === email)).toBe(true);
 
+    // The Peg's realtime poll uses onlyPending=true; it must answer 200 and include the new trip.
+    const pending = await apiJson<{ tables: Record<string, Record<string, unknown>[]> }>(
+      '/sync/export?tables=customers,trips&includeSeed=false&onlyPending=true',
+      { headers: { authorization: `Bearer ${TEST_SYNC_TOKEN}` } },
+    );
+    expect(pending.status).toBe(200);
+    expect(pending.body.tables['trips']?.some((t) => t['ref'] === tripRef)).toBe(true);
+
     // 3. Workpeg Peg merges a phone trip via POST /sync/merge (including empty-string optional
     //    fields as Workpeg UI forms emit them) — must NOT delete the SafariOS trip!
     const phoneTripRef = newTripRef();

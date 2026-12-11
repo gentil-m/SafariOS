@@ -68,14 +68,12 @@ export function corsHeaders(
     // header comment), and without it the browser blocks the request at the preflight.
     'access-control-allow-headers':
       'content-type,x-sync-token,x-trip-token,authorization,verif-hash,x-sync-session',
-    'access-control-max-age': '86400',
+    // Chrome Private Network Access: allows https://<ns>.dev.workpeg.com to reach http://127.0.0.1:8787 locally.
+    'access-control-allow-private-network': 'true',
+    'access-control-max-age': '600',
     'access-control-expose-headers': 'retry-after',
     vary: 'origin',
   };
-  // Chrome Private Network Access: allows https://<ns>.dev.workpeg.com to reach http://127.0.0.1:8787 locally.
-  if (request.headers.get('access-control-request-private-network') === 'true') {
-    headers['access-control-allow-private-network'] = 'true';
-  }
   return headers;
 }
 

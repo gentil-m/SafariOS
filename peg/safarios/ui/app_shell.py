@@ -26,7 +26,7 @@ PROD_SYNC_TOKEN = ""
 
 NAMESPACE = "safari-os"
 LIMIT = 1000
-HEARTBEAT_MS = 15000
+HEARTBEAT_MS = 30000
 
 
 class AppShell(Shell):
@@ -109,7 +109,7 @@ class AppShell(Shell):
         set_color_scheme("system")
         set_interval(self.tick, HEARTBEAT_MS)
         if self.api_ready():
-            await self.start_realtime()
+            await self.start_realtime(True)
         else:
             self.live_status = "offline"
             store.sync_status = "offline"
@@ -126,15 +126,17 @@ class AppShell(Shell):
         except Exception:
             pass
 
-    async def start_realtime(self):
+    async def start_realtime(self, initial_sync):
         if not self.api_ready():
             self.live_status = "offline"
             store.sync_status = "offline"
             return
+        # Never tear down an already-live or in-flight connecting socket.
+        if self.live_status == "live":
+            return
         self.live_status = "connecting"
         store.sync_status = "connecting"
         self.sync_error = ""
-        await self.ensure_tables_map()
         url = self.ws_url()
         if url != "":
             socket.connect(
@@ -143,13 +145,13 @@ class AppShell(Shell):
                 on_open=self.on_ws_open,
                 on_close=self.on_ws_close,
             )
-        await self.sync_from_backend(True, False)
+        if initial_sync:
+            await self.sync_from_backend(True, False, True)
 
     async def on_ws_open(self):
         self.live_status = "live"
         store.sync_status = "live"
         self.sync_error = ""
-        await self.sync_from_backend(True, True)
 
     async def on_ws_close(self):
         if self.api_ready():
@@ -163,34 +165,37 @@ class AppShell(Shell):
         text = raw if raw != "" else ""
         if text == "":
             return
+        # Ignore keepalive pongs, initial hello, and self-generated sync_status echoes.
         if '"type":"pong"' in text or '"type": "pong"' in text:
             return
         if '"id":"hello"' in text or '"id": "hello"' in text:
             return
-        # Bump immediately so live DB pages refresh right away, then mirror to Workpeg Tables.
+        if '"type":"sync_status"' in text or '"type": "sync_status"' in text:
+            return
+        # Bump immediately so live DB pages refresh right away, then mirror pending rows.
         store.sync_version = store.sync_version + 1
         store.last_sync_at = self.now_iso()
-        await self.sync_from_backend(True, False)
+        await self.sync_from_backend(True, False, True)
 
     async def tick(self):
         if not self.api_ready():
             return
-        if self.live_status != "live":
-            await self.start_realtime()
-        else:
+        if self.live_status == "live":
+            # WebSocket is healthy: just keep it alive; no redundant HTTP polling.
             socket.send('{"type":"ping"}')
-            await self.sync_from_backend(True, False)
+        elif self.live_status == "reconnecting":
+            # Reconnect only after on_ws_close actually fired (never kill an in-flight socket).
+            await self.start_realtime(False)
 
     async def manual_sync(self):
         if not self.api_ready():
             toast("Backend is not configured for this environment.", kind="warning")
             return
-        if self.live_status != "live":
-            await self.start_realtime()
-        else:
-            await self.sync_from_backend(False, True)
+        if self.live_status != "live" and self.live_status != "connecting":
+            await self.start_realtime(False)
+        await self.sync_from_backend(False, True, False)
 
-    async def sync_from_backend(self, silent, force_refresh):
+    async def sync_from_backend(self, silent, force_refresh, only_pending):
         if not self.api_ready():
             return
         if self.sync_busy:
@@ -198,89 +203,97 @@ class AppShell(Shell):
             return
         self.sync_busy = True
         try:
-            await self.ensure_tables_map()
-            exported = await http.get(
+            url = (
                 self.api_base()
                 + "/sync/export?tables=customers,trips,trip_steps,quotes,bookings,"
                 + "invoices,payments,channel_messages,incidents,agent_orders"
-                + "&includeSeed=false",
-                auth=self.api_token(),
+                + "&includeSeed=false"
             )
+            if only_pending:
+                url = url + "&onlyPending=true"
+            exported = await http.get(url, auth=self.api_token())
             remote = exported.get("tables", {})
+            has_rows = False
+            for alias in self.live_table_aliases():
+                if len(remote.get(alias, [])) > 0:
+                    has_rows = True
+
             added_total = 0
             updated_total = 0
             acked = {}
 
-            if len(self.tables) > 0:
-                for alias in self.live_table_aliases():
-                    uuid = self.tables.get(alias, "")
-                    backend_rows = remote.get(alias, [])
-                    if uuid != "" and len(backend_rows) > 0:
-                        try:
-                            peg_rows = await workpeg.get_rows(uuid, limit=LIMIT)
-                        except Exception:
-                            peg_rows = []
-                        peg_by_ref = {}
-                        for prow in peg_rows:
-                            pref = prow["data"].get("ref", "")
-                            if pref != "":
-                                peg_by_ref[pref] = prow
-
-                        to_add = []
-                        synced_refs = []
-                        pos = clock.now()
-                        for brow in backend_rows:
-                            bref = brow.get("ref", "")
-                            if bref != "":
-                                existing = peg_by_ref.get(bref, None)
-                                if existing is None:
-                                    to_add.append({
-                                        "data": self.row_for_workpeg(brow),
-                                        "position": pos,
-                                    })
-                                    pos = pos + 1
-                                else:
-                                    b_upd = brow.get("updated_at", "") or ""
-                                    p_upd = existing["data"].get("updated_at", "") or ""
-                                    if b_upd > p_upd:
-                                        merged = {}
-                                        for key in existing["data"]:
-                                            merged[key] = existing["data"][key]
-                                        cleaned = self.row_for_workpeg(brow)
-                                        for key in cleaned:
-                                            merged[key] = cleaned[key]
-                                        try:
-                                            await workpeg.update_row(
-                                                uuid, existing["id"], {"data": merged}
-                                            )
-                                            updated_total = updated_total + 1
-                                            synced_refs.append(bref)
-                                        except Exception:
-                                            pass
-                                    else:
-                                        synced_refs.append(bref)
-
-                        if len(to_add) > 0:
+            if has_rows:
+                await self.ensure_tables_map()
+                if len(self.tables) > 0:
+                    for alias in self.live_table_aliases():
+                        uuid = self.tables.get(alias, "")
+                        backend_rows = remote.get(alias, [])
+                        if uuid != "" and len(backend_rows) > 0:
                             try:
-                                await workpeg.add_rows(uuid, to_add)
-                                added_total = added_total + len(to_add)
-                                for item in to_add:
-                                    iref = item["data"].get("ref", "")
-                                    if iref != "":
-                                        synced_refs.append(iref)
+                                peg_rows = await workpeg.get_rows(uuid, limit=LIMIT)
                             except Exception:
-                                for item in to_add:
-                                    try:
-                                        await workpeg.add_row(uuid, item)
-                                        added_total = added_total + 1
+                                peg_rows = []
+                            peg_by_ref = {}
+                            for prow in peg_rows:
+                                pref = prow["data"].get("ref", "")
+                                if pref != "":
+                                    peg_by_ref[pref] = prow
+
+                            to_add = []
+                            synced_refs = []
+                            pos = clock.now()
+                            for brow in backend_rows:
+                                bref = brow.get("ref", "")
+                                if bref != "":
+                                    existing = peg_by_ref.get(bref, None)
+                                    if existing is None:
+                                        to_add.append({
+                                            "data": self.row_for_workpeg(brow),
+                                            "position": pos,
+                                        })
+                                        pos = pos + 1
+                                    else:
+                                        b_upd = brow.get("updated_at", "") or ""
+                                        p_upd = existing["data"].get("updated_at", "") or ""
+                                        if b_upd > p_upd:
+                                            merged = {}
+                                            for key in existing["data"]:
+                                                merged[key] = existing["data"][key]
+                                            cleaned = self.row_for_workpeg(brow)
+                                            for key in cleaned:
+                                                merged[key] = cleaned[key]
+                                            try:
+                                                await workpeg.update_row(
+                                                    uuid, existing["id"], {"data": merged}
+                                                )
+                                                updated_total = updated_total + 1
+                                                synced_refs.append(bref)
+                                            except Exception:
+                                                pass
+                                        else:
+                                            synced_refs.append(bref)
+
+                            if len(to_add) > 0:
+                                try:
+                                    await workpeg.add_rows(uuid, to_add)
+                                    added_total = added_total + len(to_add)
+                                    for item in to_add:
                                         iref = item["data"].get("ref", "")
                                         if iref != "":
                                             synced_refs.append(iref)
-                                    except Exception:
-                                        pass
+                                except Exception:
+                                    for item in to_add:
+                                        try:
+                                            await workpeg.add_row(uuid, item)
+                                            added_total = added_total + 1
+                                            iref = item["data"].get("ref", "")
+                                            if iref != "":
+                                                synced_refs.append(iref)
+                                        except Exception:
+                                            pass
 
-                        if len(synced_refs) > 0:
-                            acked[alias] = synced_refs
+                            if len(synced_refs) > 0:
+                                acked[alias] = synced_refs
 
             if len(acked) > 0:
                 try:
@@ -314,7 +327,7 @@ class AppShell(Shell):
         self.sync_busy = False
         if self.sync_queued:
             self.sync_queued = False
-            await self.sync_from_backend(True, False)
+            await self.sync_from_backend(True, False, True)
 
     # --- Render helpers (widget-only, inlined by compiler) ----------------
 

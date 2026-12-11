@@ -26,9 +26,11 @@ import {
   syncStatusResponseSchema,
 } from '@safarios/shared';
 import { Hono } from 'hono';
+import { z } from 'zod';
 import type { AppEnv } from '../app-env';
 import { ApiError } from '../lib/errors';
 import { isLocalDevSync, requireSyncToken } from '../middleware/auth';
+import { queueAcceptedRequestEmail } from '../workpeg/request-review-accepted';
 import { validationHook } from './validation';
 
 export const syncRoutes = new Hono<AppEnv>();
@@ -72,6 +74,34 @@ syncRoutes.post('/ack', zValidator('json', syncAckBodySchema, validationHook), a
   return c.json(syncAckResponseSchema.parse(result));
 });
 
+/* POST /sync/request-accepted -------------------------------------------- */
+
+// The Peg calls this right after an operator accepts a tourist request. It queues the tourist's
+// email and in-app notification (deduplicated per trip, shared with the Workpeg function hook).
+syncRoutes.post(
+  '/request-accepted',
+  zValidator(
+    'json',
+    z.object({
+      tripRef: z.string().trim().min(1).max(120),
+      reviewRef: z.string().trim().max(120).default(''),
+    }),
+    validationHook,
+  ),
+  async (c) => {
+    const services = c.var.services;
+    const body = c.req.valid('json');
+    const result = await queueAcceptedRequestEmail(
+      services.replica,
+      services.notifications,
+      body.tripRef,
+      body.reviewRef,
+    );
+    c.header('cache-control', 'no-store');
+    return c.json({ ok: true, ...result });
+  },
+);
+
 /* GET /sync/export -------------------------------------------------------- */
 
 syncRoutes.get('/export', zValidator('query', syncExportQuerySchema, validationHook), async (c) => {
@@ -81,6 +111,7 @@ syncRoutes.get('/export', zValidator('query', syncExportQuerySchema, validationH
   const result = await services.sync.exportTables({
     ...(query.tables === undefined ? {} : { tables: query.tables }),
     ...(query.includeSeed === undefined ? {} : { includeSeed: query.includeSeed }),
+    ...(query.onlyPending === undefined ? {} : { onlyPending: query.onlyPending }),
   });
   c.header('cache-control', 'no-store');
   return c.json(syncExportResponseSchema.parse(result));
@@ -91,7 +122,12 @@ syncRoutes.get('/export', zValidator('query', syncExportQuerySchema, validationH
 syncRoutes.get('/db-overview', async (c) => {
   const services = c.var.services;
   await services.replica.ensureSeed();
-  const overview = await services.sync.getDbOverview();
+  const replicaParam = c.req.query('replica');
+  const dbParam = c.req.query('db');
+  const overview = await services.sync.getDbOverview({
+    ...(replicaParam === undefined ? {} : { replica: replicaParam }),
+    ...(dbParam === undefined ? {} : { db: dbParam }),
+  });
   c.header('cache-control', 'no-store');
   return c.json(overview);
 });

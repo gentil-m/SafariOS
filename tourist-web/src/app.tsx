@@ -17,11 +17,11 @@ import { BlogEditPage } from './pages/blog-edit';
 import { BlogsPage } from './pages/blogs';
 import { ChatPage } from './pages/chat';
 import { CurrentTravelPage } from './pages/current-travel';
-import { DashboardPage } from './pages/dashboard';
 import { DepositPage } from './pages/deposit';
 import { FormDetailPage } from './pages/form-detail';
 import { NewFormPage } from './pages/form-new';
 import { FormsPage } from './pages/forms';
+import { HomeRoute } from './pages/home-route';
 import { LoginPage } from './pages/login';
 import { MyTripPage } from './pages/my-trip';
 import { NotFoundPage } from './pages/not-found';
@@ -63,6 +63,7 @@ export function AppRoutes() {
 
   return (
     <Routes>
+      <Route index element={<HomeRoute />} />
       <Route path="about" element={<AboutPage />} />
       <Route path="terms" element={<TermsPage />} />
       <Route path="privacy" element={<PrivacyPage />} />
@@ -86,7 +87,6 @@ export function AppRoutes() {
       <Route element={<AppShell />}>
         <Route path="pricing" element={<PricingPage />} />
         <Route element={<ProtectedRoute />}>
-          <Route index element={<DashboardPage />} />
           <Route path="trip" element={<TripPage />} />
           <Route path="requests" element={<TripRequestsPage />} />
           <Route path="notifications" element={<NotificationsPage />} />

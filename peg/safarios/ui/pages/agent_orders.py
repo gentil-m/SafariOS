@@ -323,7 +323,7 @@ class AgentOrdersPage(App):
             if self.api_ready():
                 try:
                     overview = await http.get(
-                        self.api_base() + "/sync/db-overview",
+                        self.api_base() + "/sync/db-overview?replica=agent_orders&db=none",
                         auth=self.api_token(),
                     )
                     rep = overview.get("replica", {})

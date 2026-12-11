@@ -70,8 +70,9 @@ export async function buildServices(
   const replica = new ReplicaClient(env.REPLICA);
   const events = new EventPublisher(env.HUB);
   const orchestrator = new OrchestratorClient(env.ORCHESTRATOR);
-  const inboundKeys = await loadInboundKeys(env);
-  void readInboundKeys(env);
+  // Only scan WORKPEG_KV when outbound Workpeg writing is enabled; avoids KV list I/O on every request in local dev.
+  const inboundKeys =
+    config.dataMode === 'workpeg' ? await loadInboundKeys(env) : readInboundKeys(env);
 
   const writer =
     config.dataMode === 'workpeg'

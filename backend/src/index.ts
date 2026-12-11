@@ -17,7 +17,7 @@ import { OPERATOR_ROOM, realtimeQuerySchema } from '@safarios/shared';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import type { AppEnv } from './app-env';
-import type { Env } from './env';
+import { type Env, readConfig } from './env';
 import { constantTimeEqualsVariable } from './lib/crypto';
 import { ApiError, errorResponse } from './lib/errors';
 import { INTERNAL_ORIGIN } from './lib/http';
@@ -66,19 +66,13 @@ const app = new Hono<AppEnv>();
 /* Per-request wiring                                                        */
 /* ------------------------------------------------------------------------- */
 
+/**
+ * CORS first: answers `OPTIONS` preflights in <1ms without constructing services or touching KV/D1,
+ * and guarantees every non-WebSocket response carries CORS headers even if service wiring fails.
+ */
 app.use('*', async (c, next) => {
-  c.set('requestId', crypto.randomUUID());
-  c.set('services', await buildServices(c.env, c.executionCtx));
-  await next();
-});
-
-/** CORS: `ALLOWED_ORIGINS` + the Peg origins; the answer is computed per request (origin echo). */
-app.use('*', async (c, next) => {
-  const headers = corsHeaders(
-    c.req.raw,
-    c.var.services.config.allowedOrigins,
-    c.var.services.config.publicRootDomain,
-  );
+  const cfg = readConfig(c.env);
+  const headers = corsHeaders(c.req.raw, cfg.allowedOrigins, cfg.publicRootDomain);
   if (c.req.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers });
   }
@@ -89,6 +83,12 @@ app.use('*', async (c, next) => {
   if (c.res.status === 101) return;
   for (const [name, value] of Object.entries(headers)) c.res.headers.set(name, value);
   return;
+});
+
+app.use('*', async (c, next) => {
+  c.set('requestId', crypto.randomUUID());
+  c.set('services', await buildServices(c.env, c.executionCtx));
+  await next();
 });
 
 /**
@@ -229,12 +229,9 @@ app.onError((error, c) => {
       }),
     );
   }
+  const errCfg = c.var.services?.config ?? readConfig(c.env);
   for (const [name, value] of Object.entries(
-    corsHeaders(
-      c.req.raw,
-      c.var.services.config.allowedOrigins,
-      c.var.services.config.publicRootDomain,
-    ),
+    corsHeaders(c.req.raw, errCfg.allowedOrigins, errCfg.publicRootDomain),
   )) {
     response.headers.set(name, value);
   }
