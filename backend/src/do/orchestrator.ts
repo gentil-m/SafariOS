@@ -1091,6 +1091,22 @@ export class OrchestratorDO implements DurableObject {
       const sent = await createTelegramClient(telegram.botToken, telegramFetch()).sendRichMessage(
         chat.chatId,
         text,
+        outcome.status === 'succeeded'
+          ? {
+              inline_keyboard: [
+                [
+                  { text: 'Itinerary', callback_data: 'cmd:itinerary' },
+                  { text: 'Quote', callback_data: 'cmd:quote' },
+                  { text: 'Map', callback_data: 'cmd:map' },
+                ],
+                [
+                  { text: 'Photos', callback_data: 'cmd:photos' },
+                  { text: 'Today', callback_data: 'cmd:today' },
+                  { text: 'Travel Docs', callback_data: 'cmd:docs' },
+                ],
+              ],
+            }
+          : undefined,
       );
       if (!sent) {
         this.logger.log('warn', 'telegram reply was not accepted', { tripRef: state.tripRef });

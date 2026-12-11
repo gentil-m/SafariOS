@@ -61,6 +61,7 @@ import type { EventPublisher } from '../events';
 import type { NotificationService } from '../notifications';
 import type { OperationsService } from '../operations';
 import type { ReplicaClient } from '../replica-client';
+import { answerQuestion } from './assistant';
 import {
   buildTripView,
   selectQuote,
@@ -930,6 +931,25 @@ export class TripService {
     readonly emailStatus?: TravelDocumentEmailStatus;
   }> {
     const trip = await this.requireTripAccess(tripRef, auth);
+    return this.generateTripDocumentsForTrip(trip, auth, options);
+  }
+
+  private async generateTripDocumentsForTrip(
+    trip: TripRow,
+    auth: {
+      readonly accountRef: string | null;
+      readonly accountEmail: string | null;
+    },
+    options: {
+      readonly locale?: 'fr' | 'en';
+      readonly sendEmail?: boolean;
+      readonly requestId?: string;
+    } = {},
+  ): Promise<{
+    readonly tripRef: string;
+    readonly documents: TripTravelDocument[];
+    readonly emailStatus?: TravelDocumentEmailStatus;
+  }> {
     if (this.travelDocuments === null) {
       throw new ApiError('internal_error', 'Travel documents service is unavailable.');
     }
@@ -1088,6 +1108,58 @@ export class TripService {
       }),
       mapPoints: telegramMapPoints(input),
     };
+  }
+
+  /** Today's programme for the active Telegram chat trip. */
+  async telegramTodayProgramme(tripRef: string) {
+    const row = await this.replica.getRow('trips', tripRef);
+    if (row === null) return null;
+    const trip = parseRow('trips', row);
+    return this.buildTodayProgramme(trip);
+  }
+
+  /** Travel Assistant deterministic answer for the active Telegram chat trip. */
+  async telegramAskAssistant(tripRef: string, question: string) {
+    const row = await this.replica.getRow('trips', tripRef);
+    if (row === null) return null;
+    const trip = parseRow('trips', row);
+    const input = await this.projectionInput(trip);
+    return answerQuestion(input, question);
+  }
+
+  /** Accepts the active Telegram chat trip's verified quote. */
+  async telegramAcceptQuote(tripRef: string, quoteRef: string) {
+    const row = await this.replica.getRow('trips', tripRef);
+    if (row === null) throw ApiError.notFound('Trip not found.');
+    const trip = parseRow('trips', row);
+    return this.acceptQuoteForTrip(trip, quoteRef);
+  }
+
+  /** Lists generated travel documents for the active Telegram chat trip. */
+  async telegramListDocuments(tripRef: string): Promise<TripTravelDocument[]> {
+    if (this.travelDocuments === null) return [];
+    const row = await this.replica.getRow('trips', tripRef);
+    if (row === null) return [];
+    return this.travelDocuments.listForTrip(tripRef);
+  }
+
+  /** Generates English travel documents for the active Telegram chat trip. */
+  async telegramGenerateDocuments(
+    tripRef: string,
+    account: { readonly accountRef?: string; readonly email: string | null } | null,
+  ): Promise<TripTravelDocument[]> {
+    const row = await this.replica.getRow('trips', tripRef);
+    if (row === null) throw ApiError.notFound('Trip not found.');
+    const trip = parseRow('trips', row);
+    const result = await this.generateTripDocumentsForTrip(
+      trip,
+      {
+        accountRef: account?.accountRef ?? null,
+        accountEmail: account?.email ?? null,
+      },
+      { locale: 'en', sendEmail: false },
+    );
+    return result.documents;
   }
 
   /* ----------------------------------------------------------------------- */
@@ -1275,6 +1347,13 @@ export class TripService {
     quoteRef: string,
   ): Promise<{ invoiceRef: string; depositUsd: Cents; amountUsd: Cents }> {
     const trip = await this.requireTrip(tripRef, token);
+    return this.acceptQuoteForTrip(trip, quoteRef);
+  }
+
+  private async acceptQuoteForTrip(
+    trip: TripRow,
+    quoteRef: string,
+  ): Promise<{ invoiceRef: string; depositUsd: Cents; amountUsd: Cents }> {
     const quoteRow = await this.replica.getRow('quotes', quoteRef);
     if (quoteRow === null) throw ApiError.notFound('Quote not found.');
     const quote = parseRow('quotes', quoteRow);
@@ -1417,6 +1496,10 @@ export class TripService {
   /** Today's programme in Africa/Kigali, with the day number and the open alerts. */
   async todayProgramme(tripRef: string, token: string | null) {
     const trip = await this.requireTrip(tripRef, token);
+    return this.buildTodayProgramme(trip);
+  }
+
+  private async buildTodayProgramme(trip: TripRow) {
     const input = await this.projectionInput(trip);
     const today = kigaliDateOf();
     const itinerary = input.trip.itinerary_json === null ? null : input.steps;
